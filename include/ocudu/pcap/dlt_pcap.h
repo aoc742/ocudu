@@ -43,6 +43,7 @@ std::unique_ptr<dlt_pcap> create_f1ap_pcap(const std::string& filename, task_exe
 std::unique_ptr<dlt_pcap> create_e1ap_pcap(const std::string& filename, task_executor& backend_exec);
 std::unique_ptr<dlt_pcap> create_gtpu_pcap(const std::string& filename, task_executor& backend_exec);
 std::unique_ptr<dlt_pcap> create_e2ap_pcap(const std::string& filename, task_executor& backend_exec);
+std::unique_ptr<dlt_pcap> create_bap_pcap(const std::string& filename, task_executor& backend_exec);
 
 /// Null sink for DLT pcap messages. This is useful in unit tests and when the application disables pcaps.
 class null_dlt_pcap : public dlt_pcap

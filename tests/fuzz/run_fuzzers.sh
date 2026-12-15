@@ -21,6 +21,7 @@
 #                                     gtpu_pdu_fuzzer
 #                                     e1ap_pdu_decoder_fuzzer
 #                                     f1ap_pdu_decoder_fuzzer
+#                                     bap_pdu_fuzzer
 #
 # Exit status
 # -----------
@@ -44,6 +45,7 @@ declare -A ALL_TARGETS=(
     ["gtpu_pdu_fuzzer"]="gtpu"
     ["e1ap_pdu_decoder_fuzzer"]="e1ap"
     ["f1ap_pdu_decoder_fuzzer"]="f1ap"
+    ["bap_pdu_fuzzer"]="bap"
 )
 
 # Optionally restrict which targets run.

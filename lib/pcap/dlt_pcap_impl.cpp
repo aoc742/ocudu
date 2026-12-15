@@ -98,3 +98,8 @@ std::unique_ptr<dlt_pcap> ocudu::create_e2ap_pcap(const std::string& filename, t
 {
   return create_dlt_pcap(PCAP_EXPORT_PDU_DLT, "E2AP", filename, "e2ap", backend_exec);
 }
+
+std::unique_ptr<dlt_pcap> ocudu::create_bap_pcap(const std::string& filename, task_executor& backend_exec)
+{
+  return create_dlt_pcap(PCAP_EXPORT_PDU_DLT, "BAP", filename, "bap", backend_exec);
+}
