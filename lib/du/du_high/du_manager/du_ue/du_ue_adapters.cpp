@@ -109,3 +109,8 @@ void mac_sdu_rx_adapter::disconnect()
 {
   connect(null_rlc_bearer);
 }
+
+void bap_tx_bh_rlc_adapter::disconnect()
+{
+  connect(null_rlc_bearer);
+}

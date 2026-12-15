@@ -28,9 +28,23 @@ public:
 
   std::optional<lcid_t> allocate_lcid() const;
 
+  /// Add new Backhaul RLC channel.
+  void add_bh_rlc_ch(std::unique_ptr<du_ue_bh_rlc_ch> ch);
+
+  /// Remove Backhaul RLC channel.
+  std::unique_ptr<du_ue_bh_rlc_ch> remove_bh_rlc_ch(bh_rlc_channel_id_t bh_ch_id);
+
+  /// Find Backhaul RLC channel by channel ID, or nullptr if absent.
+  du_ue_bh_rlc_ch* find_bh_rlc_ch(bh_rlc_channel_id_t bh_ch_id) const;
+
+  const std::map<bh_rlc_channel_id_t, std::unique_ptr<du_ue_bh_rlc_ch>>& bh_rlc_chs() const { return bh_rlc_chs_; }
+
+  std::optional<ext_lcid_t> allocate_bh_elcid() const;
+
 private:
-  slotted_id_table<srb_id_t, du_ue_srb, MAX_NOF_SRBS> srbs_;
-  std::map<drb_id_t, std::unique_ptr<du_ue_drb>>      drbs_;
+  slotted_id_table<srb_id_t, du_ue_srb, MAX_NOF_SRBS>             srbs_;
+  std::map<drb_id_t, std::unique_ptr<du_ue_drb>>                  drbs_;
+  std::map<bh_rlc_channel_id_t, std::unique_ptr<du_ue_bh_rlc_ch>> bh_rlc_chs_;
 };
 
 } // namespace odu

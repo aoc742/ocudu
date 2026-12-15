@@ -52,3 +52,44 @@ std::optional<lcid_t> du_ue_bearer_manager::allocate_lcid() const
   }
   return lcid;
 }
+
+void du_ue_bearer_manager::add_bh_rlc_ch(std::unique_ptr<du_ue_bh_rlc_ch> ch)
+{
+  ocudu_assert(ch != nullptr, "Null BH RLC channel");
+  ocudu_assert(bh_rlc_chs_.count(ch->bh_ch_id) == 0, "BH-RLC-Ch={} already exists", ch->bh_ch_id);
+  bh_rlc_chs_.emplace(ch->bh_ch_id, std::move(ch));
+}
+
+std::unique_ptr<du_ue_bh_rlc_ch> du_ue_bearer_manager::remove_bh_rlc_ch(bh_rlc_channel_id_t bh_ch_id)
+{
+  ocudu_assert(bh_rlc_chs_.count(bh_ch_id) > 0, "BH-RLC-Ch={} does not exist", bh_ch_id);
+  std::unique_ptr<du_ue_bh_rlc_ch> ch = std::move(bh_rlc_chs_.at(bh_ch_id));
+  bh_rlc_chs_.erase(bh_ch_id);
+  return ch;
+}
+
+du_ue_bh_rlc_ch* du_ue_bearer_manager::find_bh_rlc_ch(bh_rlc_channel_id_t bh_ch_id) const
+{
+  auto it = bh_rlc_chs_.find(bh_ch_id);
+  return it != bh_rlc_chs_.end() ? it->second.get() : nullptr;
+}
+
+std::optional<ext_lcid_t> du_ue_bearer_manager::allocate_bh_elcid() const
+{
+  static_vector<uint32_t, MAX_BH_RLC_CHS_PER_UE> used;
+  for (const auto& [ch_id, ch] : bh_rlc_chs_) {
+    if (not used.full()) {
+      used.push_back(ch->lcid.value());
+    }
+  }
+  std::sort(used.begin(), used.end());
+  if (used.empty() or used[0] > MIN_BH_EXT_LCID) {
+    return ext_lcid_t{MIN_BH_EXT_LCID};
+  }
+  auto     it       = std::adjacent_find(used.begin(), used.end(), [](uint32_t l, uint32_t r) { return l + 1 < r; });
+  uint32_t next_val = (it == used.end()) ? (used.back() + 1U) : (*it + 1U);
+  if (next_val > MAX_BH_EXT_LCID) {
+    return std::nullopt;
+  }
+  return ext_lcid_t{next_val};
+}

@@ -125,5 +125,60 @@ struct drb_creation_info {
 /// \brief Creates a DRB instance for the whole DU.
 std::unique_ptr<du_ue_drb> create_drb(const drb_creation_info& drb_info);
 
+/// \brief Connector of MAC, BH RLC and BAP for a given DU IAB-MT BH RLC channel.
+struct du_bh_rlc_connector {
+  mac_sdu_rx_adapter             mac_rx_sdu_notifier;
+  mac_sdu_tx_adapter             mac_tx_sdu_notifier;
+  bh_rlc_rx_bap_adapter          rlc_rx_sdu_notif;
+  bh_rlc_tx_data_notifier        rlc_tx_data_notif;
+  bh_rlc_tx_control_adapter      rlc_tx_ctrl_notif;
+  bh_rlc_tx_buffer_state_adapter rlc_tx_buffer_state_notif;
+  bap_tx_bh_rlc_adapter          bap_tx_pdu_notif;
+
+  /// \brief Connect MAC, BH RLC and BAP layers.
+  void connect(du_ue_index_t                       ue_index,
+               ext_lcid_t                          elcid,
+               bh_rlc_channel_id_t                 bh_ch_id,
+               bap_address_t                       peer_bap_addr,
+               bap_entity&                         bap,
+               rlc_entity&                         rlc_bearer,
+               mac_ue_control_information_handler& mac_ue_info_handler,
+               uint32_t                            max_rlc_buf_bytes = 64U * 1024U);
+
+  /// \brief Disconnect MAC, BH RLC and BAP notifiers.
+  void disconnect();
+};
+
+/// \brief Backhaul RLC Channel instance in DU manager. Wires RLC directly to BAP (no PDCP/SDAP/F1-U).
+struct du_ue_bh_rlc_ch {
+  du_ue_index_t               ue_id = INVALID_DU_UE_INDEX;
+  bh_rlc_channel_id_t         bh_ch_id{0};
+  ext_lcid_t                  lcid{INVALID_EXT_LCID};
+  bap_address_t               peer_bap_addr = INVALID_BAP_ADDRESS;
+  std::unique_ptr<rlc_entity> rlc_bearer;
+  du_bh_rlc_connector         connector;
+  bool                        stopped = false;
+
+  /// \brief Stops BH RLC channel by disconnecting MAC, RLC and BAP notifiers and stopping RLC timers.
+  void stop();
+};
+
+/// Holds information needed to create an IAB Backhaul RLC channel in the DU.
+struct bh_rlc_creation_info {
+  du_ue_index_t                   ue_index;
+  du_cell_index_t                 pcell_index;
+  bh_rlc_channel_id_t             bh_ch_id;
+  ext_lcid_t                      lcid;
+  bap_address_t                   peer_bap_addr;
+  const rlc_config&               rlc_cfg;
+  bap_entity&                     bap;
+  const du_manager_params&        du_params;
+  const du_manager_mem_resources& du_mem_resources;
+  uint32_t                        max_rlc_buf_bytes = 64U * 1024U;
+};
+
+/// \brief Creates an IAB BH RLC channel instance directly wired to BAP.
+std::unique_ptr<du_ue_bh_rlc_ch> create_bh_rlc_ch(const bh_rlc_creation_info& info);
+
 } // namespace odu
 } // namespace ocudu

@@ -11,8 +11,8 @@ add_library(du_manager_test_helpers du_manager_test_helpers.cpp procedures/du_ma
 target_include_directories(du_manager_test_helpers PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(du_manager_test_helpers ocudu_du_manager ocudu_support ocudulog)
 
-add_executable(du_bearer_test du_ue/du_bearer_test.cpp)
-target_link_libraries(du_bearer_test du_manager_test_helpers ocudu_du_manager ocudu_support ocudulog gtest ocudu_gtest_main)
+add_executable(du_bearer_test du_ue/du_bearer_test.cpp du_ue/du_bh_rlc_bearer_test.cpp)
+target_link_libraries(du_bearer_test du_manager_test_helpers ocudu_du_manager ocudu_bap ocudu_support ocudulog gtest ocudu_gtest_main)
 gtest_discover_tests(du_bearer_test)
 
 add_executable(ue_manager_test du_ue/ue_manager_test.cpp)

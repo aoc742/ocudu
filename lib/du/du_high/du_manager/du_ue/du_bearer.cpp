@@ -9,6 +9,7 @@
 #include "ocudu/f1u/du/f1u_bearer_factory.h"
 #include "ocudu/gtpu/gtpu_teid_pool.h"
 #include "ocudu/ocudulog/ocudulog.h"
+#include "ocudu/rlc/rlc_factory.h"
 
 using namespace ocudu;
 using namespace odu;
@@ -210,4 +211,93 @@ std::unique_ptr<du_ue_drb> ocudu::odu::create_drb(const drb_creation_info& drb_i
                          drb_info.du_params.rlc.mac_ue_info_handler);
 
   return drb;
+}
+
+void du_bh_rlc_connector::connect(du_ue_index_t                       ue_index,
+                                  ext_lcid_t                          elcid,
+                                  bh_rlc_channel_id_t                 bh_ch_id,
+                                  bap_address_t                       peer_bap_addr,
+                                  bap_entity&                         bap,
+                                  rlc_entity&                         rlc_bearer,
+                                  mac_ue_control_information_handler& mac_ue_info_handler,
+                                  uint32_t                            max_rlc_buf_bytes)
+{
+  rlc_rx_sdu_notif.connect(peer_bap_addr, bh_ch_id, bap);
+  rlc_tx_ctrl_notif.connect(peer_bap_addr, bap);
+  bap_tx_pdu_notif.connect(*rlc_bearer.get_tx_upper_layer_data_interface());
+  rlc_tx_buffer_state_notif.connect(ue_index, elcid, bh_ch_id, mac_ue_info_handler, &bap, max_rlc_buf_bytes);
+  mac_rx_sdu_notifier.connect(*rlc_bearer.get_rx_lower_layer_interface());
+  mac_tx_sdu_notifier.connect(*rlc_bearer.get_tx_lower_layer_interface());
+}
+
+void du_bh_rlc_connector::disconnect()
+{
+  bap_tx_pdu_notif.disconnect();
+  rlc_rx_sdu_notif.disconnect();
+  rlc_tx_ctrl_notif.disconnect();
+  mac_rx_sdu_notifier.disconnect();
+  rlc_tx_buffer_state_notif.disconnect();
+  mac_tx_sdu_notifier.disconnect();
+}
+
+void du_ue_bh_rlc_ch::stop()
+{
+  if (stopped) {
+    return;
+  }
+  stopped = true;
+  connector.disconnect();
+  if (rlc_bearer != nullptr) {
+    rlc_bearer->stop();
+  }
+}
+
+std::unique_ptr<du_ue_bh_rlc_ch> ocudu::odu::create_bh_rlc_ch(const bh_rlc_creation_info& info)
+{
+  ocudu_assert(is_bh_elcid(info.lcid), "Invalid BH eLCID={}", info.lcid);
+
+  auto bh_ch           = std::make_unique<du_ue_bh_rlc_ch>();
+  bh_ch->ue_id         = info.ue_index;
+  bh_ch->bh_ch_id      = info.bh_ch_id;
+  bh_ch->lcid          = info.lcid;
+  bh_ch->peer_bap_addr = info.peer_bap_addr;
+
+  rlc_entity_creation_message msg;
+  msg.gnb_du_id = info.du_params.ran.gnb_du_id;
+  msg.ue_index  = info.ue_index;
+  // Placeholder DRB ID so lib/rlc/ uses drb_am_rx_pool / drb_am_tx_pool without modifying lib/rlc/.
+  msg.rb_id          = rb_id_t(drb_id_t::drb1);
+  msg.config         = info.rlc_cfg;
+  msg.rx_upper_dn    = &bh_ch->connector.rlc_rx_sdu_notif;
+  msg.tx_upper_dn    = &bh_ch->connector.rlc_tx_data_notif;
+  msg.tx_upper_cn    = &bh_ch->connector.rlc_tx_ctrl_notif;
+  msg.tx_lower_dn    = &bh_ch->connector.rlc_tx_buffer_state_notif;
+  msg.timers         = &info.du_params.services.timers;
+  msg.pcell_executor = &info.du_params.services.cell_execs.rlc_lower_executor(info.pcell_index);
+  msg.ue_executor    = &info.du_params.services.ue_execs.ctrl_executor(info.ue_index);
+  msg.pcap_writer    = &info.du_params.rlc.pcap_writer;
+  msg.drb_am_rx_pool = &info.du_mem_resources.rlc.drb_rx_window_seg_pool->get_pool_of_type<rlc_rx_am_sdu_info>();
+  msg.drb_am_tx_pool =
+      &info.du_mem_resources.rlc.drb_tx_window_seg_pools[info.pcell_index]->get_pool_of_type<rlc_tx_am_sdu_info>();
+  msg.drb_um_rx_pool = &info.du_mem_resources.rlc.drb_rx_window_seg_pool->get_pool_of_type<rlc_rx_um_sdu_info>();
+  msg.srb_am_rx_pool = &info.du_mem_resources.rlc.srb_rx_window_seg_pool->get_pool_of_type<rlc_rx_am_sdu_info>();
+  msg.srb_am_tx_pool =
+      &info.du_mem_resources.rlc.srb_tx_window_seg_pools[info.pcell_index]->get_pool_of_type<rlc_tx_am_sdu_info>();
+  msg.pdu_recycler      = info.du_mem_resources.rlc.pdu_recyclers[info.pcell_index].get();
+  msg.rlc_metrics_notif = info.du_params.rlc.rlc_metrics_notif;
+
+  bh_ch->rlc_bearer = create_rlc_entity(msg);
+  if (bh_ch->rlc_bearer == nullptr) {
+    return nullptr;
+  }
+
+  bh_ch->connector.connect(info.ue_index,
+                           info.lcid,
+                           info.bh_ch_id,
+                           info.peer_bap_addr,
+                           info.bap,
+                           *bh_ch->rlc_bearer,
+                           info.du_params.rlc.mac_ue_info_handler,
+                           info.max_rlc_buf_bytes);
+  return bh_ch;
 }
