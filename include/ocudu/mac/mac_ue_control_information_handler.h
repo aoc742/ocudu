@@ -23,6 +23,16 @@ struct mac_dl_buffer_state_indication_message {
   std::optional<std::chrono::steady_clock::time_point> hol_toa;
 };
 
+/// DL Buffer state for a given BH RLC bearer identified by an extended LCID.
+struct mac_bh_dl_buffer_state_indication_message {
+  du_ue_index_t ue_index;
+  ext_lcid_t    lcid;
+  /// Buffer Occupancy value in bytes.
+  unsigned bs;
+  /// Time-of-arrival of the oldest PDU in the RLC entity Tx buffer.
+  std::optional<std::chrono::steady_clock::time_point> hol_toa;
+};
+
 class mac_ue_control_information_handler
 {
 public:
@@ -31,6 +41,9 @@ public:
   /// Forwards a new DL buffer state for a given UE and logical channel to the MAC.
   /// \param dl_bs Updated DL buffer state information for a logical channel.
   virtual void handle_dl_buffer_state_update(const mac_dl_buffer_state_indication_message& dl_bs) = 0;
+
+  /// Forwards a new DL buffer state for a given UE and BH RLC logical channel to the MAC.
+  virtual void handle_bh_dl_buffer_state_update(const mac_bh_dl_buffer_state_indication_message& dl_bs) {}
 };
 
 } // namespace ocudu

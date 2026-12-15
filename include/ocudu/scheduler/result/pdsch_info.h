@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "ocudu/mac/iab_mac_ce.h"
 #include "ocudu/ran/csi_report/csi_report_data.h"
 #include "ocudu/ran/du_types.h"
 #include "ocudu/ran/harq_id.h"
@@ -108,7 +109,11 @@ struct differential_koffset_ce_payload {
 };
 
 /// Payload of a DL MAC CE, except the UE Contention Resolution Identity.
-using dl_mac_ce_payload = std::variant<ta_cmd_ce_payload, differential_koffset_ce_payload, dummy_ce_payload>;
+using dl_mac_ce_payload = std::variant<ta_cmd_ce_payload,
+                                       differential_koffset_ce_payload,
+                                       timing_delta_ce_payload,
+                                       guard_symbols_ce_payload,
+                                       dummy_ce_payload>;
 
 struct dl_msg_lc_info {
   /// Values of LCID for DL-SCH. See TS 38.321, Table 6.2.1-1.

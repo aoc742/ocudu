@@ -208,6 +208,47 @@ void scheduler_impl::handle_dl_buffer_state_indication(const dl_buffer_state_ind
   cells[pcell_index]->get_dl_buffer_state_indication_handler().handle_dl_buffer_state_indication(bs);
 }
 
+void scheduler_impl::handle_bh_dl_buffer_state_indication(const bh_dl_buffer_state_indication_message& bs)
+{
+  const du_cell_index_t pcell_index = cfg_mng.get_pcell_index(bs.ue_index);
+  if (pcell_index == INVALID_DU_CELL_INDEX) {
+    logger.warning("ue={}: Discarding BH DL buffer status update. Cause: UE not recognized", bs.ue_index);
+    return;
+  }
+  cells[pcell_index]->get_dl_buffer_state_indication_handler().handle_bh_dl_buffer_state_indication(bs);
+}
+
+void scheduler_impl::handle_ul_iab_bsr_indication(const ul_iab_bsr_indication_message& bsr)
+{
+  ocudu_assert(cells.contains(bsr.cell_index), "cell={} does not exist", bsr.cell_index);
+  if (bsr.ue_index == INVALID_DU_UE_INDEX) {
+    logger.warning("ue={}: Discarding IAB BSR. Cause: UE Id is not valid", INVALID_DU_UE_INDEX);
+    return;
+  }
+  cells[bsr.cell_index]->get_feedback_handler().handle_ul_iab_bsr_indication(bsr);
+}
+
+void scheduler_impl::handle_ul_preemptive_bsr_indication(const ul_iab_bsr_indication_message& bsr)
+{
+  ocudu_assert(cells.contains(bsr.cell_index), "cell={} does not exist", bsr.cell_index);
+  if (bsr.ue_index == INVALID_DU_UE_INDEX) {
+    logger.warning("ue={}: Discarding pre-emptive BSR. Cause: UE Id is not valid", INVALID_DU_UE_INDEX);
+    return;
+  }
+  cells[bsr.cell_index]->get_feedback_handler().handle_ul_preemptive_bsr_indication(bsr);
+}
+
+void scheduler_impl::handle_ul_desired_guard_symbols_indication(du_ue_index_t                   ue_index,
+                                                                const guard_symbols_ce_payload& gs)
+{
+  const du_cell_index_t pcell_idx = cfg_mng.get_pcell_index(ue_index);
+  if (pcell_idx == INVALID_DU_CELL_INDEX) {
+    logger.warning("ue={}: Discarding Desired Guard Symbols CE. Cause: UE not recognized", ue_index);
+    return;
+  }
+  cells[pcell_idx]->get_feedback_handler().handle_ul_desired_guard_symbols_indication(ue_index, gs);
+}
+
 void scheduler_impl::handle_crc_indication(const ul_crc_indication& crc_ind)
 {
   ocudu_assert(cells.contains(crc_ind.cell_index), "cell={} does not exist", crc_ind.cell_index);

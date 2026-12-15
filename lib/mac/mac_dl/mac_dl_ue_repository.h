@@ -6,6 +6,7 @@
 #pragma once
 
 #include "../rnti_value_table.h"
+#include "ocudu/adt/static_flat_map.h"
 #include "ocudu/mac/mac_config.h"
 #include "ocudu/mac/mac_ue_configurator.h"
 #include "ocudu/mac/ue_con_res_id.h"
@@ -36,13 +37,22 @@ public:
   void addmod_logical_channels(span<const mac_logical_channel_config> dl_logical_channels);
   void remove_logical_channels(const bounded_bitset<MAX_NOF_RB_LCIDS>& lcids_to_remove);
 
+  // BH DL Logical Channel methods (extended LCID 320..65855).
+  const static_flat_map<uint32_t, mac_sdu_tx_builder*, MAX_BH_RLC_CHS_PER_UE>& bh_logical_channels() const
+  {
+    return bh_dl_bearers;
+  }
+  void addmod_bh_channels(span<const mac_bh_logical_channel_config> bh_channels);
+  void remove_bh_channels(span<const ext_lcid_t> lcids_to_remove);
+
   const ue_con_res_id_t& get_con_res_id() const { return msg3_subpdu; }
 
 private:
-  du_ue_index_t                                                   ue_index;
-  rnti_t                                                          rnti;
-  slotted_id_table<lcid_t, mac_sdu_tx_builder*, MAX_NOF_RB_LCIDS> dl_bearers;
-  ue_con_res_id_t                                                 msg3_subpdu = {};
+  du_ue_index_t                                                         ue_index;
+  rnti_t                                                                rnti;
+  slotted_id_table<lcid_t, mac_sdu_tx_builder*, MAX_NOF_RB_LCIDS>       dl_bearers;
+  static_flat_map<uint32_t, mac_sdu_tx_builder*, MAX_BH_RLC_CHS_PER_UE> bh_dl_bearers;
+  ue_con_res_id_t                                                       msg3_subpdu = {};
 };
 
 /// Repository used to map upper layer bearers to MAC DL-SCH logical channels.
@@ -78,6 +88,24 @@ public:
     return u.logical_channels().contains(lcid) ? u.logical_channels()[lcid] : nullptr;
   }
 
+  /// \brief Get the MAC SDU builder for a specific UE and extended LCID (legacy 0..32 or BH 320..65855).
+  mac_sdu_tx_builder* get_lc_sdu_builder(rnti_t rnti, ext_lcid_t lcid)
+  {
+    if (is_legacy_lcid(lcid)) {
+      return get_lc_sdu_builder(rnti, to_legacy_lcid(lcid));
+    }
+    if (not is_bh_elcid(lcid)) {
+      return nullptr;
+    }
+    du_ue_index_t ue_index = rnti_table[rnti];
+    if (not is_du_ue_index_valid(ue_index) or not ue_db.contains(ue_index)) {
+      return nullptr;
+    }
+    const auto& bh = ue_db[ue_index].bh_logical_channels();
+    auto        it = bh.find(lcid.value());
+    return it != bh.end() ? it->second : nullptr;
+  }
+
   /// \brief Add a new UE context to the mapper.
   /// \param[in] ue_to_add UE context to add.
   /// \return true if successfully added. False, otherwise.
@@ -100,6 +128,9 @@ public:
   /// \return true if successfully removed. False, if the UE or bearers do not exist.
   bool remove_bearers(du_ue_index_t ue_index, const bounded_bitset<MAX_NOF_RB_LCIDS>& lcids_to_rem);
 
+  bool addmod_bh_bearers(du_ue_index_t ue_index, span<const mac_bh_logical_channel_config> bh_channels);
+  bool remove_bh_bearers(du_ue_index_t ue_index, span<const ext_lcid_t> lcids_to_rem);
+
   /// \brief Returns UE Contention Resolution Id, which is derived from Msg3 bytes.
   ue_con_res_id_t get_con_res_id(rnti_t rnti);
 
@@ -121,6 +152,19 @@ public:
     const du_ue_index_t ue_index = rnti_table[rnti];
     if (is_du_ue_index_valid(ue_index)) {
       return ue_db.contains(ue_index) and ue_db[ue_index].logical_channels().contains(lcid);
+    }
+    return false;
+  }
+
+  /// Checks if Logical Channel with provided C-RNTI and extended LCID exists.
+  bool contains_lcid(rnti_t rnti, ext_lcid_t lcid) const
+  {
+    if (is_legacy_lcid(lcid)) {
+      return contains_lcid(rnti, to_legacy_lcid(lcid));
+    }
+    const du_ue_index_t ue_index = rnti_table[rnti];
+    if (is_du_ue_index_valid(ue_index) and ue_db.contains(ue_index)) {
+      return ue_db[ue_index].bh_logical_channels().contains(lcid.value());
     }
     return false;
   }

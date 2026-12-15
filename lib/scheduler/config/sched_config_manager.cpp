@@ -247,7 +247,10 @@ ue_config_update_event sched_config_manager::update_ue(const sched_ue_reconfigur
   auto next_ded_cfg = std::make_unique<ue_configuration>(current_ue_cfg);
 
   // Apply the delta config.
-  next_ded_cfg->update(added_cells, group_cfg_pool[group_idx]->reconf_ue(cfg_req));
+  const auto prev_lc_list = current_ue_cfg.logical_channels();
+  next_ded_cfg->update(
+      added_cells,
+      group_cfg_pool[group_idx]->reconf_ue(cfg_req, prev_lc_list.has_value() ? &prev_lc_list.value() : nullptr));
 
   // Return RAII event.
   return ue_config_update_event{

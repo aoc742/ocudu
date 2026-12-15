@@ -35,7 +35,7 @@ void triggered_ul_grant_scheduler::process_dl_results(slot_point sl_tx, sched_sl
                          sl_tx);
           return;
         }
-        if (not lc.lcid.is_sdu()) {
+        if (not lc.lcid.is_sdu() or lc.lcid.is_bh_sdu()) {
           continue;
         }
         const auto& lc_cfg = lc_list.value()[lc.lcid.to_lcid()];

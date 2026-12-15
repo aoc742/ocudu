@@ -60,6 +60,21 @@ void mac_ue_reconfiguration_procedure::operator()(coro_context<async_task<mac_ue
     }
   }
 
+  // If there are BH bearers to add or modify.
+  if (not req.bh_bearers_to_addmod.empty()) {
+    CORO_AWAIT_VALUE(add_ue_result, ul_unit.addmod_bh_bearers(req.ue_index, req.bh_bearers_to_addmod));
+    if (not add_ue_result) {
+      update_cs_rnti(false);
+      CORO_EARLY_RETURN(handle_result(false));
+    }
+
+    CORO_AWAIT_VALUE(add_ue_result, dl_unit.addmod_bh_bearers(req.ue_index, req.pcell_index, req.bh_bearers_to_addmod));
+    if (not add_ue_result) {
+      update_cs_rnti(false);
+      CORO_EARLY_RETURN(handle_result(false));
+    }
+  }
+
   // > Reconfigure UE in Scheduler.
   logger.debug("{}: started...", mac_log_prefix(req.ue_index, req.crnti, "Sched UE Config"));
   CORO_AWAIT_VALUE(sched_conf_res, sched_cfg.handle_ue_reconfiguration_request(req));
@@ -84,6 +99,19 @@ void mac_ue_reconfiguration_procedure::operator()(coro_context<async_task<mac_ue
 
     // > Remove logical channels in the MUX.
     CORO_AWAIT_VALUE(add_ue_result, dl_unit.remove_bearers(req.ue_index, req.pcell_index, req.bearers_to_rem));
+    if (not add_ue_result) {
+      CORO_EARLY_RETURN(handle_result(false));
+    }
+  }
+
+  // If there are BH bearers to remove.
+  if (not req.bh_bearers_to_rem.empty()) {
+    CORO_AWAIT_VALUE(add_ue_result, ul_unit.remove_bh_bearers(req.ue_index, req.bh_bearers_to_rem));
+    if (not add_ue_result) {
+      CORO_EARLY_RETURN(handle_result(false));
+    }
+
+    CORO_AWAIT_VALUE(add_ue_result, dl_unit.remove_bh_bearers(req.ue_index, req.pcell_index, req.bh_bearers_to_rem));
     if (not add_ue_result) {
       CORO_EARLY_RETURN(handle_result(false));
     }

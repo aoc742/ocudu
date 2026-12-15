@@ -99,8 +99,16 @@ struct formatter<ocudu::mac_ul_sch_subpdu> {
   auto format(const ocudu::mac_ul_sch_subpdu& subpdu, FormatContext& ctx) const -> decltype(ctx.out())
   {
     using namespace ocudu;
+    if (subpdu.lcid().is_bh_sdu()) {
+      format_to(ctx.out(), "bh_lcid={}: len={}", subpdu.lcid().to_ext_lcid(), subpdu.sdu_length());
+      return ctx.out();
+    }
     if (subpdu.lcid().is_sdu()) {
       format_to(ctx.out(), "lcid={}: len={}", subpdu.lcid(), subpdu.sdu_length());
+      return ctx.out();
+    }
+    if (subpdu.lcid().is_elcid_1oct()) {
+      format_to(ctx.out(), "eLCID={}: len={}", static_cast<unsigned>(subpdu.lcid().to_elcid()), subpdu.sdu_length());
       return ctx.out();
     }
     switch (subpdu.lcid().value()) {

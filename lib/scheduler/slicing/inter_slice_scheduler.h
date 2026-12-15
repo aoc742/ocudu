@@ -163,6 +163,7 @@ private:
   };
 
   ran_slice_instance& get_slice(const logical_channel_config& lc_cfg);
+  ran_slice_instance& get_slice(const bh_logical_channel_config& lc_cfg);
 
   // Fetch UE if it is in a state to be added/reconfigured.
   ue* fetch_ue_to_update(du_ue_index_t ue_idx) const;

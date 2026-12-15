@@ -5,6 +5,9 @@
 
 #pragma once
 
+#include "ocudu/adt/strong_type.h"
+#include "fmt/base.h"
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -26,4 +29,35 @@ constexpr lcg_id_t NON_GBR_DRB_LCG_ID        = uint_to_lcg_id(2);
 constexpr lcg_id_t GBR_DRB_MODE_B_LCG_ID     = uint_to_lcg_id(3);
 constexpr lcg_id_t NON_GBR_DRB_MODE_B_LCG_ID = uint_to_lcg_id(4);
 
+/// Rel-17 IAB extended Logical Channel Group ID range (TS 38.331 maxLCG-ID-IAB-r17 ::= 255).
+constexpr uint16_t MAX_IAB_LCG_ID   = 255;
+constexpr size_t   MAX_NOF_IAB_LCGS = 256;
+
+struct ext_lcg_id_tag {};
+using ext_lcg_id_t = strong_type<uint8_t, ext_lcg_id_tag, strong_equality, strong_comparison>;
+
+constexpr ext_lcg_id_t from_legacy_lcg_id(lcg_id_t lcg) noexcept
+{
+  return ext_lcg_id_t{static_cast<uint8_t>(lcg)};
+}
+
 } // namespace ocudu
+
+namespace fmt {
+
+template <>
+struct formatter<ocudu::ext_lcg_id_t> {
+  template <typename ParseContext>
+  auto parse(ParseContext& ctx)
+  {
+    return ctx.begin();
+  }
+
+  template <typename FormatContext>
+  auto format(ocudu::ext_lcg_id_t lcg, FormatContext& ctx) const
+  {
+    return format_to(ctx.out(), "{}", lcg.value());
+  }
+};
+
+} // namespace fmt

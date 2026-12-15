@@ -7,6 +7,7 @@
 
 #include "ocudu/adt/bounded_bitset.h"
 #include "ocudu/adt/static_vector.h"
+#include "ocudu/mac/iab_mac_ce.h"
 #include "ocudu/ran/csi_report/csi_report_data.h"
 #include "ocudu/ran/du_types.h"
 #include "ocudu/ran/harq_id.h"
@@ -41,6 +42,23 @@ struct ul_bsr_indication_message {
   rnti_t                 crnti;
   bsr_format             type;
   ul_bsr_lcg_report_list reported_lcgs;
+};
+
+/// UL IAB Buffer Status Report for a single extended logical channel group (0..255).
+struct ul_iab_bsr_lcg_report {
+  ext_lcg_id_t lcg_id{0};
+  uint32_t     nof_bytes = 0;
+};
+
+using ul_iab_bsr_lcg_report_list = static_vector<ul_iab_bsr_lcg_report, MAX_NOF_IAB_LCGS>;
+
+/// UL IAB / Extended 256-LCG / Pre-emptive Buffer Status Report.
+struct ul_iab_bsr_indication_message {
+  du_cell_index_t            cell_index;
+  du_ue_index_t              ue_index;
+  rnti_t                     crnti;
+  bsr_format                 type;
+  ul_iab_bsr_lcg_report_list reported_lcgs;
 };
 
 /// CRC indication PDU.
@@ -309,6 +327,15 @@ public:
 
   /// \brief Handle indication that C-RNTI CE was received for the provided UE.
   virtual void handle_crnti_ce_received(du_ue_index_t ue_index) = 0;
+
+  /// \brief Handles IAB Extended 256-LCG BSR indication sent by MAC.
+  virtual void handle_ul_iab_bsr_indication(const ul_iab_bsr_indication_message& bsr) {}
+
+  /// \brief Handles IAB Pre-emptive BSR indication sent by MAC.
+  virtual void handle_ul_preemptive_bsr_indication(const ul_iab_bsr_indication_message& bsr) {}
+
+  /// \brief Handles IAB Desired Guard Symbols CE indication sent by MAC.
+  virtual void handle_ul_desired_guard_symbols_indication(du_ue_index_t ue_index, const guard_symbols_ce_payload& gs) {}
 };
 
 /// \brief Interface used to push cell-specific feedback to the scheduler.

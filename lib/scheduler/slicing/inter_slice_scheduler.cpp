@@ -369,6 +369,13 @@ void inter_slice_scheduler::add_impl(ue& u)
     }
     sl_inst.get_ues().add_logical_channel(u, lc_cfg->lcid, lc_cfg->lc_group);
   }
+  for (const bh_logical_channel_config_ptr& bh_cfg : u.logical_channels().cfg().bh_logical_channels()) {
+    ran_slice_instance& sl_inst = get_slice(*bh_cfg);
+    if (not sl_inst.get_ues().contains(u.ue_index)) {
+      get_policy(sl_inst.id).add_ue(u.ue_index);
+    }
+    sl_inst.get_ues().add_bh_logical_channel(u, bh_cfg->lcid, bh_cfg->lc_group);
+  }
 }
 
 ue* inter_slice_scheduler::fetch_ue_to_update(du_ue_index_t ue_idx) const
@@ -415,6 +422,18 @@ ran_slice_instance& inter_slice_scheduler::get_slice(const logical_channel_confi
       });
   if (it == slices.end() or lc_cfg.rrm_policy == rrm_policy_member{}) {
     // Slice with the provided RRM policy member was not found. Return default DRB slice.
+    return slices[DEFAULT_DRB_RAN_SLICE_ID]->inst;
+  }
+  return (*it)->inst;
+}
+
+ran_slice_instance& inter_slice_scheduler::get_slice(const bh_logical_channel_config& lc_cfg)
+{
+  auto it =
+      std::find_if(slices.begin(), slices.end(), [&lc_cfg](const std::unique_ptr<ran_slice_sched_context>& slice) {
+        return slice->inst.cfg.rrc_member == lc_cfg.rrm_policy;
+      });
+  if (it == slices.end() or lc_cfg.rrm_policy == rrm_policy_member{}) {
     return slices[DEFAULT_DRB_RAN_SLICE_ID]->inst;
   }
   return (*it)->inst;

@@ -50,6 +50,13 @@ struct mac_logical_channel_config {
   mac_sdu_tx_builder*  dl_bearer;
 };
 
+/// Parameters passed to MAC concerning a Backhaul (BH) RLC channel identified by an extended LCID (320..65855).
+struct mac_bh_logical_channel_config {
+  ext_lcid_t           lcid      = INVALID_EXT_LCID;
+  mac_sdu_rx_notifier* ul_bearer = nullptr;
+  mac_sdu_tx_builder*  dl_bearer = nullptr;
+};
+
 /// Input parameters used to create a UE in the scheduler.
 struct mac_ue_create_request {
   /// Serving cell of the UE to be created.
@@ -59,14 +66,15 @@ struct mac_ue_create_request {
   /// \brief C-RNTI to assign to the newly created UE. The C-RNTI can be set to be equal to a previously allocated
   /// TC-RNTI, in case the UE went through RA procedure. If this field is equal INVALID_RNTI, the MAC will generate a
   /// new C-RNTI.
-  rnti_t                                  crnti;
-  mac_ue_radio_link_notifier*             rlf_notifier;
-  std::vector<mac_logical_channel_config> bearers;
-  mac_cell_group_config                   mac_cell_group_cfg;
-  physical_cell_group_config              phy_cell_group_cfg;
-  bool                                    initial_fallback = true;
-  const byte_buffer*                      ul_ccch_msg      = nullptr;
-  std::optional<slot_point>               ul_ccch_slot_rx;
+  rnti_t                                     crnti;
+  mac_ue_radio_link_notifier*                rlf_notifier;
+  std::vector<mac_logical_channel_config>    bearers;
+  std::vector<mac_bh_logical_channel_config> bh_bearers;
+  mac_cell_group_config                      mac_cell_group_cfg;
+  physical_cell_group_config                 phy_cell_group_cfg;
+  bool                                       initial_fallback = true;
+  const byte_buffer*                         ul_ccch_msg      = nullptr;
+  std::optional<slot_point>                  ul_ccch_slot_rx;
   /// RA preamble to be used within a Contention-free RA procedure context.
   std::optional<unsigned> cfra_preamble_index;
   /// Number of DL HARQ processes configured for the UE on its PCell. Used by MAC to dimension DL HARQ buffers.
@@ -94,11 +102,13 @@ struct mac_ue_reconfiguration_request {
   bool cs_rnti_requested = false;
   /// When set, carries the generated CS-RNTI for this UE that needs to be passed to the scheduler.
   /// If not set, the scheduler won't associate any CS-RNTI with this UE.
-  std::optional<rnti_t>                     assigned_cs_rnti;
-  std::vector<mac_logical_channel_config>   bearers_to_addmod;
-  std::vector<lcid_t>                       bearers_to_rem;
-  std::optional<mac_cell_group_config>      mac_cell_group_cfg;
-  std::optional<physical_cell_group_config> phy_cell_group_cfg;
+  std::optional<rnti_t>                      assigned_cs_rnti;
+  std::vector<mac_logical_channel_config>    bearers_to_addmod;
+  std::vector<lcid_t>                        bearers_to_rem;
+  std::vector<mac_bh_logical_channel_config> bh_bearers_to_addmod;
+  std::vector<ext_lcid_t>                    bh_bearers_to_rem;
+  std::optional<mac_cell_group_config>       mac_cell_group_cfg;
+  std::optional<physical_cell_group_config>  phy_cell_group_cfg;
   // Scheduler-only params.
   sched_ue_config_request sched_cfg;
 };

@@ -71,6 +71,21 @@ public:
   /// Apply a downlink buffer occupancy update of a bearer of a UE of the cell group.
   virtual bool handle_dl_buffer_state_indication(const dl_buffer_state_indication_message& dl_bo) = 0;
 
+  /// Apply a downlink buffer occupancy update of an IAB BH RLC channel of a UE of the cell group.
+  virtual bool handle_bh_dl_buffer_state_indication(const bh_dl_buffer_state_indication_message& dl_bo)
+  {
+    return false;
+  }
+
+  /// Handle IAB Extended BSR indication for a UE of the cell group.
+  virtual bool handle_ul_iab_bsr_indication(const ul_iab_bsr_indication_message& bsr) { return false; }
+
+  /// Handle IAB Pre-emptive BSR indication for a UE of the cell group.
+  virtual bool handle_ul_preemptive_bsr_indication(const ul_iab_bsr_indication_message& bsr) { return false; }
+
+  /// Handle IAB Desired Guard Symbols MAC CE indication for a UE of the cell group.
+  virtual void handle_ul_desired_guard_symbols_indication(du_ue_index_t ue_index, const guard_symbols_ce_payload& gs) {}
+
   /// Complete the contention resolution of a UE of the cell group whose contention-free Msg3 was ACKed.
   virtual void handle_cfra_msg3_acked(du_ue_index_t ue_index) = 0;
 

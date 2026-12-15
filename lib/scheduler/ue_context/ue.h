@@ -76,6 +76,9 @@ public:
   /// \brief Handles received BSR indication by updating UE UL logical channel states.
   void handle_bsr_indication(const ul_bsr_indication_message& msg) { lc_ch_mgr.handle_bsr_indication(msg); }
 
+  /// \brief Handles received IAB Extended/Pre-emptive BSR indication.
+  void handle_iab_bsr_indication(const ul_iab_bsr_indication_message& msg) { lc_ch_mgr.handle_iab_bsr_indication(msg); }
+
   /// \brief Handles MAC CE indication.
   void handle_dl_mac_ce_indication(const dl_mac_ce_indication& msg)
   {
@@ -93,6 +96,9 @@ public:
 
   /// \brief Handles DL Buffer State indication.
   void handle_dl_buffer_state_indication(lcid_t lcid, unsigned bs, slot_point hol_toa = {});
+
+  /// \brief Handles IAB BH RLC DL Buffer State indication.
+  void handle_bh_dl_buffer_state_indication(ext_lcid_t lcid, unsigned bs, slot_point hol_toa = {});
 
   /// \brief Computes the number of UL pending bytes that are not already allocated in a UL HARQ. The value is used
   /// to derive the required transport block size for an UL grant.

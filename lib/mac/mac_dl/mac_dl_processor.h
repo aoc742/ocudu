@@ -59,6 +59,13 @@ public:
   async_task<bool>
   remove_bearers(du_ue_index_t ue_index, du_cell_index_t pcell_index, span<const lcid_t> lcids_to_rem) override;
 
+  async_task<bool> addmod_bh_bearers(du_ue_index_t                             ue_index,
+                                     du_cell_index_t                           pcell_index,
+                                     span<const mac_bh_logical_channel_config> bh_logical_channels) override;
+
+  async_task<bool>
+  remove_bh_bearers(du_ue_index_t ue_index, du_cell_index_t pcell_index, span<const ext_lcid_t> lcids_to_rem) override;
+
   mac_cell_slot_handler& get_slot_handler(du_cell_index_t cell_index) { return *cells[cell_index]; }
 
 private:

@@ -7,6 +7,7 @@
 
 #include "../rnti_value_table.h"
 #include "ocudu/adt/slotted_vector.h"
+#include "ocudu/adt/static_flat_map.h"
 #include "ocudu/mac/mac_sdu_handler.h"
 #include "ocudu/mac/mac_ue_configurator.h"
 #include "ocudu/ocudulog/logger.h"
@@ -31,6 +32,9 @@ public:
 
   /// List of UL PDU notification endpoints associated to UE's logical channels.
   slotted_vector<mac_sdu_rx_notifier*> ul_bearers;
+
+  /// List of UL PDU notification endpoints associated to UE's BH RLC channels (320..65855).
+  static_flat_map<uint32_t, mac_sdu_rx_notifier*, MAX_BH_RLC_CHS_PER_UE> bh_ul_bearers;
 };
 
 /// Class that manages the creation/reconfiguration/deletion of UEs from the MAC UL
@@ -52,6 +56,12 @@ public:
 
   /// Remove bearers based on LCID.
   bool remove_bearers(du_ue_index_t ue_index, span<const lcid_t> lcids);
+
+  /// Add/modify BH bearers for existing UE.
+  bool addmod_bh_bearers(du_ue_index_t ue_index, span<const mac_bh_logical_channel_config> bh_channels);
+
+  /// Remove BH bearers based on extended LCID.
+  bool remove_bh_bearers(du_ue_index_t ue_index, span<const ext_lcid_t> lcids);
 
   void remove_ue(du_ue_index_t ue_index);
 

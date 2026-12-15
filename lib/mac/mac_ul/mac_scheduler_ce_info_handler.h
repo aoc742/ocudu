@@ -6,6 +6,7 @@
 #pragma once
 
 #include "ul_bsr.h"
+#include "ocudu/mac/iab_mac_ce.h"
 #include "ocudu/mac/ue_con_res_id.h"
 #include "ocudu/ran/du_types.h"
 #include "ocudu/ran/logical_channel/lcid_dl_sch.h"
@@ -68,6 +69,23 @@ struct mac_cg_confirmation_ce_info {
   slot_point      slot_rx;
 };
 
+/// Information and context relative to a decoded IAB Pre-emptive or Extended 256-LCG BSR MAC CE.
+struct mac_iab_bsr_ce_info {
+  du_cell_index_t         cell_index;
+  du_ue_index_t           ue_index;
+  rnti_t                  rnti;
+  bsr_format              bsr_fmt;
+  ext_lcg_bsr_report_list lcg_reports;
+};
+
+/// Information and context relative to a decoded Desired Guard Symbols MAC CE.
+struct mac_desired_guard_symbols_ce_info {
+  du_cell_index_t          cell_index;
+  du_ue_index_t            ue_index;
+  rnti_t                   rnti;
+  guard_symbols_ce_payload guard_symbols;
+};
+
 /// \brief Interface between MAC and scheduler that is used by MAC to forward MAC CE information and force UL grants.
 class mac_scheduler_ce_info_handler
 {
@@ -76,6 +94,15 @@ public:
 
   /// \brief Forward to scheduler any decoded UL BSRs for a given UE.
   virtual void handle_ul_bsr_indication(const mac_bsr_ce_info& bsr) = 0;
+
+  /// \brief Forward to scheduler any decoded UL Pre-emptive BSR for a given UE.
+  virtual void handle_ul_preemptive_bsr_indication(const mac_iab_bsr_ce_info& bsr) {}
+
+  /// \brief Forward to scheduler any decoded UL Extended 256-LCG BSR for a given UE.
+  virtual void handle_ul_iab_bsr_indication(const mac_iab_bsr_ce_info& bsr) {}
+
+  /// \brief Forward to scheduler any decoded UL Desired Guard Symbols MAC CE for a given UE.
+  virtual void handle_ul_desired_guard_symbols_indication(const mac_desired_guard_symbols_ce_info& gs) {}
 
   /// \brief Force the UL grant scheduling for a given UE.
   virtual void handle_ul_sched_command(const mac_ul_scheduling_command& sched_cmd) = 0;

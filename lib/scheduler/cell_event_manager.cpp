@@ -58,6 +58,7 @@ class ocudu::cell_event_dispatcher
   // confirmations are generated, not the rate at which they arrive: each UE sends its CE on its own next UL
   // opportunity, so in TDD the confirmations triggered over a whole DL run can land in the same few UL slots.
   static constexpr size_t CG_CONFIRMATIONS_POOL_SIZE = MAX_PUSCH_PDUS_PER_SLOT * 8;
+  static constexpr size_t IAB_BSR_POOL_SIZE          = 2 * MAC_REPORT_POOL_SIZE;
 
   /// \brief Capacity of the queue of pending events.
   ///
@@ -72,6 +73,7 @@ class ocudu::cell_event_dispatcher
                                              SRS_POOL_SIZE +             // SRS PDUs
                                              UE_CONFIG_EVENT_SIZE +      // UE creation/reconfiguration/deletion
                                              3 * MAC_REPORT_POOL_SIZE +  // BSR, PHR and TA reports
+                                             IAB_BSR_POOL_SIZE +         // IAB BSR and pre-emptive BSR
                                              SLICE_RECONF_POOL_SIZE +    // slice reconfigurations
                                              CG_CONFIRMATIONS_POOL_SIZE; // CG confirmations
 
@@ -84,6 +86,7 @@ class ocudu::cell_event_dispatcher
   using srs_pool             = bounded_object_pool<srs_indication::srs_indication_pdu>;
   using uci_pool             = bounded_object_pool<uci_indication::uci_pdu>;
   using bsr_pool             = bounded_object_pool<ul_bsr_indication_message>;
+  using iab_bsr_pool         = bounded_object_pool<ul_iab_bsr_indication_message>;
   using phr_pool             = bounded_object_pool<ul_phr_indication_message>;
   using ta_report_pool       = bounded_object_pool<ul_ta_report_indication_message>;
   using slice_reconf_pool    = bounded_object_pool<du_cell_slice_reconfig_request>;
@@ -119,6 +122,7 @@ public:
     pending_srss(SRS_POOL_SIZE),
     pending_ucis(UCI_POOL_SIZE),
     pending_bsrs(MAC_REPORT_POOL_SIZE),
+    pending_iab_bsrs(IAB_BSR_POOL_SIZE),
     pending_phrs(MAC_REPORT_POOL_SIZE),
     pending_ta_reports(MAC_REPORT_POOL_SIZE),
     pending_slice_reconfs(SLICE_RECONF_POOL_SIZE),
@@ -203,6 +207,8 @@ private:
       return "UCI";
     } else if constexpr (std::is_same_v<PDUType, ul_bsr_indication_message>) {
       return "BSR";
+    } else if constexpr (std::is_same_v<PDUType, ul_iab_bsr_indication_message>) {
+      return "IAB BSR";
     } else if constexpr (std::is_same_v<PDUType, ul_phr_indication_message>) {
       return "PHR";
     } else if constexpr (std::is_same_v<PDUType, ul_ta_report_indication_message>) {
@@ -228,6 +234,7 @@ private:
   srs_pool             pending_srss;
   uci_pool             pending_ucis;
   bsr_pool             pending_bsrs;
+  iab_bsr_pool         pending_iab_bsrs;
   phr_pool             pending_phrs;
   ta_report_pool       pending_ta_reports;
   slice_reconf_pool    pending_slice_reconfs;
@@ -242,6 +249,7 @@ private:
              srs_pool*,
              uci_pool*,
              bsr_pool*,
+             iab_bsr_pool*,
              phr_pool*,
              ta_report_pool*,
              slice_reconf_pool*,
@@ -255,6 +263,7 @@ private:
             &pending_srss,
             &pending_ucis,
             &pending_bsrs,
+            &pending_iab_bsrs,
             &pending_phrs,
             &pending_ta_reports,
             &pending_slice_reconfs,
@@ -404,6 +413,11 @@ void cell_event_manager::run_slot(slot_point sl_tx)
 void cell_event_manager::handle_dl_buffer_state_indication(const dl_buffer_state_indication_message& dl_bo)
 {
   dl_bo_mng->handle_dl_buffer_state_indication(dl_bo);
+}
+
+void cell_event_manager::handle_bh_dl_buffer_state_indication(const bh_dl_buffer_state_indication_message& dl_bo)
+{
+  dispatcher->push("BH DL BO", [this, dl_bo]() { ue_ev_handler.handle_bh_dl_buffer_state_indication(dl_bo); });
 }
 
 void cell_event_manager::handle_paging_information(const sched_paging_information& pi)
@@ -624,6 +638,34 @@ void cell_event_manager::handle_ul_bsr_indication(const ul_bsr_indication_messag
       metrics.handle_ul_bsr_indication(*bsr_ptr);
     }
   });
+}
+
+void cell_event_manager::handle_ul_iab_bsr_indication(const ul_iab_bsr_indication_message& bsr)
+{
+  auto bsr_ptr = dispatcher->create_pdu(bsr);
+  if (bsr_ptr == nullptr) {
+    return;
+  }
+  dispatcher->push("IAB BSR",
+                   [this, bsr_ptr = std::move(bsr_ptr)]() { ue_ev_handler.handle_ul_iab_bsr_indication(*bsr_ptr); });
+}
+
+void cell_event_manager::handle_ul_preemptive_bsr_indication(const ul_iab_bsr_indication_message& bsr)
+{
+  auto bsr_ptr = dispatcher->create_pdu(bsr);
+  if (bsr_ptr == nullptr) {
+    return;
+  }
+  dispatcher->push("Pre-emptive BSR", [this, bsr_ptr = std::move(bsr_ptr)]() {
+    ue_ev_handler.handle_ul_preemptive_bsr_indication(*bsr_ptr);
+  });
+}
+
+void cell_event_manager::handle_ul_desired_guard_symbols_indication(du_ue_index_t                   ue_index,
+                                                                    const guard_symbols_ce_payload& gs)
+{
+  dispatcher->push("Desired Guard Symbols",
+                   [this, ue_index, gs]() { ue_ev_handler.handle_ul_desired_guard_symbols_indication(ue_index, gs); });
 }
 
 void cell_event_manager::handle_ul_phr_indication(const ul_phr_indication_message& phr)

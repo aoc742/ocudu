@@ -69,6 +69,12 @@ public:
   /// Remove UE bearers in the MUX.
   async_task<bool> remove_bearers(du_ue_index_t ue_index, span<const lcid_t> lcids_to_rem);
 
+  /// Add/Modify BH UE bearers in the MUX.
+  async_task<bool> addmod_bh_bearers(du_ue_index_t ue_index, span<const mac_bh_logical_channel_config> bh_channels);
+
+  /// Remove BH UE bearers in the MUX.
+  async_task<bool> remove_bh_bearers(du_ue_index_t ue_index, span<const ext_lcid_t> lcids_to_rem);
+
 private:
   void handle_slot_indication_impl(slot_point_extended sl_tx, metric_clock::time_point enqueue_slot_tp) noexcept;
 

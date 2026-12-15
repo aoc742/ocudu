@@ -18,13 +18,24 @@ static constexpr unsigned get_mac_sdu_with_subhdr_and_rlc_hdr_estim(lcid_t lcid,
   return get_mac_sdu_required_bytes(payload + rlc_ovh);
 }
 
+/// Estimation of the space required for IAB BH MAC SDU (including RLC overhead) + 4B/5B MAC subheader.
+static constexpr unsigned get_bh_mac_sdu_with_subhdr_and_rlc_hdr_estim(unsigned payload)
+{
+  const unsigned rlc_ovh = payload > 0 ? RLC_SEGMENTATION_OVERHEAD : 0;
+  return get_mac_sdu_required_bytes(payload + rlc_ovh, true);
+}
+
 /// Determine the MAC SDU size from the total size of MAC SDU + MAC subheader.
-static unsigned get_mac_sdu_size(unsigned sdu_and_subheader_bytes)
+static unsigned get_mac_sdu_size(unsigned sdu_and_subheader_bytes, bool is_bh_2oct = false)
 {
   if (sdu_and_subheader_bytes == 0) {
     return 0;
   }
-  const unsigned sdu_size = sdu_and_subheader_bytes - MIN_MAC_SDU_SUBHEADER_SIZE;
+  const unsigned min_subhdr = is_bh_2oct ? MIN_MAC_BH_SDU_SUBHEADER_SIZE : MIN_MAC_SDU_SUBHEADER_SIZE;
+  if (sdu_and_subheader_bytes <= min_subhdr) {
+    return 0;
+  }
+  const unsigned sdu_size = sdu_and_subheader_bytes - min_subhdr;
   return sdu_size < MAC_SDU_SUBHEADER_LENGTH_THRES ? sdu_size : sdu_size - 1;
 }
 
@@ -155,6 +166,96 @@ void logical_channel_system_utils::logical_channel_mapper::rem_lcg(du_ue_index_t
   // Remove LCG entry.
   ul_fields.erase(ul_rid);
   lcg_row = invalid_row_id;
+}
+
+std::pair<soa::row_id, soa::row_id>
+logical_channel_system_utils::logical_channel_mapper::addmod_bh_lc_and_lcg(du_ue_index_t                    ue_index,
+                                                                           const bh_logical_channel_config& lc_cfg,
+                                                                           unsigned slots_per_msec)
+{
+  soa::row_id lc_rid;
+  {
+    const uint64_t key = make_bh_key(ue_index, lc_cfg.lcid);
+    auto           it  = bh_ue_lcid_to_dl_row_id.find(key);
+    if (it == bh_ue_lcid_to_dl_row_id.end()) {
+      lc_rid = dl_fields.insert(units::bytes{0}, invalid_slice_id, std::nullopt, slot_point{});
+      bh_ue_lcid_to_dl_row_id.emplace(key, static_cast<uint16_t>(lc_rid.value()));
+    } else {
+      lc_rid = soa::row_id{it->second};
+    }
+  }
+
+  soa::row_id lcg_rid;
+  {
+    const uint32_t key = make_ext_lcg_key(ue_index, lc_cfg.lc_group);
+    auto           it  = ext_ue_lcgid_to_ul_row_id.find(key);
+    if (it == ext_ue_lcgid_to_ul_row_id.end()) {
+      lcg_rid = ul_fields.insert(units::bytes{0}, invalid_slice_id, std::nullopt, lc_cfg.triggered_ul_grant);
+      ext_ue_lcgid_to_ul_row_id.emplace(key, static_cast<uint16_t>(lcg_rid.value()));
+    } else {
+      lcg_rid                                                  = soa::row_id{it->second};
+      ul_fields.at<ul_field_type::triggered_ul_grant>(lcg_rid) = lc_cfg.triggered_ul_grant;
+    }
+  }
+
+  auto& dl_qrow = dl_fields.at<dl_field_type::qos_row>(lc_rid);
+  auto& ul_qrow = ul_fields.at<ul_field_type::qos_row>(lcg_rid);
+  if (lc_cfg.qos.has_value() and lc_cfg.qos->gbr_qos_info.has_value()) {
+    const unsigned N     = lc_cfg.qos->qos.average_window_ms.value() * slots_per_msec;
+    const float    alpha = 1.0 / N;
+
+    if (not dl_qrow.has_value()) {
+      dl_qrow = qos_channels.insert(lc_qos_context{0, exp_average_fast_start<float>{alpha}});
+    } else {
+      qos_channels[*dl_qrow].dl_avg_bytes_per_slot.set_alpha(alpha);
+    }
+    if (not ul_qrow.has_value()) {
+      ul_qrow = qos_lcgs.insert(lcg_qos_context{0, 0, exp_average_fast_start<float>{alpha}});
+    } else {
+      qos_lcgs[*ul_qrow].ul_avg_bytes_per_slot.set_alpha(alpha);
+    }
+  } else {
+    if (dl_qrow.has_value()) {
+      qos_channels.erase(*dl_qrow);
+      dl_qrow = std::nullopt;
+    }
+    if (ul_qrow.has_value()) {
+      qos_lcgs.erase(*ul_qrow);
+      ul_qrow = std::nullopt;
+    }
+  }
+
+  return std::make_pair(lc_rid, lcg_rid);
+}
+
+void logical_channel_system_utils::logical_channel_mapper::rem_bh_lc(du_ue_index_t ue_index, ext_lcid_t lcid)
+{
+  const uint64_t key = make_bh_key(ue_index, lcid);
+  auto           it  = bh_ue_lcid_to_dl_row_id.find(key);
+  ocudu_assert(it != bh_ue_lcid_to_dl_row_id.end(), "Invalid UE BH eLCID deregistration");
+  const soa::row_id dl_rid = soa::row_id{it->second};
+
+  if (auto qrow = dl_qos_row(dl_rid); qrow.has_value()) {
+    qos_channels.erase(*qrow);
+  }
+
+  dl_fields.erase(dl_rid);
+  bh_ue_lcid_to_dl_row_id.erase(key);
+}
+
+void logical_channel_system_utils::logical_channel_mapper::rem_ext_lcg(du_ue_index_t ue_index, ext_lcg_id_t lcgid)
+{
+  const uint32_t key = make_ext_lcg_key(ue_index, lcgid);
+  auto           it  = ext_ue_lcgid_to_ul_row_id.find(key);
+  ocudu_assert(it != ext_ue_lcgid_to_ul_row_id.end(), "Invalid UE Extended LCG-ID deregistration");
+  const soa::row_id ul_rid = soa::row_id{it->second};
+
+  if (auto qrow = ul_qos_row(ul_rid); qrow.has_value()) {
+    qos_lcgs.erase(*qrow);
+  }
+
+  ul_fields.erase(ul_rid);
+  ext_ue_lcgid_to_ul_row_id.erase(key);
 }
 
 void logical_channel_system_utils::logical_channel_mapper::register_lc_slice(soa::row_id    lc_rid,
@@ -319,6 +420,13 @@ static uint16_t get_lc_prio(const logical_channel_config& cfg)
   return prio;
 }
 
+/// Helper to retrieve BH logical channel priority.
+static uint16_t get_bh_lc_prio(const bh_logical_channel_config& cfg)
+{
+  return cfg.qos.has_value() ? cfg.qos->qos.priority.value() * cfg.qos->arp_priority.value()
+                             : qos_prio_level_t::max() * arp_prio_level_t::max();
+}
+
 void logical_channel_system::remove_ue(soa::row_id ue_rid)
 {
   ocudu_assert(ues.has_row_id(ue_rid), "trying to remove non-existing UE");
@@ -333,9 +441,15 @@ void logical_channel_system::remove_ue(soa::row_id ue_rid)
   for (const auto& [lcid, lc_rid] : ue_ch.channels) {
     lc_mapper.rem_lc(ue_index, lcid);
   }
+  for (const auto& [lcid, lc_rid] : ue_ch.bh_channels) {
+    lc_mapper.rem_bh_lc(ue_index, lcid);
+  }
   auto& ue_ul_ch = ues.row(ue_rid).at<ue_ul_channel_context>();
   for (const auto& [lcgid, lcg_rid] : ue_ul_ch.lcgs) {
     lc_mapper.rem_lcg(ue_index, lcgid);
+  }
+  for (const auto& [lcgid, lcg_rid] : ue_ul_ch.ext_lcgs) {
+    lc_mapper.rem_ext_lcg(ue_index, lcgid);
   }
 
   // Destroy UE context.
@@ -419,6 +533,44 @@ void logical_channel_system::configure(soa::row_id ue_rid, logical_channel_confi
     return get_lc_prio(*ue_cfg.channel_configs.value()[lhs]) < get_lc_prio(*ue_cfg.channel_configs.value()[rhs]);
   });
 
+  // Remove BH LCs and extended LCGs that are not in the new config anymore.
+  for (const auto& old_bh_lc : old_cfgs->bh_logical_channels()) {
+    if (not ue_cfg.channel_configs->contains(old_bh_lc->lcid)) {
+      deregister_bh_lc_ran_slice(ue_rid, old_bh_lc->lcid);
+      ue_ch.bh_channels.erase(old_bh_lc->lcid);
+      lc_mapper.rem_bh_lc(ue_cfg.ue_index, old_bh_lc->lcid);
+    }
+    if (not ue_cfg.channel_configs->contains(old_bh_lc->lc_group) and ue_ul_ch.ext_lcgs.contains(old_bh_lc->lc_group)) {
+      deregister_ext_lcg_ran_slice(ue_rid, old_bh_lc->lc_group);
+      ue_ul_ch.ext_lcgs.erase(old_bh_lc->lc_group);
+      lc_mapper.rem_ext_lcg(ue_cfg.ue_index, old_bh_lc->lc_group);
+    }
+  }
+
+  // Add new or modify existing BH LCs and extended LCGs.
+  for (const auto& new_bh_cfg : ue_cfg.channel_configs->bh_logical_channels()) {
+    auto [lc_rid, lcg_rid] = lc_mapper.addmod_bh_lc_and_lcg(ue_cfg.ue_index, *new_bh_cfg, ue_cfg.slots_per_msec);
+    if (not ue_ch.bh_channels.contains(new_bh_cfg->lcid)) {
+      ue_ch.bh_channels.emplace(new_bh_cfg->lcid, lc_rid);
+    }
+    if (not ue_ul_ch.ext_lcgs.contains(new_bh_cfg->lc_group)) {
+      ue_ul_ch.ext_lcgs.emplace(new_bh_cfg->lc_group, lcg_rid);
+    }
+  }
+
+  // Refresh sorted BH channels list.
+  ue_ch.sorted_bh_channels.clear();
+  for (const auto& bh_lc_cfg : ue_cfg.channel_configs->bh_logical_channels()) {
+    if (not ue_ch.sorted_bh_channels.full()) {
+      ue_ch.sorted_bh_channels.push_back(bh_lc_cfg->lcid);
+    }
+  }
+  std::sort(
+      ue_ch.sorted_bh_channels.begin(), ue_ch.sorted_bh_channels.end(), [&ue_cfg](ext_lcid_t lhs, ext_lcid_t rhs) {
+        return get_bh_lc_prio(*ue_cfg.channel_configs.value()[lhs]) <
+               get_bh_lc_prio(*ue_cfg.channel_configs.value()[rhs]);
+      });
+
   refresh_restricted_slices(ue_rid);
   refresh_fallback_pending_data(ue_rid);
 }
@@ -485,6 +637,24 @@ void logical_channel_system::refresh_restricted_slices(soa::row_id ue_rid)
     if (ul_restrictions.is_restricted()) {
       auto lcg_it = ue_ul_ch.lcgs.find(lc_cfg->lc_group);
       if (lcg_it != ue_ul_ch.lcgs.end()) {
+        mark(ue_ul_ch.restricted_slices, lc_mapper.ul_slice_id(lcg_it->second));
+      }
+    }
+  }
+  for (const bh_logical_channel_config_ptr& bh_cfg : lc_cfgs->bh_logical_channels()) {
+    dl_transport_block_restrictions dl_restrictions;
+    dl_restrictions.narrow(*bh_cfg);
+    if (dl_restrictions.is_restricted()) {
+      auto ch_it = ue_ch.bh_channels.find(bh_cfg->lcid);
+      if (ch_it != ue_ch.bh_channels.end()) {
+        mark(ue_ch.restricted_slices, lc_mapper.dl_slice_id(ch_it->second));
+      }
+    }
+    ul_grant_restrictions ul_restrictions;
+    ul_restrictions.narrow(*bh_cfg);
+    if (ul_restrictions.is_restricted()) {
+      auto lcg_it = ue_ul_ch.ext_lcgs.find(bh_cfg->lc_group);
+      if (lcg_it != ue_ul_ch.ext_lcgs.end()) {
         mark(ue_ul_ch.restricted_slices, lc_mapper.ul_slice_id(lcg_it->second));
       }
     }
@@ -612,9 +782,17 @@ void logical_channel_system::deregister_lc_ran_slice(soa::row_id ue_rid, lcid_t 
       lc_mapper.deregister_lc_slice(lc_rid);
 
       // If it is the last LC attached to the slice, remove slice.
-      if (std::none_of(ue_ch.channels.begin(), ue_ch.channels.end(), [this, slid = *prev_slice_id](const auto& p) {
-            return lc_mapper.dl_slice_id(p.second) == slid;
-          })) {
+      const bool no_lc_in_slice = std::none_of(ue_ch.channels.begin(),
+                                               ue_ch.channels.end(),
+                                               [this, slid = *prev_slice_id](const auto& p) {
+                                                 return lc_mapper.dl_slice_id(p.second) == slid;
+                                               }) and
+                                  std::none_of(ue_ch.bh_channels.begin(),
+                                               ue_ch.bh_channels.end(),
+                                               [this, slid = *prev_slice_id](const auto& p) {
+                                                 return lc_mapper.dl_slice_id(p.second) == slid;
+                                               });
+      if (no_lc_in_slice) {
         // No other LC is still attached to the slice for this UE. Remove slice from UE.
         auto& ue_dl_ctxt = u.at<ue_dl_slice_context>();
         ue_dl_ctxt.pending_bytes_per_slice.erase(*prev_slice_id);
@@ -644,15 +822,141 @@ void logical_channel_system::deregister_lcg_ran_slice(soa::row_id ue_rid, lcg_id
     lc_mapper.deregister_lcg_slice(lcg_rid);
 
     // If it is the last LCG attached to the slice, remove slice.
-    if (std::none_of(ue_ch.lcgs.begin(), ue_ch.lcgs.end(), [this, slid = *prev_slice_id](const auto& ch) {
+    const bool no_lcg_in_slice =
+        std::none_of(
+            ue_ch.lcgs.begin(),
+            ue_ch.lcgs.end(),
+            [this, slid = *prev_slice_id](const auto& ch) { return lc_mapper.ul_slice_id(ch.second) == slid; }) and
+        std::none_of(ue_ch.ext_lcgs.begin(), ue_ch.ext_lcgs.end(), [this, slid = *prev_slice_id](const auto& ch) {
           return lc_mapper.ul_slice_id(ch.second) == slid;
-        })) {
+        });
+    if (no_lcg_in_slice) {
       // No other LC is still attached to the slice for this UE. Remove slice from UE.
       auto& ue_ctxt = u.at<ue_ul_slice_context>();
       ue_ctxt.pending_bytes_per_slice.erase(*prev_slice_id);
     }
   }
 
+  refresh_restricted_slices(ue_rid);
+}
+
+void logical_channel_system::set_bh_lcid_ran_slice(soa::row_id ue_rid, ext_lcid_t lcid, ran_slice_id_t slice_id)
+{
+  auto  u     = ues.row(ue_rid);
+  auto& ue_ch = u.at<ue_dl_channel_context>();
+  ocudu_assert(ue_ch.bh_channels.contains(lcid), "BH eLCID not configured");
+
+  const soa::row_id lc_rid    = ue_ch.bh_channels.at(lcid);
+  auto              cur_slice = lc_mapper.dl_slice_id(lc_rid);
+  if (cur_slice == slice_id) {
+    return;
+  }
+
+  deregister_bh_lc_ran_slice(ue_rid, lcid);
+
+  ue_dl_slice_context& ue_dl_ctx = u.at<ue_dl_slice_context>();
+  auto                 slice_it  = ue_dl_ctx.pending_bytes_per_slice.find(slice_id);
+  if (slice_it == ue_dl_ctx.pending_bytes_per_slice.end()) {
+    auto data_slice_it = slices.find(slice_id);
+    if (data_slice_it == slices.end()) {
+      slices.emplace(slice_id,
+                     ran_slice_context{bounded_bitset<MAX_NOF_DU_UES>(configured_ues.size()),
+                                       bounded_bitset<MAX_NOF_DU_UES>(configured_ues.size())});
+    }
+    ue_dl_ctx.pending_bytes_per_slice.emplace(slice_id, 0);
+  }
+
+  lc_mapper.register_lc_slice(lc_rid, slice_id);
+  on_single_channel_buf_st_update(u, slice_id, lc_mapper.dl_buf_st(lc_rid).value(), 0, true);
+  refresh_restricted_slices(ue_rid);
+}
+
+void logical_channel_system::deregister_bh_lc_ran_slice(soa::row_id ue_rid, ext_lcid_t lcid)
+{
+  auto  u     = get_ue(ue_rid);
+  auto& ue_ch = u.at<ue_dl_channel_context>();
+  if (not ue_ch.bh_channels.contains(lcid)) {
+    return;
+  }
+
+  soa::row_id lc_rid        = ue_ch.bh_channels.at(lcid);
+  auto        prev_slice_id = lc_mapper.dl_slice_id(lc_rid);
+  on_single_channel_buf_st_update(u, prev_slice_id, 0, lc_mapper.dl_buf_st(lc_rid).value(), true);
+
+  if (prev_slice_id.has_value()) {
+    lc_mapper.deregister_lc_slice(lc_rid);
+    const bool no_lc_in_slice =
+        std::none_of(
+            ue_ch.channels.begin(),
+            ue_ch.channels.end(),
+            [this, slid = *prev_slice_id](const auto& p) { return lc_mapper.dl_slice_id(p.second) == slid; }) and
+        std::none_of(ue_ch.bh_channels.begin(), ue_ch.bh_channels.end(), [this, slid = *prev_slice_id](const auto& p) {
+          return lc_mapper.dl_slice_id(p.second) == slid;
+        });
+    if (no_lc_in_slice) {
+      u.at<ue_dl_slice_context>().pending_bytes_per_slice.erase(*prev_slice_id);
+    }
+  }
+  refresh_restricted_slices(ue_rid);
+}
+
+void logical_channel_system::set_ext_lcg_ran_slice(soa::row_id ue_rid, ext_lcg_id_t lcgid, ran_slice_id_t slice_id)
+{
+  auto  u      = ues.row(ue_rid);
+  auto& ue_ch  = u.at<ue_ul_channel_context>();
+  auto& ue_ctx = u.at<ue_ul_slice_context>();
+  ocudu_assert(ue_ch.ext_lcgs.contains(lcgid), "Extended LCG-ID not configured");
+
+  soa::row_id lcg_rid   = ue_ch.ext_lcgs.at(lcgid);
+  auto        cur_slice = lc_mapper.ul_slice_id(lcg_rid);
+  if (cur_slice == slice_id) {
+    return;
+  }
+
+  deregister_ext_lcg_ran_slice(ue_rid, lcgid);
+
+  auto slice_it = ue_ctx.pending_bytes_per_slice.find(slice_id);
+  if (slice_it == ue_ctx.pending_bytes_per_slice.end()) {
+    auto data_slice_it = slices.find(slice_id);
+    if (data_slice_it == slices.end()) {
+      slices.emplace(slice_id,
+                     ran_slice_context{bounded_bitset<MAX_NOF_DU_UES>(configured_ues.size()),
+                                       bounded_bitset<MAX_NOF_DU_UES>(configured_ues.size())});
+    }
+    ue_ctx.pending_bytes_per_slice.emplace(slice_id, 0);
+  }
+
+  lc_mapper.register_lcg_slice(lcg_rid, slice_id);
+  on_single_ext_lcg_buf_st_update(u, lcgid, slice_id, lc_mapper.ul_buf_st(lcg_rid).value(), 0);
+  refresh_restricted_slices(ue_rid);
+}
+
+void logical_channel_system::deregister_ext_lcg_ran_slice(soa::row_id ue_rid, ext_lcg_id_t lcgid)
+{
+  auto  u     = get_ue(ue_rid);
+  auto& ue_ch = u.at<ue_ul_channel_context>();
+  auto  lcgit = ue_ch.ext_lcgs.find(lcgid);
+  if (lcgit == ue_ch.ext_lcgs.end()) {
+    return;
+  }
+  soa::row_id lcg_rid       = lcgit->second;
+  auto        prev_slice_id = lc_mapper.ul_slice_id(lcg_rid);
+  on_single_ext_lcg_buf_st_update(u, lcgid, prev_slice_id, 0, lc_mapper.ul_buf_st(lcg_rid).value());
+
+  if (prev_slice_id.has_value()) {
+    lc_mapper.deregister_lcg_slice(lcg_rid);
+    const bool no_lcg_in_slice =
+        std::none_of(
+            ue_ch.lcgs.begin(),
+            ue_ch.lcgs.end(),
+            [this, slid = *prev_slice_id](const auto& ch) { return lc_mapper.ul_slice_id(ch.second) == slid; }) and
+        std::none_of(ue_ch.ext_lcgs.begin(), ue_ch.ext_lcgs.end(), [this, slid = *prev_slice_id](const auto& ch) {
+          return lc_mapper.ul_slice_id(ch.second) == slid;
+        });
+    if (no_lcg_in_slice) {
+      u.at<ue_ul_slice_context>().pending_bytes_per_slice.erase(*prev_slice_id);
+    }
+  }
   refresh_restricted_slices(ue_rid);
 }
 
@@ -687,10 +991,34 @@ void logical_channel_system::handle_dl_buffer_status_indication(soa::row_id ue_r
   }
 }
 
+void logical_channel_system::handle_bh_dl_buffer_status_indication(soa::row_id ue_row_id,
+                                                                   ext_lcid_t  lcid,
+                                                                   unsigned    buffer_status,
+                                                                   slot_point  hol_toa)
+{
+  static constexpr unsigned max_buffer_status = 1U << 24U;
+  ocudu_sanity_check(is_bh_elcid(lcid), "Invalid BH eLCID={}", lcid);
+  auto  u     = get_ue(ue_row_id);
+  auto& ue_ch = u.at<ue_dl_channel_context>();
+  if (not ue_ch.bh_channels.contains(lcid)) {
+    return;
+  }
+
+  soa::row_id lc_rid      = ue_ch.bh_channels.at(lcid);
+  auto&       buf_st      = lc_mapper.dl_buf_st(lc_rid);
+  auto        prev_buf_st = buf_st.value();
+
+  buf_st                    = units::bytes{std::min(buffer_status, max_buffer_status)};
+  lc_mapper.hol_toa(lc_rid) = hol_toa;
+
+  on_single_channel_buf_st_update(u, lc_mapper.dl_slice_id(lc_rid), buf_st.value(), prev_buf_st, true);
+}
+
 void logical_channel_system::on_single_channel_buf_st_update(ue_row&                              u,
                                                              const std::optional<ran_slice_id_t>& slice_id,
                                                              unsigned                             new_buf_st,
-                                                             unsigned                             prev_buf_st)
+                                                             unsigned                             prev_buf_st,
+                                                             bool                                 is_bh)
 {
   if (not slice_id.has_value()) {
     // No slice associated with this logical channel or it is inactive.
@@ -699,8 +1027,8 @@ void logical_channel_system::on_single_channel_buf_st_update(ue_row&            
   // In case this logical channel has a RAN slice associated, (differentially) update the pending bytes for the slice.
   auto&      ue_dl_ctx               = u.at<ue_dl_slice_context>();
   auto&      slice_pending_bytes     = ue_dl_ctx.pending_bytes_per_slice.find(*slice_id)->second;
-  const auto prev_buf_st_incl_subhdr = get_mac_sdu_required_bytes(prev_buf_st);
-  const auto new_buf_st_incl_subhdr  = get_mac_sdu_required_bytes(new_buf_st);
+  const auto prev_buf_st_incl_subhdr = get_mac_sdu_required_bytes(prev_buf_st, is_bh);
+  const auto new_buf_st_incl_subhdr  = get_mac_sdu_required_bytes(new_buf_st, is_bh);
   ocudu_sanity_check(slice_pending_bytes + new_buf_st_incl_subhdr >= prev_buf_st_incl_subhdr,
                      "Invalid slice pending bytes");
   const auto prev_slice_pending_bytes = slice_pending_bytes;
@@ -735,6 +1063,30 @@ void logical_channel_system::on_single_lcg_buf_st_update(ue_row&                
 
   if ((prev_slice_pending_bytes > 0) != (slice_pending_bytes > 0)) {
     // zero crossing detected. Update the slice UE with pending data bitmap.
+    auto& ue_cfg = u.at<ue_config_context>();
+    slices.at(*slice_id).pending_ul_ues.set(ue_cfg.ue_index, slice_pending_bytes > 0);
+  }
+}
+
+void logical_channel_system::on_single_ext_lcg_buf_st_update(ue_row&                              u,
+                                                             ext_lcg_id_t                         lcgid,
+                                                             const std::optional<ran_slice_id_t>& slice_id,
+                                                             unsigned                             new_buf_st,
+                                                             unsigned                             prev_buf_st)
+{
+  if (not slice_id.has_value()) {
+    return;
+  }
+  auto&      ue_ctx              = u.at<ue_ul_slice_context>();
+  auto&      slice_pending_bytes = ue_ctx.pending_bytes_per_slice.find(*slice_id)->second;
+  const auto prev_buf_st_incl_subhdr =
+      get_mac_sdu_required_bytes(add_upper_layer_header_bytes(lcgid, prev_buf_st), true);
+  const auto new_buf_st_incl_subhdr = get_mac_sdu_required_bytes(add_upper_layer_header_bytes(lcgid, new_buf_st), true);
+  ocudu_assert(slice_pending_bytes + new_buf_st_incl_subhdr >= prev_buf_st_incl_subhdr, "Invalid slice pending bytes");
+  const auto prev_slice_pending_bytes = slice_pending_bytes;
+  slice_pending_bytes += new_buf_st_incl_subhdr - prev_buf_st_incl_subhdr;
+
+  if ((prev_slice_pending_bytes > 0) != (slice_pending_bytes > 0)) {
     auto& ue_cfg = u.at<ue_config_context>();
     slices.at(*slice_id).pending_ul_ues.set(ue_cfg.ue_index, slice_pending_bytes > 0);
   }
@@ -842,6 +1194,68 @@ void logical_channel_system::handle_bsr_indication(soa::row_id ue_row_id, const 
   }
 }
 
+void logical_channel_system::handle_iab_bsr_indication(soa::row_id ue_row_id, const ul_iab_bsr_indication_message& msg)
+{
+  static constexpr unsigned max_buffer_status = 1U << 24U;
+  auto                      u                 = get_ue(ue_row_id);
+  auto&                     ue_ch             = u.at<ue_ul_channel_context>();
+
+  std::array<bool, MAX_NOF_IAB_LCGS> reported_ext{};
+  bool                               srb_lcg_reported = false;
+
+  for (const auto& lcg_report : msg.reported_lcgs) {
+    reported_ext[lcg_report.lcg_id.value()] = true;
+
+    auto ext_it = ue_ch.ext_lcgs.find(lcg_report.lcg_id);
+    if (ext_it != ue_ch.ext_lcgs.end()) {
+      soa::row_id   lcg_rid     = ext_it->second;
+      units::bytes& buf_st      = lc_mapper.ul_buf_st(lcg_rid);
+      const auto    prev_buf_st = buf_st.value();
+      buf_st                    = units::bytes{std::min(lcg_report.nof_bytes, max_buffer_status)};
+      if (unsigned* sched_bytes_accum = lc_mapper.ul_sched_bytes_accum(lcg_rid); sched_bytes_accum != nullptr) {
+        *sched_bytes_accum = 0;
+      }
+      on_single_ext_lcg_buf_st_update(u, ext_it->first, lc_mapper.ul_slice_id(lcg_rid), buf_st.value(), prev_buf_st);
+    } else if (lcg_report.lcg_id.value() < MAX_NOF_LCGS) {
+      const lcg_id_t legacy_lcg = uint_to_lcg_id(lcg_report.lcg_id.value());
+      auto           leg_it     = ue_ch.lcgs.find(legacy_lcg);
+      if (leg_it != ue_ch.lcgs.end()) {
+        srb_lcg_reported |= (legacy_lcg == uint_to_lcg_id(0));
+        soa::row_id   lcg_rid     = leg_it->second;
+        units::bytes& buf_st      = lc_mapper.ul_buf_st(lcg_rid);
+        const auto    prev_buf_st = buf_st.value();
+        buf_st                    = units::bytes{std::min(lcg_report.nof_bytes, max_buffer_status)};
+        if (unsigned* sched_bytes_accum = lc_mapper.ul_sched_bytes_accum(lcg_rid); sched_bytes_accum != nullptr) {
+          *sched_bytes_accum = 0;
+        }
+        on_single_lcg_buf_st_update(u, leg_it->first, lc_mapper.ul_slice_id(lcg_rid), buf_st.value(), prev_buf_st);
+      }
+    }
+  }
+
+  // For Extended Long Truncated BSR, any configured ext_lcg absent from the report is implicitly zeroed.
+  if (msg.type == bsr_format::EXTENDED_LONG_TRUNC_BSR) {
+    for (const auto& [ext_lcgid, lcg_rid] : ue_ch.ext_lcgs) {
+      if (reported_ext[ext_lcgid.value()]) {
+        continue;
+      }
+      units::bytes& buf_st      = lc_mapper.ul_buf_st(lcg_rid);
+      const auto    prev_buf_st = buf_st.value();
+      if (prev_buf_st > 0) {
+        buf_st = units::bytes{0};
+        if (unsigned* sched_bytes_accum = lc_mapper.ul_sched_bytes_accum(lcg_rid); sched_bytes_accum != nullptr) {
+          *sched_bytes_accum = 0;
+        }
+        on_single_ext_lcg_buf_st_update(u, ext_lcgid, lc_mapper.ul_slice_id(lcg_rid), 0, prev_buf_st);
+      }
+    }
+  }
+
+  if (srb_lcg_reported) {
+    refresh_fallback_pending_data(ue_row_id);
+  }
+}
+
 lcid_t logical_channel_system::get_max_prio_lcid(const const_ue_row& u) const
 {
   for (const auto lcid : u.at<ue_dl_channel_context>().sorted_channels) {
@@ -917,6 +1331,64 @@ logical_channel_system::allocate_mac_sdu(soa::row_id ue_rid, dl_msg_lc_info& sub
 
   // Set subPDU info.
   subpdu.lcid        = lcid;
+  subpdu.sched_bytes = sdu_size;
+
+  return alloc_bytes;
+}
+
+unsigned logical_channel_system::allocate_mac_bh_sdu(soa::row_id     ue_rid,
+                                                     dl_msg_lc_info& subpdu,
+                                                     ext_lcid_t      lcid,
+                                                     unsigned        rem_bytes)
+{
+  subpdu.lcid        = lcid_dl_sch_t::INVALID;
+  subpdu.sched_bytes = 0;
+
+  ocudu_sanity_check(is_bh_elcid(lcid), "Invalid BH eLCID={}", lcid);
+  const unsigned min_bytes_needed = get_bh_mac_sdu_with_subhdr_and_rlc_hdr_estim(1);
+  if (rem_bytes < min_bytes_needed) {
+    return 0;
+  }
+  auto        u         = get_ue(ue_rid);
+  auto&       ue_ch_ctx = u.at<ue_dl_channel_context>();
+  soa::row_id lc_rid    = ue_ch_ctx.bh_channels.at(lcid);
+
+  unsigned lch_bytes_and_subhr = dl_pending_bytes(lc_rid, true);
+  if (lch_bytes_and_subhr == 0) {
+    return 0;
+  }
+  lch_bytes_and_subhr = std::max(lch_bytes_and_subhr, min_bytes_needed);
+
+  unsigned                  alloc_bytes        = std::min(rem_bytes, lch_bytes_and_subhr);
+  const unsigned            leftover_bytes     = rem_bytes - alloc_bytes;
+  static constexpr unsigned MIN_LEFTOVER_BYTES = 6U;
+  if (leftover_bytes > 0 and (leftover_bytes <= MIN_LEFTOVER_BYTES)) {
+    alloc_bytes += leftover_bytes;
+  }
+  if (alloc_bytes == MAC_SDU_SUBHEADER_LENGTH_THRES + MIN_MAC_BH_SDU_SUBHEADER_SIZE) {
+    // Avoid invalid combination of 4B subheader and >=256B payload.
+    alloc_bytes--;
+  }
+
+  const unsigned sdu_size = get_mac_sdu_size(alloc_bytes, true);
+  if (sdu_size == 0) {
+    return 0;
+  }
+
+  auto&          buf_st           = lc_mapper.dl_buf_st(lc_rid);
+  const unsigned last_sched_bytes = std::min(sdu_size, buf_st.value());
+  auto           new_buf_st       = buf_st.value() - last_sched_bytes;
+  if (new_buf_st > 0) {
+    new_buf_st += RLC_SEGMENTATION_OVERHEAD;
+  }
+  auto prev_buf_st = buf_st.value();
+  buf_st           = units::bytes{new_buf_st};
+  on_single_channel_buf_st_update(u, lc_mapper.dl_slice_id(lc_rid), new_buf_st, prev_buf_st, true);
+  if (unsigned* last_sched_ptr = lc_mapper.last_dl_sched_bytes(lc_rid); last_sched_ptr != nullptr) {
+    *last_sched_ptr = last_sched_bytes;
+  }
+
+  subpdu.lcid        = lcid_dl_sch_t::from_bh_lcid(lcid);
   subpdu.sched_bytes = sdu_size;
 
   return alloc_bytes;
@@ -1033,9 +1505,19 @@ void ue_logical_channel_repository::set_lcid_ran_slice(lcid_t lcid, ran_slice_id
   parent->set_lcid_ran_slice(ue_row_id, lcid, slice_id);
 }
 
+void ue_logical_channel_repository::set_lcid_ran_slice(ext_lcid_t lcid, ran_slice_id_t slice_id)
+{
+  parent->set_bh_lcid_ran_slice(ue_row_id, lcid, slice_id);
+}
+
 void ue_logical_channel_repository::set_lcg_ran_slice(lcg_id_t lcgid, ran_slice_id_t slice_id)
 {
   parent->set_lcg_ran_slice(ue_row_id, lcgid, slice_id);
+}
+
+void ue_logical_channel_repository::set_lcg_ran_slice(ext_lcg_id_t lcgid, ran_slice_id_t slice_id)
+{
+  parent->set_ext_lcg_ran_slice(ue_row_id, lcgid, slice_id);
 }
 
 void ue_logical_channel_repository::reset_lcid_ran_slice(lcid_t lcid)
@@ -1043,17 +1525,31 @@ void ue_logical_channel_repository::reset_lcid_ran_slice(lcid_t lcid)
   parent->deregister_lc_ran_slice(ue_row_id, lcid);
 }
 
+void ue_logical_channel_repository::reset_lcid_ran_slice(ext_lcid_t lcid)
+{
+  parent->deregister_bh_lc_ran_slice(ue_row_id, lcid);
+}
+
 void ue_logical_channel_repository::reset_lcg_ran_slice(lcg_id_t lcgid)
 {
   parent->deregister_lcg_ran_slice(ue_row_id, lcgid);
 }
 
+void ue_logical_channel_repository::reset_lcg_ran_slice(ext_lcg_id_t lcgid)
+{
+  parent->deregister_ext_lcg_ran_slice(ue_row_id, lcgid);
+}
+
 unsigned ue_logical_channel_repository::total_dl_pending_bytes() const
 {
-  auto     u     = get_ue_row();
-  unsigned bytes = pending_ce_bytes();
-  for (const auto& [lcid, lc_rid] : u.at<logical_channel_system::ue_dl_channel_context>().channels) {
+  auto        u     = get_ue_row();
+  unsigned    bytes = pending_ce_bytes();
+  const auto& ue_ch = u.at<logical_channel_system::ue_dl_channel_context>();
+  for (const auto& [lcid, lc_rid] : ue_ch.channels) {
     bytes += parent->dl_pending_bytes(lc_rid);
+  }
+  for (const auto& [lcid, lc_rid] : ue_ch.bh_channels) {
+    bytes += parent->dl_pending_bytes(lc_rid, true);
   }
   return bytes;
 }
@@ -1068,14 +1564,21 @@ unsigned ue_logical_channel_repository::dl_pending_bytes() const
       bytes += parent->dl_pending_bytes(lc_rid);
     }
   }
+  for (auto [lcid, lc_rid] : ue_ch.bh_channels) {
+    bytes += parent->dl_pending_bytes(lc_rid, true);
+  }
   return bytes;
 }
 
 unsigned ue_logical_channel_repository::ul_pending_bytes() const
 {
-  auto     u     = get_ue_row();
-  unsigned bytes = 0;
-  for (const auto& [lcgid, ul_ch_ctx] : u.at<ue_ul_channel_context>().lcgs) {
+  auto        u        = get_ue_row();
+  unsigned    bytes    = 0;
+  const auto& ue_ul_ch = u.at<ue_ul_channel_context>();
+  for (const auto& [lcgid, ul_ch_ctx] : ue_ul_ch.lcgs) {
+    bytes += pending_bytes(lcgid);
+  }
+  for (const auto& [lcgid, ul_ch_ctx] : ue_ul_ch.ext_lcgs) {
     bytes += pending_bytes(lcgid);
   }
   return bytes;
@@ -1239,6 +1742,13 @@ void ue_logical_channel_repository::handle_dl_buffer_status_indication(lcid_t   
   parent->handle_dl_buffer_status_indication(ue_row_id, lcid, buffer_status, hol_toa);
 }
 
+void ue_logical_channel_repository::handle_bh_dl_buffer_status_indication(ext_lcid_t lcid,
+                                                                          unsigned   buffer_status,
+                                                                          slot_point hol_toa)
+{
+  parent->handle_bh_dl_buffer_status_indication(ue_row_id, lcid, buffer_status, hol_toa);
+}
+
 slot_point ue_logical_channel_repository_view::pending_sr_slot_rx() const
 {
   return parent->pending_sr_slot_rx(ue_row_id);
@@ -1266,6 +1776,11 @@ void ue_logical_channel_repository::handle_bsr_indication(const ul_bsr_indicatio
   parent->handle_bsr_indication(ue_row_id, msg);
 }
 
+void ue_logical_channel_repository::handle_iab_bsr_indication(const ul_iab_bsr_indication_message& msg)
+{
+  parent->handle_iab_bsr_indication(ue_row_id, msg);
+}
+
 void ue_logical_channel_repository::handle_sr_indication(slot_point uci_slot)
 {
   if (not parent->ues_with_pending_sr.test(ue_index)) {
@@ -1279,6 +1794,12 @@ void ue_logical_channel_repository::handle_sr_indication(slot_point uci_slot)
 unsigned ue_logical_channel_repository::allocate_mac_sdu(dl_msg_lc_info& lch_info, unsigned rem_bytes, lcid_t lcid)
 {
   return parent->allocate_mac_sdu(ue_row_id, lch_info, rem_bytes, lcid);
+}
+
+unsigned
+ue_logical_channel_repository::allocate_mac_bh_sdu(dl_msg_lc_info& lch_info, unsigned rem_bytes, ext_lcid_t lcid)
+{
+  return parent->allocate_mac_bh_sdu(ue_row_id, lch_info, lcid, rem_bytes);
 }
 
 unsigned ue_logical_channel_repository::allocate_mac_ce(dl_msg_lc_info& lch_info, unsigned rem_bytes)
@@ -1356,6 +1877,28 @@ unsigned ocudu::allocate_mac_sdus(dl_msg_tb_info&                tb_info,
     tb_info.lc_chs_to_sched.push_back(subpdu);
 
     // Update remaining space taking into account the MAC SDU subheader.
+    rem_tbs -= alloc_bytes;
+  }
+
+  return total_tbs.value() - rem_tbs;
+}
+
+unsigned ocudu::allocate_mac_bh_sdus(dl_msg_tb_info&                tb_info,
+                                     ue_logical_channel_repository& lch_mng,
+                                     units::bytes                   total_tbs,
+                                     ext_lcid_t                     lcid)
+{
+  const unsigned min_mac_sdu_space = get_bh_mac_sdu_with_subhdr_and_rlc_hdr_estim(1);
+  unsigned       rem_tbs           = total_tbs.value();
+
+  while (rem_tbs >= min_mac_sdu_space and not tb_info.lc_chs_to_sched.full()) {
+    dl_msg_lc_info subpdu;
+    unsigned       alloc_bytes = lch_mng.allocate_mac_bh_sdu(subpdu, rem_tbs, lcid);
+    if (alloc_bytes == 0) {
+      break;
+    }
+
+    tb_info.lc_chs_to_sched.push_back(subpdu);
     rem_tbs -= alloc_bytes;
   }
 
@@ -1445,6 +1988,19 @@ unsigned ocudu::build_dl_transport_block_info(dl_msg_tb_info&                 tb
     }
     total_subpdu_bytes +=
         allocate_mac_sdus(tb_info, lch_mng, units::bytes{tb_size_bytes.value() - total_subpdu_bytes}, lcid);
+  }
+  for (const ext_lcid_t bh_lcid : lch_mng.get_prioritized_bh_logical_channels()) {
+    if (lch_mng.get_slice_id(bh_lcid) != slice_id or not lch_mng.has_pending_bytes(bh_lcid)) {
+      continue;
+    }
+    if (lc_cfgs.contains(bh_lcid)) {
+      if (not restrictions.admits(*lc_cfgs[bh_lcid])) {
+        continue;
+      }
+      restrictions.narrow(*lc_cfgs[bh_lcid]);
+    }
+    total_subpdu_bytes +=
+        allocate_mac_bh_sdus(tb_info, lch_mng, units::bytes{tb_size_bytes.value() - total_subpdu_bytes}, bh_lcid);
   }
   return total_subpdu_bytes;
 }

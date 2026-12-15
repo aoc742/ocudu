@@ -11,6 +11,7 @@
 #include "ocudu/adt/static_vector.h"
 #include "ocudu/adt/to_array.h"
 #include "ocudu/mac/bsr_config.h"
+#include "ocudu/mac/iab_mac_ce.h"
 
 namespace ocudu {
 
@@ -39,6 +40,26 @@ struct long_bsr_report {
 
 /// Decode Long BSR
 expected<long_bsr_report> decode_lbsr(bsr_format format, byte_buffer_view payload);
+
+/// Decode 8-LCG Pre-emptive BSR (LCID=34, eLCID=255 / 0xFF, TS 38.321 §6.1.3.26).
+expected<long_bsr_report> decode_preemptive_bsr(byte_buffer_view payload);
+
+/// Decode Rel-17 256-LCG Extended Long / Extended Long Truncated / Extended Pre-emptive BSR (248 / 246 / 249).
+expected<ext_lcg_bsr_report_list> decode_ext_lbsr(bsr_format format, byte_buffer_view payload);
+
+/// Encode 8-LCG Pre-emptive BSR payload (1 + K bytes). Returns bytes written, or 0 on error.
+size_t encode_preemptive_bsr(span<const lcg_bsr_report> reports, span<uint8_t> out);
+
+/// Encode Rel-17 256-LCG Extended BSR payload (32 + K bytes). Returns bytes written, or 0 on error.
+size_t encode_ext_lbsr(bsr_format format, span<const ext_lcg_bsr_report> reports, span<uint8_t> out);
+
+/// Encode / Decode Guard Symbols MAC CE payload (4 octets, TS 38.321 §6.1.3.22).
+size_t                             encode_guard_symbols_ce(const guard_symbols_ce_payload& ce, span<uint8_t> out);
+expected<guard_symbols_ce_payload> decode_guard_symbols_ce(byte_buffer_view payload);
+
+/// Encode / Decode Timing Delta (T_delta) MAC CE payload (2 octets, TS 38.321 §6.1.3.21).
+size_t                            encode_timing_delta_ce(const timing_delta_ce_payload& ce, span<uint8_t> out);
+expected<timing_delta_ce_payload> decode_timing_delta_ce(byte_buffer_view payload);
 
 /// Converts the buffer size field of a BSR (5 or 8-bit Buffer Size field) into Nof Bytes.
 /// \param buff_size_index The buffer size field contained in the MAC PDU.

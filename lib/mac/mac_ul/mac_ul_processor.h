@@ -37,6 +37,11 @@ public:
 
   async_task<bool> remove_bearers(du_ue_index_t ue_index, span<const lcid_t> lcids_to_rem) override;
 
+  async_task<bool> addmod_bh_bearers(du_ue_index_t                                     ue_index,
+                                     const std::vector<mac_bh_logical_channel_config>& bh_logical_channels) override;
+
+  async_task<bool> remove_bh_bearers(du_ue_index_t ue_index, span<const ext_lcid_t> lcids_to_rem) override;
+
   async_task<void> remove_ue(const mac_ue_delete_request& msg) override;
 
   bool flush_ul_ccch_msg(du_ue_index_t    ue_index,

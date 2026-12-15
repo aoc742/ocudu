@@ -30,6 +30,11 @@ bool mac_ul_ue_manager::add_ue(const mac_ue_create_request& request)
     logger.warning("ue={}: \"MAC UE Creation\" failed. Cause: Failed to add/mod MAC UE UL bearers", request.ue_index);
     return false;
   }
+  if (not addmod_bh_bearers(request.ue_index, request.bh_bearers)) {
+    logger.warning("ue={}: \"MAC UE Creation\" failed. Cause: Failed to add/mod MAC UE UL BH bearers",
+                   request.ue_index);
+    return false;
+  }
 
   logger.debug("ue={} rnti={} proc=\"MAC UE Creation\": MAC UE UL context created successfully.",
                request.ue_index,
@@ -81,6 +86,54 @@ bool mac_ul_ue_manager::remove_bearers(du_ue_index_t ue_index, span<const lcid_t
 
   for (lcid_t lcid : lcids) {
     u.ul_bearers.erase(lcid);
+  }
+
+  u.rrc_config_pending = true;
+
+  return true;
+}
+
+bool mac_ul_ue_manager::addmod_bh_bearers(du_ue_index_t ue_index, span<const mac_bh_logical_channel_config> bh_channels)
+{
+  if (bh_channels.empty()) {
+    return true;
+  }
+  if (not ue_db.contains(ue_index)) {
+    logger.error("ue={}: Interrupting DEMUX BH update. Cause: The provided UE ID does not exist", ue_index);
+    return false;
+  }
+  mac_ul_ue_context& u = ue_db[ue_index];
+
+  for (const mac_bh_logical_channel_config& channel : bh_channels) {
+    if (not is_bh_elcid(channel.lcid)) {
+      continue;
+    }
+    auto it = u.bh_ul_bearers.find(channel.lcid.value());
+    if (it != u.bh_ul_bearers.end()) {
+      it->second = channel.ul_bearer;
+    } else if (u.bh_ul_bearers.size() < MAX_BH_RLC_CHS_PER_UE) {
+      u.bh_ul_bearers.emplace(channel.lcid.value(), channel.ul_bearer);
+    }
+  }
+
+  u.rrc_config_pending = true;
+
+  return true;
+}
+
+bool mac_ul_ue_manager::remove_bh_bearers(du_ue_index_t ue_index, span<const ext_lcid_t> lcids)
+{
+  if (lcids.empty()) {
+    return true;
+  }
+  if (not ue_db.contains(ue_index)) {
+    logger.error("ue={}: Interrupting DEMUX BH update. Cause: The provided UE ID does not exist", ue_index);
+    return false;
+  }
+  mac_ul_ue_context& u = ue_db[ue_index];
+
+  for (ext_lcid_t lcid : lcids) {
+    u.bh_ul_bearers.erase(lcid.value());
   }
 
   u.rrc_config_pending = true;

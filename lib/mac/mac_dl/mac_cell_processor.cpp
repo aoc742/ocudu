@@ -358,6 +358,35 @@ async_task<bool> mac_cell_processor::remove_bearers(du_ue_index_t ue_index, span
       });
 }
 
+async_task<bool> mac_cell_processor::addmod_bh_bearers(du_ue_index_t                             ue_index,
+                                                       span<const mac_bh_logical_channel_config> bh_channels)
+{
+  return defer_and_continue_on_blocking(
+      cell_exec,
+      ctrl_exec,
+      timers,
+      [this, ue_index, bh_channels]() noexcept OCUDU_RTSAN_NONBLOCKING {
+        return state == cell_state::active and ue_mng.addmod_bh_bearers(ue_index, bh_channels);
+      },
+      [this, ue_index]() {
+        logger.warning("ue={}: Postponed UE BH bearer add/mod operation. Cause: Task queue is full", ue_index);
+      });
+}
+
+async_task<bool> mac_cell_processor::remove_bh_bearers(du_ue_index_t ue_index, span<const ext_lcid_t> lcids_to_rem)
+{
+  return defer_and_continue_on_blocking(
+      cell_exec,
+      ctrl_exec,
+      timers,
+      [this, ue_index, lcids_to_rem]() noexcept OCUDU_RTSAN_NONBLOCKING {
+        return state == cell_state::active and ue_mng.remove_bh_bearers(ue_index, lcids_to_rem);
+      },
+      [this, ue_index]() {
+        logger.warning("ue={}: Postponed UE BH bearer removal. Cause: Task queue is full", ue_index);
+      });
+}
+
 void mac_cell_processor::handle_slot_indication_impl(slot_point_extended      sl_tx_ext,
                                                      metric_clock::time_point enqueue_slot_tp) noexcept
     OCUDU_RTSAN_NONBLOCKING
@@ -587,6 +616,18 @@ void mac_cell_processor::update_logical_channel_dl_buffer_states(sched_slot_dl_r
     for (const dl_msg_tb_info& tb_info : grant.tb_list) {
       for (const dl_msg_lc_info& lc_info : tb_info.lc_chs_to_sched) {
         if (not lc_info.lcid.is_sdu()) {
+          continue;
+        }
+
+        if (lc_info.lcid.is_bh_sdu()) {
+          const ext_lcid_t    ext_lcid = lc_info.lcid.to_ext_lcid();
+          mac_sdu_tx_builder* bearer   = ue_mng.get_lc_sdu_builder(grant.pdsch_cfg.rnti, ext_lcid);
+          ocudu_sanity_check(bearer != nullptr, "Scheduler is allocating inexistent BH bearers");
+
+          rlc_buffer_state                          rlc_bs = bearer->on_buffer_state_update();
+          mac_bh_dl_buffer_state_indication_message bs{
+              ue_mng.get_ue_index(grant.pdsch_cfg.rnti), ext_lcid, rlc_bs.pending_bytes};
+          sched.handle_bh_dl_buffer_state_update(bs);
           continue;
         }
 

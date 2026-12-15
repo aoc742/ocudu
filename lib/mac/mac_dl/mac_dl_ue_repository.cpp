@@ -12,6 +12,7 @@ mac_dl_ue_context::mac_dl_ue_context(const mac_ue_create_request& req) : ue_inde
 {
   // Store DL logical channel notifiers.
   addmod_logical_channels(req.bearers);
+  addmod_bh_channels(req.bh_bearers);
 
   // Store UL-CCCH
   if (req.ul_ccch_msg != nullptr) {
@@ -33,6 +34,28 @@ void mac_dl_ue_context::addmod_logical_channels(span<const mac_logical_channel_c
 void mac_dl_ue_context::remove_logical_channels(const bounded_bitset<MAX_NOF_RB_LCIDS>& lcids_to_remove)
 {
   lcids_to_remove.for_each(0, lcids_to_remove.size(), [this](size_t pos) { dl_bearers.erase(uint_to_lcid(pos)); });
+}
+
+void mac_dl_ue_context::addmod_bh_channels(span<const mac_bh_logical_channel_config> bh_channels)
+{
+  for (const mac_bh_logical_channel_config& lc : bh_channels) {
+    if (not is_bh_elcid(lc.lcid)) {
+      continue;
+    }
+    auto it = bh_dl_bearers.find(lc.lcid.value());
+    if (it != bh_dl_bearers.end()) {
+      it->second = lc.dl_bearer;
+    } else if (bh_dl_bearers.size() < MAX_BH_RLC_CHS_PER_UE) {
+      bh_dl_bearers.emplace(lc.lcid.value(), lc.dl_bearer);
+    }
+  }
+}
+
+void mac_dl_ue_context::remove_bh_channels(span<const ext_lcid_t> lcids_to_remove)
+{
+  for (ext_lcid_t lcid : lcids_to_remove) {
+    bh_dl_bearers.erase(lcid.value());
+  }
 }
 
 // ///////////////////////
@@ -77,6 +100,25 @@ bool mac_dl_ue_repository::remove_bearers(du_ue_index_t ue_index, const bounded_
   auto& u = ue_db[ue_index];
 
   u.remove_logical_channels(lcids_to_rem);
+  return true;
+}
+
+bool mac_dl_ue_repository::addmod_bh_bearers(du_ue_index_t                             ue_index,
+                                             span<const mac_bh_logical_channel_config> bh_channels)
+{
+  if (not ue_db.contains(ue_index)) {
+    return false;
+  }
+  ue_db[ue_index].addmod_bh_channels(bh_channels);
+  return true;
+}
+
+bool mac_dl_ue_repository::remove_bh_bearers(du_ue_index_t ue_index, span<const ext_lcid_t> lcids_to_rem)
+{
+  if (not ue_db.contains(ue_index)) {
+    return false;
+  }
+  ue_db[ue_index].remove_bh_channels(lcids_to_rem);
   return true;
 }
 

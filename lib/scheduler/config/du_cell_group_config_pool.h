@@ -117,7 +117,8 @@ public:
   ue_creation_params add_ue(const sched_ue_creation_request_message& ue_creation_req);
 
   /// Creates handles to the resources associated with a specific UE during its reconfiguration.
-  ue_reconfig_params reconf_ue(const sched_ue_reconfiguration_message& ue_reconf_req);
+  ue_reconfig_params reconf_ue(const sched_ue_reconfiguration_message& ue_reconf_req,
+                               const logical_channel_config_list*      prev_lc_list = nullptr);
 
 private:
   logical_channel_config_pool lc_ch_pool;

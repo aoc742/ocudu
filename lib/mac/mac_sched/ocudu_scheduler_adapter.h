@@ -63,12 +63,21 @@ public:
 
   void handle_ul_bsr_indication(const mac_bsr_ce_info& bsr) override;
 
+  void handle_ul_preemptive_bsr_indication(const mac_iab_bsr_ce_info& bsr) override;
+
+  void handle_ul_iab_bsr_indication(const mac_iab_bsr_ce_info& bsr) override;
+
+  void handle_ul_desired_guard_symbols_indication(const mac_desired_guard_symbols_ce_info& gs) override;
+
   void handle_ul_sched_command(const mac_ul_scheduling_command& cmd) override;
 
   void handle_dl_mac_ce_indication(const mac_ce_scheduling_command& mac_ce) override;
 
   /// \brief Forward to scheduler an RLC DL buffer state update.
   void handle_dl_buffer_state_update(const mac_dl_buffer_state_indication_message& dl_bs_ind) override;
+
+  /// \brief Forward to scheduler a BH RLC DL buffer state update.
+  void handle_bh_dl_buffer_state_update(const mac_bh_dl_buffer_state_indication_message& dl_bs_ind) override;
 
   void handle_ul_phr_indication(const mac_phr_ce_info& phr) override;
 

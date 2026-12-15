@@ -121,6 +121,8 @@ struct sched_ue_config_request {
 
   /// List of configured Logical Channels. See \c mac-LogicalChannelConfig, TS 38.331.
   std::optional<std::vector<logical_channel_config>> lc_config_list;
+  /// List of configured IAB Backhaul RLC Logical Channels (eLCID >= 320, ext LCG 0..255).
+  std::optional<std::vector<bh_logical_channel_config>> bh_lc_config_list;
   /// Configuration of the PCell and the SCells of the UE. The PCell is the first element.
   std::optional<std::vector<sched_ue_cell_config>> cells;
   /// Resource allocation configuration for the given UE.

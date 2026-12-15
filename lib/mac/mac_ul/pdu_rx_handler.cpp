@@ -180,7 +180,25 @@ bool pdu_rx_handler::handle_sdu(const decoded_mac_rx_pdu& ctx, const mac_ul_sch_
     return false;
   }
 
-  lcid_t lcid = (lcid_t)sdu.lcid().value();
+  if (sdu.lcid().is_bh_sdu()) {
+    const ext_lcid_t bh_lcid = sdu.lcid().to_ext_lcid();
+    auto             it      = ue->bh_ul_bearers.find(bh_lcid.value());
+    if (it == ue->bh_ul_bearers.end() or it->second == nullptr) {
+      ocudulog::log_channel& log_ch = ue->rrc_config_pending ? logger.info : logger.warning;
+      log_ch("{}: Discarding BH SDU for ext_lcid={}. Cause: Non-existent BH LCID", create_prefix(ctx, sdu), bh_lcid);
+      return false;
+    }
+    if (sdu.sdu_length() == 0) {
+      logger.info("{}: Discarding BH SDU. Cause: Empty SDU", create_prefix(ctx, sdu));
+      return true;
+    }
+    logger.debug(
+        "{}: Forwarding BH SDU of {} bytes for ext_lcid={}", create_prefix(ctx, sdu), sdu.sdu_length(), bh_lcid);
+    it->second->on_new_sdu(byte_buffer_slice{ctx.pdu_rx.pdu, sdu.payload()});
+    return true;
+  }
+
+  lcid_t lcid = sdu.lcid().to_lcid();
   if (not ue->ul_bearers.contains(lcid)) {
     ocudulog::log_channel& log_ch = ue->rrc_config_pending ? logger.info : logger.warning;
     log_ch("{}: Discarding SDU. Cause: Non-existent LCID", create_prefix(ctx, sdu));
@@ -339,6 +357,86 @@ bool pdu_rx_handler::handle_mac_ce(const decoded_mac_rx_pdu& ctx, const mac_ul_s
         return false;
       }
       forward_cg_confirmation(ctx.ue_index, ctx.cell_index_rx, ctx.pdu_rx.rnti, ctx.slot_rx);
+    } break;
+    case lcid_ul_sch_t::EXT_LCID_1_OCTET: {
+      if (not is_du_ue_index_valid(ctx.ue_index)) {
+        logger.warning("{}: Discarding MAC CE. Cause: C-RNTI is not associated with any existing UE",
+                       create_prefix(ctx, subpdu));
+        return false;
+      }
+      switch (subpdu.lcid().to_elcid()) {
+        case elcid_ul_sch_t::PREEMPTIVE_BSR: {
+          expected<long_bsr_report> pbsr = decode_preemptive_bsr(subpdu.payload());
+          if (not pbsr.has_value()) {
+            logger.warning("{}: Discarding Pre-emptive BSR MAC CE. Cause: BSR is invalid", create_prefix(ctx, subpdu));
+            return false;
+          }
+          mac_iab_bsr_ce_info bsr_ind{};
+          bsr_ind.cell_index = ctx.cell_index_rx;
+          bsr_ind.ue_index   = ctx.ue_index;
+          bsr_ind.rnti       = ctx.pdu_rx.rnti;
+          bsr_ind.bsr_fmt    = bsr_format::PREEMPTIVE_BSR;
+          for (const auto& r : pbsr.value().list) {
+            bsr_ind.lcg_reports.push_back(ext_lcg_bsr_report{from_legacy_lcg_id(r.lcg_id), r.buffer_size});
+          }
+          sched.handle_ul_preemptive_bsr_indication(bsr_ind);
+        } break;
+        case elcid_ul_sch_t::EXTENDED_LONG_BSR:
+        case elcid_ul_sch_t::EXTENDED_LONG_TRUNC_BSR:
+        case elcid_ul_sch_t::EXTENDED_PREEMPTIVE_BSR: {
+          const bsr_format                  fmt  = subpdu.lcid().to_elcid() == elcid_ul_sch_t::EXTENDED_LONG_BSR
+                                                       ? bsr_format::EXTENDED_LONG_BSR
+                                                       : (subpdu.lcid().to_elcid() == elcid_ul_sch_t::EXTENDED_LONG_TRUNC_BSR
+                                                              ? bsr_format::EXTENDED_LONG_TRUNC_BSR
+                                                              : bsr_format::EXTENDED_PREEMPTIVE_BSR);
+          expected<ext_lcg_bsr_report_list> ebsr = decode_ext_lbsr(fmt, subpdu.payload());
+          if (not ebsr.has_value()) {
+            logger.warning("{}: Discarding Extended BSR MAC CE. Cause: BSR is invalid", create_prefix(ctx, subpdu));
+            return false;
+          }
+          mac_iab_bsr_ce_info bsr_ind{};
+          bsr_ind.cell_index  = ctx.cell_index_rx;
+          bsr_ind.ue_index    = ctx.ue_index;
+          bsr_ind.rnti        = ctx.pdu_rx.rnti;
+          bsr_ind.bsr_fmt     = fmt;
+          bsr_ind.lcg_reports = std::move(ebsr.value());
+          sched.handle_ul_iab_bsr_indication(bsr_ind);
+        } break;
+        case elcid_ul_sch_t::EXTENDED_SHORT_BSR:
+        case elcid_ul_sch_t::EXTENDED_SHORT_TRUNC_BSR: {
+          if (subpdu.payload().length() != 2 or subpdu.payload()[1] == 255) {
+            logger.warning("{}: Discarding Extended Short BSR MAC CE. Cause: Invalid payload",
+                           create_prefix(ctx, subpdu));
+            return false;
+          }
+          mac_iab_bsr_ce_info bsr_ind{};
+          bsr_ind.cell_index = ctx.cell_index_rx;
+          bsr_ind.ue_index   = ctx.ue_index;
+          bsr_ind.rnti       = ctx.pdu_rx.rnti;
+          bsr_ind.bsr_fmt    = bsr_format::EXTENDED_LONG_BSR;
+          bsr_ind.lcg_reports.push_back(ext_lcg_bsr_report{ext_lcg_id_t{subpdu.payload()[0]}, subpdu.payload()[1]});
+          sched.handle_ul_iab_bsr_indication(bsr_ind);
+        } break;
+        case elcid_ul_sch_t::DESIRED_GUARD_SYMBOLS: {
+          expected<guard_symbols_ce_payload> gs = decode_guard_symbols_ce(subpdu.payload());
+          if (not gs.has_value()) {
+            logger.warning("{}: Discarding Desired Guard Symbols MAC CE. Cause: Invalid payload",
+                           create_prefix(ctx, subpdu));
+            return false;
+          }
+          mac_desired_guard_symbols_ce_info gs_ind{};
+          gs_ind.cell_index    = ctx.cell_index_rx;
+          gs_ind.ue_index      = ctx.ue_index;
+          gs_ind.rnti          = ctx.pdu_rx.rnti;
+          gs_ind.guard_symbols = gs.value();
+          sched.handle_ul_desired_guard_symbols_indication(gs_ind);
+        } break;
+        default:
+          logger.warning("{}: Discarding MAC CE. Cause: Unhandled eLCID={}",
+                         create_prefix(ctx, subpdu),
+                         static_cast<unsigned>(subpdu.lcid().to_elcid()));
+          break;
+      }
     } break;
     case lcid_ul_sch_t::PADDING:
       break;

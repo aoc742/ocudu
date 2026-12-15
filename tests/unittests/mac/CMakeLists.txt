@@ -33,6 +33,7 @@ add_executable(mac_test
         mac_config_helpers_test.cpp
         subframe_time_mapper_test.cpp
         mac_positioning_handler_test.cpp
+        iab_mac_elcid_ce_test.cpp
 )
 target_link_libraries(mac_test
         ocudu_pcap

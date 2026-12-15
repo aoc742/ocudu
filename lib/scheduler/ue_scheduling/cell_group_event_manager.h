@@ -54,11 +54,15 @@ public:
 
   // cell_group_ue_indication_handler methods.
   bool handle_ul_bsr_indication(const ul_bsr_indication_message& bsr) override;
+  bool handle_ul_iab_bsr_indication(const ul_iab_bsr_indication_message& bsr) override;
+  bool handle_ul_preemptive_bsr_indication(const ul_iab_bsr_indication_message& bsr) override;
+  void handle_ul_desired_guard_symbols_indication(du_ue_index_t ue_index, const guard_symbols_ce_payload& gs) override;
   bool handle_ul_phr_indication(const ul_phr_indication_message& phr_ind) override;
   bool handle_ul_ta_report_indication(const ul_ta_report_indication_message& ta_report_ind) override;
   bool handle_dl_mac_ce_indication(const dl_mac_ce_indication& mac_ce) override;
   bool handle_crnti_ce_received(du_ue_index_t ue_index) override;
   bool handle_dl_buffer_state_indication(const dl_buffer_state_indication_message& dl_bo) override;
+  bool handle_bh_dl_buffer_state_indication(const bh_dl_buffer_state_indication_message& dl_bo) override;
 
   void handle_cfra_msg3_acked(du_ue_index_t ue_index) override;
   void handle_conres_ce_acked(du_ue_index_t ue_index) override;

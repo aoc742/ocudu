@@ -20,6 +20,7 @@ namespace ocudu {
 
 class ue_logical_channel_repository;
 struct ul_bsr_indication_message;
+struct ul_iab_bsr_indication_message;
 
 namespace logical_channel_system_utils {
 
@@ -40,11 +41,22 @@ public:
   std::pair<soa::row_id, soa::row_id>
   addmod_lc_and_lcg(du_ue_index_t ue_index, const logical_channel_config& lc_cfg, unsigned slots_per_msec);
 
+  /// Create new or modify existing BH logical channel (eLCID) and extended LCG (0..255) entry.
+  /// \return Pair of (DL LC row ID, UL LCG row ID).
+  std::pair<soa::row_id, soa::row_id>
+  addmod_bh_lc_and_lcg(du_ue_index_t ue_index, const bh_logical_channel_config& lc_cfg, unsigned slots_per_msec);
+
   /// Remove logical channel (LC) entry.
   void rem_lc(du_ue_index_t ue_index, lcid_t lcid);
 
+  /// Remove BH logical channel (eLCID) entry.
+  void rem_bh_lc(du_ue_index_t ue_index, ext_lcid_t lcid);
+
   /// Remove logical channel group (LCG) entry.
   void rem_lcg(du_ue_index_t ue_index, lcg_id_t lcgid);
+
+  /// Remove extended logical channel group (0..255) entry.
+  void rem_ext_lcg(du_ue_index_t ue_index, ext_lcg_id_t lcgid);
 
   /// Associate RAN Slice ID with the given LC.
   /// \param[in] lc_rid Row ID of the logical channel.
@@ -68,12 +80,26 @@ public:
     return get_row_id_entry(ue_index, lcid) != invalid_row_id;
   }
 
+  /// Whether the given (UE, BH eLCID) pair is registered.
+  bool contains(du_ue_index_t ue_index, ext_lcid_t lcid) const
+  {
+    return bh_ue_lcid_to_dl_row_id.contains(make_bh_key(ue_index, lcid));
+  }
+
   /// Get row ID for the given (UE, LCID) pair. Asserts if not found.
   soa::row_id get_row_id(du_ue_index_t ue_index, lcid_t lcid) const
   {
     const auto ridx = get_row_id_entry(ue_index, lcid);
     ocudu_sanity_check(ridx != invalid_row_id, "Logical Channel not found");
     return soa::row_id{ridx};
+  }
+
+  /// Get row ID for the given (UE, BH eLCID) pair. Asserts if not found.
+  soa::row_id get_row_id(du_ue_index_t ue_index, ext_lcid_t lcid) const
+  {
+    auto it = bh_ue_lcid_to_dl_row_id.find(make_bh_key(ue_index, lcid));
+    ocudu_sanity_check(it != bh_ue_lcid_to_dl_row_id.end(), "BH Logical Channel not found");
+    return soa::row_id{it->second};
   }
 
   /// Get row ID for the given (UE, LCG-ID) pair. Asserts if not found.
@@ -93,11 +119,30 @@ public:
     return std::nullopt;
   }
 
+  /// Find row ID for the given (UE, BH eLCID) pair. Returns std::nullopt if not found.
+  std::optional<soa::row_id> find_row_id(du_ue_index_t ue_index, ext_lcid_t lcid) const
+  {
+    if (auto it = bh_ue_lcid_to_dl_row_id.find(make_bh_key(ue_index, lcid)); it != bh_ue_lcid_to_dl_row_id.end()) {
+      return soa::row_id{it->second};
+    }
+    return std::nullopt;
+  }
+
   /// Find row ID for the given (UE, LCG-ID) pair. Returns std::nullopt if not found.
   std::optional<soa::row_id> find_row_id(du_ue_index_t ue_index, lcg_id_t lcgid) const
   {
     if (const auto ridx = get_row_id_entry(ue_index, lcgid); ridx != invalid_row_id) {
       return soa::row_id{ridx};
+    }
+    return std::nullopt;
+  }
+
+  /// Find row ID for the given (UE, Extended LCG-ID) pair. Returns std::nullopt if not found.
+  std::optional<soa::row_id> find_row_id(du_ue_index_t ue_index, ext_lcg_id_t lcgid) const
+  {
+    if (auto it = ext_ue_lcgid_to_ul_row_id.find(make_ext_lcg_key(ue_index, lcgid));
+        it != ext_ue_lcgid_to_ul_row_id.end()) {
+      return soa::row_id{it->second};
     }
     return std::nullopt;
   }
@@ -202,11 +247,29 @@ private:
     return ue_lcgid_to_ul_row_id[get_index(ue_index, lcgid)];
   }
 
+  static constexpr size_t MAX_BH_MAPPINGS = 4096;
+
+  static uint64_t make_bh_key(du_ue_index_t ue_index, ext_lcid_t lcid)
+  {
+    return (static_cast<uint64_t>(ue_index) << 32U) | lcid.value();
+  }
+
+  static uint32_t make_ext_lcg_key(du_ue_index_t ue_index, ext_lcg_id_t lcgid)
+  {
+    return (static_cast<uint32_t>(ue_index) << 8U) | lcgid.value();
+  }
+
   /// Mapping from (UE, LCID) to DL row IDs.
   std::vector<uint16_t> ue_lcid_to_dl_row_id;
 
+  /// Sparse mapping from (UE, BH eLCID) to DL row IDs.
+  static_flat_map<uint64_t, uint16_t, MAX_BH_MAPPINGS> bh_ue_lcid_to_dl_row_id;
+
   /// Mapping from (UE, LCG-ID) to UL row IDs.
   std::vector<uint16_t> ue_lcgid_to_ul_row_id;
+
+  /// Sparse mapping from (UE, Extended LCG-ID) to UL row IDs.
+  static_flat_map<uint32_t, uint16_t, MAX_BH_MAPPINGS> ext_ue_lcgid_to_ul_row_id;
 
   /// Table holding QoS contexts for logical channels with QoS tracking enabled.
   stable_id_map<lc_qos_context>  qos_channels;
@@ -342,6 +405,10 @@ private:
     static_vector<lcid_t, MAX_NOF_RB_LCIDS> sorted_channels;
     /// Context of channels currently configured.
     static_flat_map<lcid_t, soa::row_id, MAX_NOF_RB_LCIDS> channels;
+    /// List of active IAB BH RLC channel eLCIDs sorted in decreasing order of priority.
+    static_vector<ext_lcid_t, MAX_BH_RLC_CHS_PER_UE> sorted_bh_channels;
+    /// Context of IAB BH RLC channels currently configured.
+    static_flat_map<ext_lcid_t, soa::row_id, MAX_BH_RLC_CHS_PER_UE> bh_channels;
     /// Slices holding a channel that restricts the transport blocks it can be multiplexed into.
     static_vector<ran_slice_id_t, MAX_RAN_SLICES_PER_UE> restricted_slices;
   };
@@ -349,6 +416,8 @@ private:
   struct ue_ul_channel_context {
     /// Context of logical channel groups (LCGs) currently configured.
     static_flat_map<lcg_id_t, soa::row_id, MAX_NOF_LCGS> lcgs;
+    /// Context of extended logical channel groups (0..255) currently configured for IAB BH channels.
+    static_flat_map<ext_lcg_id_t, soa::row_id, MAX_NOF_IAB_LCGS> ext_lcgs;
     /// Slot at which the oldest, unserved SR indication was received for this UE.
     slot_point oldest_sr_sl_rx;
     /// Slices holding a channel that restricts the grants it can be served on.
@@ -397,8 +466,12 @@ private:
 
   void set_lcid_ran_slice(soa::row_id ue_rid, lcid_t lcid, ran_slice_id_t slice_id);
   void deregister_lc_ran_slice(soa::row_id ue_rid, lcid_t lcid);
+  void set_bh_lcid_ran_slice(soa::row_id ue_rid, ext_lcid_t lcid, ran_slice_id_t slice_id);
+  void deregister_bh_lc_ran_slice(soa::row_id ue_rid, ext_lcid_t lcid);
   void set_lcg_ran_slice(soa::row_id, lcg_id_t lcgid, ran_slice_id_t slice_id);
   void deregister_lcg_ran_slice(soa::row_id ue_rid, lcg_id_t lcgid);
+  void set_ext_lcg_ran_slice(soa::row_id ue_rid, ext_lcg_id_t lcgid, ran_slice_id_t slice_id);
+  void deregister_ext_lcg_ran_slice(soa::row_id ue_rid, ext_lcg_id_t lcgid);
 
   /// \brief Rebuilds the slices of a UE that hold a restricted logical channel.
   ///
@@ -411,8 +484,13 @@ private:
 
   void
   handle_dl_buffer_status_indication(soa::row_id ue_row_id, lcid_t lcid, unsigned buffer_status, slot_point hol_toa);
+  void handle_bh_dl_buffer_status_indication(soa::row_id ue_row_id,
+                                             ext_lcid_t  lcid,
+                                             unsigned    buffer_status,
+                                             slot_point  hol_toa);
   void handle_mac_ce_indication(soa::row_id ue_row_id, const mac_ce_info& ce);
   void handle_bsr_indication(soa::row_id ue_row_id, const ul_bsr_indication_message& bsr);
+  void handle_iab_bsr_indication(soa::row_id ue_row_id, const ul_iab_bsr_indication_message& bsr);
 
   void       handle_sr_indication(soa::row_id ue_row_id, slot_point uci_slot);
   void       reset_sr_indication(soa::row_id ue_row_id);
@@ -420,6 +498,7 @@ private:
 
   unsigned allocate_mac_sdu(soa::row_id ue_rid, dl_msg_lc_info& subpdu, lcid_t lcid, unsigned rem_bytes);
   unsigned allocate_mac_sdu(soa::row_id ue_rid, dl_msg_lc_info& lch_info, unsigned rem_bytes, lcid_t lcid);
+  unsigned allocate_mac_bh_sdu(soa::row_id ue_rid, dl_msg_lc_info& subpdu, ext_lcid_t lcid, unsigned rem_bytes);
   unsigned allocate_mac_ce(soa::row_id ue_rid, dl_msg_lc_info& lch_info, unsigned rem_bytes);
   unsigned allocate_ue_con_res_id_mac_ce(soa::row_id ue_rid, dl_msg_lc_info& lch_info, unsigned rem_bytes);
 
@@ -436,28 +515,47 @@ private:
     return payload_bytes + RLC_HEADER_SIZE_ESTIMATE;
   }
 
+  static unsigned add_upper_layer_header_bytes(ext_lcg_id_t /*lcgid*/, unsigned payload_bytes)
+  {
+    static constexpr unsigned RLC_HEADER_SIZE_ESTIMATE = 3U;
+    if (payload_bytes == 0) {
+      return 0;
+    }
+    return payload_bytes + RLC_HEADER_SIZE_ESTIMATE;
+  }
+
   // Helper inlined methods
-  unsigned dl_pending_bytes(soa::row_id lc_rid) const
+  unsigned dl_pending_bytes(soa::row_id lc_rid, bool is_bh = false) const
   {
     // Note: DL buffer occupancy report already accounts for at least one RLC header.
-    return get_mac_sdu_required_bytes(lc_mapper.dl_buf_st(lc_rid).value());
+    return get_mac_sdu_required_bytes(lc_mapper.dl_buf_st(lc_rid).value(), is_bh);
   }
   unsigned ul_pending_bytes(lcg_id_t lcgid, soa::row_id lcg_rid) const
   {
     // Note: TS 38.321, 6.1.3.1 - The size of the RLC and MAC headers are not considered in the buffer size computation.
     return get_mac_sdu_required_bytes(add_upper_layer_header_bytes(lcgid, lc_mapper.ul_buf_st(lcg_rid).value()));
   }
+  unsigned ul_pending_bytes(ext_lcg_id_t lcgid, soa::row_id lcg_rid) const
+  {
+    return get_mac_sdu_required_bytes(add_upper_layer_header_bytes(lcgid, lc_mapper.ul_buf_st(lcg_rid).value()), true);
+  }
 
   /// Helper method to update the pending bytes for a given RAN slice when a lc associated with a slice is updated.
   void on_single_channel_buf_st_update(ue_row&                              u,
                                        const std::optional<ran_slice_id_t>& slice_id,
                                        unsigned                             new_buf_st,
-                                       unsigned                             prev_buf_st);
+                                       unsigned                             prev_buf_st,
+                                       bool                                 is_bh = false);
   void on_single_lcg_buf_st_update(ue_row&                              u,
                                    lcg_id_t                             lcgid,
                                    const std::optional<ran_slice_id_t>& slice_id,
                                    unsigned                             new_buf_st,
                                    unsigned                             prev_buf_st);
+  void on_single_ext_lcg_buf_st_update(ue_row&                              u,
+                                       ext_lcg_id_t                         lcgid,
+                                       const std::optional<ran_slice_id_t>& slice_id,
+                                       unsigned                             new_buf_st,
+                                       unsigned                             prev_buf_st);
 
   /// \brief Returns the next highest priority LCID. The prioritization policy is implementation-defined.
   lcid_t get_max_prio_lcid(const const_ue_row& ue_row) const;
@@ -605,14 +703,26 @@ public:
   /// Assign a RAN slice to a logical channel.
   void set_lcid_ran_slice(lcid_t lcid, ran_slice_id_t slice_id);
 
+  /// Assign a RAN slice to an IAB BH logical channel.
+  void set_lcid_ran_slice(ext_lcid_t lcid, ran_slice_id_t slice_id);
+
   /// Assign a RAN slice to a logical channel group.
   void set_lcg_ran_slice(lcg_id_t lcgid, ran_slice_id_t slice_id);
+
+  /// Assign a RAN slice to an extended logical channel group.
+  void set_lcg_ran_slice(ext_lcg_id_t lcgid, ran_slice_id_t slice_id);
 
   /// Detach logical channel from previously set RAN slice.
   void reset_lcid_ran_slice(lcid_t lcid);
 
+  /// Detach IAB BH logical channel from previously set RAN slice.
+  void reset_lcid_ran_slice(ext_lcid_t lcid);
+
   /// Detach logical channel group from previously set RAN slice.
   void reset_lcg_ran_slice(lcg_id_t lcgid);
+
+  /// Detach extended logical channel group from previously set RAN slice.
+  void reset_lcg_ran_slice(ext_lcg_id_t lcgid);
 
   /// Determines whether a RAN slice has at least one bearer associated with it.
   [[nodiscard]] bool has_slice(ran_slice_id_t slice_id) const
@@ -622,6 +732,16 @@ public:
 
   /// Get the RAN slice ID associated with a logical channel.
   std::optional<ran_slice_id_t> get_slice_id(lcid_t lcid) const
+  {
+    auto rid = parent->lc_mapper.find_row_id(ue_index, lcid);
+    if (rid.has_value()) {
+      return parent->lc_mapper.dl_slice_id(*rid);
+    }
+    return std::nullopt;
+  }
+
+  /// Get the RAN slice ID associated with an IAB BH logical channel.
+  std::optional<ran_slice_id_t> get_slice_id(ext_lcid_t lcid) const
   {
     auto rid = parent->lc_mapper.find_row_id(ue_index, lcid);
     if (rid.has_value()) {
@@ -640,8 +760,24 @@ public:
     return std::nullopt;
   }
 
+  /// Get the RAN slice ID associated with an extended logical channel group.
+  std::optional<ran_slice_id_t> get_slice_id(ext_lcg_id_t lcgid) const
+  {
+    auto rid = parent->lc_mapper.find_row_id(ue_index, lcgid);
+    if (rid.has_value()) {
+      return parent->lc_mapper.ul_slice_id(*rid);
+    }
+    return std::nullopt;
+  }
+
   /// \brief Verifies if logical channel is activated for DL.
   [[nodiscard]] bool is_configured(lcid_t lcid) const
+  {
+    return parent->lc_mapper.find_row_id(ue_index, lcid).has_value();
+  }
+
+  /// \brief Verifies if BH logical channel is activated for DL.
+  [[nodiscard]] bool is_configured(ext_lcid_t lcid) const
   {
     return parent->lc_mapper.find_row_id(ue_index, lcid).has_value();
   }
@@ -660,10 +796,15 @@ public:
       return true;
     }
     const auto& chs_ctx = u.at<ue_dl_channel_context>();
-    return std::any_of(chs_ctx.channels.begin(), chs_ctx.channels.end(), [this](const auto& p) {
-      if (p.first == LCID_SRB0) {
-        return false;
-      }
+    if (std::any_of(chs_ctx.channels.begin(), chs_ctx.channels.end(), [this](const auto& p) {
+          if (p.first == LCID_SRB0) {
+            return false;
+          }
+          return parent->lc_mapper.dl_buf_st(p.second).value() > 0;
+        })) {
+      return true;
+    }
+    return std::any_of(chs_ctx.bh_channels.begin(), chs_ctx.bh_channels.end(), [this](const auto& p) {
       return parent->lc_mapper.dl_buf_st(p.second).value() > 0;
     });
   }
@@ -679,7 +820,12 @@ public:
   {
     auto        u       = get_ue_row();
     const auto& chs_ctx = u.at<ue_ul_channel_context>();
-    return std::any_of(chs_ctx.lcgs.begin(), chs_ctx.lcgs.end(), [this](const auto& p) {
+    if (std::any_of(chs_ctx.lcgs.begin(), chs_ctx.lcgs.end(), [this](const auto& p) {
+          return parent->lc_mapper.ul_buf_st(p.second).value() > 0;
+        })) {
+      return true;
+    }
+    return std::any_of(chs_ctx.ext_lcgs.begin(), chs_ctx.ext_lcgs.end(), [this](const auto& p) {
       return parent->lc_mapper.ul_buf_st(p.second).value() > 0;
     });
   }
@@ -726,8 +872,22 @@ public:
     return lc_rid.has_value() and parent->lc_mapper.dl_buf_st(*lc_rid).value() > 0;
   }
 
+  /// \brief Checks whether an IAB BH logical channel has pending data.
+  [[nodiscard]] bool has_pending_bytes(ext_lcid_t lcid) const
+  {
+    const auto lc_rid = parent->lc_mapper.find_row_id(ue_index, lcid);
+    return lc_rid.has_value() and parent->lc_mapper.dl_buf_st(*lc_rid).value() > 0;
+  }
+
   /// \brief Checks whether a logical channel has pending data.
   [[nodiscard]] bool has_pending_bytes(lcg_id_t lcgid) const
+  {
+    const auto lcg_rid = parent->lc_mapper.find_row_id(ue_index, lcgid);
+    return lcg_rid.has_value() and parent->lc_mapper.ul_buf_st(*lcg_rid).value() > 0;
+  }
+
+  /// \brief Checks whether an extended LCG has pending data.
+  [[nodiscard]] bool has_pending_bytes(ext_lcg_id_t lcgid) const
   {
     const auto lcg_rid = parent->lc_mapper.find_row_id(ue_index, lcgid);
     return lcg_rid.has_value() and parent->lc_mapper.ul_buf_st(*lcg_rid).value() > 0;
@@ -858,8 +1018,22 @@ public:
     return rid.has_value() ? parent->dl_pending_bytes(*rid) : 0;
   }
 
+  /// \brief Last DL buffer status for given IAB BH eLCID (4B/5B MAC subheader included).
+  unsigned pending_bytes(ext_lcid_t lcid) const
+  {
+    auto rid = parent->lc_mapper.find_row_id(ue_index, lcid);
+    return rid.has_value() ? parent->dl_pending_bytes(*rid, true) : 0;
+  }
+
   /// \brief Last UL buffer status for given LCG-ID (MAC subheader included).
   unsigned pending_bytes(lcg_id_t lcgid) const
+  {
+    auto rid = parent->lc_mapper.find_row_id(ue_index, lcgid);
+    return rid.has_value() ? parent->ul_pending_bytes(lcgid, *rid) : 0;
+  }
+
+  /// \brief Last UL buffer status for given extended LCG-ID (MAC subheader included).
+  unsigned pending_bytes(ext_lcg_id_t lcgid) const
   {
     auto rid = parent->lc_mapper.find_row_id(ue_index, lcgid);
     return rid.has_value() ? parent->ul_pending_bytes(lcgid, *rid) : 0;
@@ -880,8 +1054,14 @@ public:
   /// \brief Update DL buffer status for a given LCID.
   void handle_dl_buffer_status_indication(lcid_t lcid, unsigned buffer_status, slot_point hol_toa = {});
 
+  /// \brief Update DL buffer status for a given IAB BH eLCID.
+  void handle_bh_dl_buffer_status_indication(ext_lcid_t lcid, unsigned buffer_status, slot_point hol_toa = {});
+
   /// \brief Handle a new Buffer Status Report.
   void handle_bsr_indication(const ul_bsr_indication_message& msg);
+
+  /// \brief Handle a new IAB Extended/Pre-emptive Buffer Status Report.
+  void handle_iab_bsr_indication(const ul_iab_bsr_indication_message& msg);
 
   /// \brief Indicate that the UE requested an UL grant.
   /// \param[in] uci_slot Slot at which SR was received.
@@ -891,6 +1071,10 @@ public:
   /// bytes for the MAC SDU (no MAC subheader).
   /// \return Allocated bytes for MAC SDU (with subheader).
   unsigned allocate_mac_sdu(dl_msg_lc_info& lch_info, unsigned rem_bytes, lcid_t lcid = INVALID_LCID);
+
+  /// \brief Allocates IAB BH MAC SDU within space of \c rem_bytes bytes.
+  /// \return Allocated bytes for BH MAC SDU (with 4B/5B subheader).
+  unsigned allocate_mac_bh_sdu(dl_msg_lc_info& lch_info, unsigned rem_bytes, ext_lcid_t lcid);
 
   /// \brief Allocates next MAC CE within space of \c rem_bytes bytes. Updates \c lch_info with allocated bytes for the
   /// MAC CE.
@@ -917,6 +1101,12 @@ public:
     return get_ue_row().at<ue_dl_channel_context>().sorted_channels;
   }
 
+  /// \brief Returns a list of BH eLCIDs sorted based on decreasing order of priority.
+  span<const ext_lcid_t> get_prioritized_bh_logical_channels() const
+  {
+    return get_ue_row().at<ue_dl_channel_context>().sorted_bh_channels;
+  }
+
   ue_logical_channel_repository_view view() const
   {
     return ue_logical_channel_repository_view{*parent, ue_index, ue_row_id};
@@ -937,6 +1127,12 @@ unsigned allocate_mac_sdus(dl_msg_tb_info&                tb_info,
                            ue_logical_channel_repository& lch_mng,
                            units::bytes                   total_tbs,
                            lcid_t                         lcid = INVALID_LCID);
+
+/// \brief Allocate IAB BH MAC SDUs and 4B/5B MAC subheaders.
+unsigned allocate_mac_bh_sdus(dl_msg_tb_info&                tb_info,
+                              ue_logical_channel_repository& lch_mng,
+                              units::bytes                   total_tbs,
+                              ext_lcid_t                     lcid);
 
 /// \brief Allocate MAC subPDUs for pending MAC CEs.
 /// \param[in] tb_info TB on which MAC subPDUs will be stored.

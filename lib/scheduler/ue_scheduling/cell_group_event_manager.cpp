@@ -273,6 +273,39 @@ bool cell_group_event_handler_impl::handle_ul_bsr_indication(const ul_bsr_indica
   return true;
 }
 
+bool cell_group_event_handler_impl::handle_ul_iab_bsr_indication(const ul_iab_bsr_indication_message& bsr_ind)
+{
+  if (not ue_db.contains(bsr_ind.ue_index)) {
+    log_invalid_ue_index(bsr_ind.ue_index, "IAB BSR");
+    return false;
+  }
+  ue_db[bsr_ind.ue_index].handle_iab_bsr_indication(bsr_ind);
+  return true;
+}
+
+bool cell_group_event_handler_impl::handle_ul_preemptive_bsr_indication(const ul_iab_bsr_indication_message& bsr_ind)
+{
+  if (not ue_db.contains(bsr_ind.ue_index)) {
+    log_invalid_ue_index(bsr_ind.ue_index, "Pre-emptive BSR");
+    return false;
+  }
+  ue_db[bsr_ind.ue_index].handle_iab_bsr_indication(bsr_ind);
+  return true;
+}
+
+void cell_group_event_handler_impl::handle_ul_desired_guard_symbols_indication(du_ue_index_t                   ue_index,
+                                                                               const guard_symbols_ce_payload& gs)
+{
+  if (not ue_db.contains(ue_index)) {
+    log_invalid_ue_index(ue_index, "Desired Guard Symbols");
+    return;
+  }
+  logger.debug("ue={}: Received Desired Guard Symbols MAC CE (serving_cell_id={}, scs={})",
+               ue_index,
+               gs.serving_cell_id,
+               static_cast<unsigned>(gs.scs));
+}
+
 void cell_group_event_handler_impl::handle_conres_ce_acked(du_ue_index_t ue_index)
 {
   if (not ue_db.contains(ue_index)) {
@@ -438,6 +471,18 @@ bool cell_group_event_handler_impl::handle_dl_buffer_state_indication(const dl_b
   // Forward DL BO update to UE.
   u.handle_dl_buffer_state_indication(dl_bo.lcid, dl_bo.bs, dl_bo.hol_toa);
 
+  return true;
+}
+
+bool cell_group_event_handler_impl::handle_bh_dl_buffer_state_indication(
+    const bh_dl_buffer_state_indication_message& dl_bo)
+{
+  if (not ue_db.contains(dl_bo.ue_index)) {
+    log_invalid_ue_index(dl_bo.ue_index, "BH DL buffer occupancy update");
+    return false;
+  }
+  ue& u = ue_db[dl_bo.ue_index];
+  u.handle_bh_dl_buffer_state_indication(dl_bo.lcid, dl_bo.bs, dl_bo.hol_toa);
   return true;
 }
 

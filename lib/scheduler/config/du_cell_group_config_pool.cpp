@@ -237,9 +237,11 @@ void du_cell_group_config_pool::rem_cell(du_cell_index_t cell_index)
 ue_creation_params du_cell_group_config_pool::add_ue(const sched_ue_creation_request_message& ue_creation_req)
 {
   // Create logical channel config.
-  auto lc_ch_list =
-      lc_ch_pool.create(ue_creation_req.cfg.lc_config_list.has_value() ? ue_creation_req.cfg.lc_config_list.value()
-                                                                       : std::vector<logical_channel_config>{});
+  auto lc_ch_list = lc_ch_pool.create(
+      ue_creation_req.cfg.lc_config_list.has_value() ? ue_creation_req.cfg.lc_config_list.value()
+                                                     : std::vector<logical_channel_config>{},
+      ue_creation_req.cfg.bh_lc_config_list.has_value() ? ue_creation_req.cfg.bh_lc_config_list.value()
+                                                        : std::vector<bh_logical_channel_config>{});
 
   // Create UE dedicated cell configs.
   slotted_id_vector<du_cell_index_t, ue_cell_config_ptr> cell_cfgs;
@@ -252,11 +254,20 @@ ue_creation_params du_cell_group_config_pool::add_ue(const sched_ue_creation_req
   return ue_creation_params{ue_creation_req.cfg, lc_ch_list, cell_cfgs};
 }
 
-ue_reconfig_params du_cell_group_config_pool::reconf_ue(const sched_ue_reconfiguration_message& ue_reconf_req)
+ue_reconfig_params du_cell_group_config_pool::reconf_ue(const sched_ue_reconfiguration_message& ue_reconf_req,
+                                                        const logical_channel_config_list*      prev_lc_list)
 {
   std::optional<logical_channel_config_list_ptr> lc_ch_list;
-  if (ue_reconf_req.cfg.lc_config_list.has_value()) {
-    lc_ch_list = lc_ch_pool.create(ue_reconf_req.cfg.lc_config_list.value());
+  if (ue_reconf_req.cfg.lc_config_list.has_value() or ue_reconf_req.cfg.bh_lc_config_list.has_value()) {
+    std::optional<span<const logical_channel_config>> new_lc;
+    if (ue_reconf_req.cfg.lc_config_list.has_value()) {
+      new_lc = span<const logical_channel_config>{ue_reconf_req.cfg.lc_config_list.value()};
+    }
+    std::optional<span<const bh_logical_channel_config>> new_bh_lc;
+    if (ue_reconf_req.cfg.bh_lc_config_list.has_value()) {
+      new_bh_lc = span<const bh_logical_channel_config>{ue_reconf_req.cfg.bh_lc_config_list.value()};
+    }
+    lc_ch_list = lc_ch_pool.create_merged(prev_lc_list, new_lc, new_bh_lc);
   }
 
   // Create UE dedicated cell configs.

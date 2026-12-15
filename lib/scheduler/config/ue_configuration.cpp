@@ -801,7 +801,7 @@ void ue_configuration::update(const cell_common_configuration_list& common_cells
 bool ue_configuration::is_ue_cfg_complete() const
 {
   // [Implementation-defined] UE with only SRB0 configured is considered to not have complete UE configuration yet.
-  if (lc_list->size() == 1 and lc_list.value().contains(lcid_t::LCID_SRB0)) {
+  if (lc_list->size() == 1 and lc_list.value().contains(lcid_t::LCID_SRB0) and lc_list->bh_logical_channels().empty()) {
     return false;
   }
   return std::any_of(

@@ -45,6 +45,13 @@ void slice_ue_repository::add_logical_channel(ue& u, lcid_t lcid, lcg_id_t lcg_i
   u.logical_channels().set_lcg_ran_slice(lcg_id, slice_id);
 }
 
+void slice_ue_repository::add_bh_logical_channel(ue& u, ext_lcid_t lcid, ext_lcg_id_t lcg_id)
+{
+  add_ue(u);
+  u.logical_channels().set_lcid_ran_slice(lcid, slice_id);
+  u.logical_channels().set_lcg_ran_slice(lcg_id, slice_id);
+}
+
 void slice_ue_repository::rem_logical_channel(du_ue_index_t ue_idx, lcid_t lcid)
 {
   if (not ue_map.contains(ue_idx)) {

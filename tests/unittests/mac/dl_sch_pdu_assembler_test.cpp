@@ -129,7 +129,7 @@ TEST(mac_dl_sch_pdu, mac_sdu_8bit_L_pack)
   for (unsigned i = 0; i != payload_len; ++i) {
     ASSERT_TRUE(payload.append(test_rng::uniform_int<uint8_t>()));
   }
-  lcid_t lcid = (lcid_t)test_rng::uniform_int<unsigned>(0, MAX_NOF_RB_LCIDS);
+  lcid_t lcid = (lcid_t)test_rng::uniform_int<unsigned>(0, LCID_MAX_DRB);
   pdu.add_sdu(lcid, payload);
   span<const uint8_t> result = pdu.get();
 
@@ -162,7 +162,7 @@ TEST(mac_dl_sch_pdu, mac_sdu_16bit_L_pack)
   for (unsigned i = 0; i != payload_len; ++i) {
     ASSERT_TRUE(payload.append(test_rng::uniform_int<uint8_t>()));
   }
-  lcid_t lcid = (lcid_t)test_rng::uniform_int<unsigned>(0, MAX_NOF_RB_LCIDS);
+  lcid_t lcid = (lcid_t)test_rng::uniform_int<unsigned>(0, LCID_MAX_DRB);
   ASSERT_EQ(pdu.add_sdu(lcid, payload), payload.length() + HEADER_LEN);
   span<const uint8_t> result = pdu.get();
 

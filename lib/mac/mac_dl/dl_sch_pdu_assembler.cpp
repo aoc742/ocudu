@@ -14,22 +14,26 @@
 using namespace ocudu;
 
 /// Minimum size required to fit a MAC subheader and SDU.
-static constexpr size_t min_mac_subhdr_and_sdu_space_required(lcid_t lcid)
+static constexpr size_t min_mac_subhdr_and_sdu_space_required(ext_lcid_t lcid)
 {
   /// Note: Do not attempt to build an SDU if there is not enough space for the MAC subheader, min payload size and
   /// potential RLC header.
   constexpr size_t MIN_RLC_HEADER_SIZE = 2;
 
-  return MIN_MAC_SDU_SUBHEADER_SIZE + 1 + (lcid != LCID_SRB0 ? MIN_RLC_HEADER_SIZE : 0);
+  if (is_bh_elcid(lcid)) {
+    return MIN_MAC_BH_SDU_SUBHEADER_SIZE + 1 + MIN_RLC_HEADER_SIZE;
+  }
+  return MIN_MAC_SDU_SUBHEADER_SIZE + 1 + (to_legacy_lcid(lcid) != LCID_SRB0 ? MIN_RLC_HEADER_SIZE : 0);
 }
 
-dl_sch_pdu::mac_sdu_encoder::mac_sdu_encoder(dl_sch_pdu& pdu_, lcid_t lcid_, unsigned max_sdu_size_) :
+dl_sch_pdu::mac_sdu_encoder::mac_sdu_encoder(dl_sch_pdu& pdu_, ext_lcid_t lcid_, unsigned max_sdu_size_) :
   pdu(&pdu_),
   lcid(lcid_),
+  is_bh(is_bh_elcid(lcid_)),
   // Predict whether a MAC subheader with 8-bit or 16-bit L field is required based on the MAC opportunity size.
   // Note: This L value may be revisited later, if the opportunity was larger than 256 bytes and the actual SDU
   // provided by upper layers is shorter than 256 bytes.
-  subhr_len(get_mac_sdu_subheader_size(max_sdu_size_)),
+  subhr_len(get_mac_sdu_subheader_size(max_sdu_size_, is_bh_elcid(lcid_))),
   max_sdu_size(max_sdu_size_)
 {
 }
@@ -50,24 +54,28 @@ unsigned dl_sch_pdu::mac_sdu_encoder::encode_sdu(unsigned sdu_bytes_written)
     return 0;
   }
 
+  const unsigned min_subhr_len = is_bh ? MIN_MAC_BH_SDU_SUBHEADER_SIZE : MIN_MAC_SDU_SUBHEADER_SIZE;
+  const unsigned max_subhr_len = is_bh ? MAX_MAC_BH_SDU_SUBHEADER_SIZE : MAX_MAC_SDU_SUBHEADER_SIZE;
+
   // Check if we need to change the subheader size because the MAC SDU was smaller than expected.
   // Note: This is important because some basebands reject the message if the PDU could be enclosed by the shorter
   // subheader.
-  if (get_mac_sdu_subheader_size(sdu_bytes_written) != subhr_len) {
-    ocudu_sanity_check(subhr_len == MAX_MAC_SDU_SUBHEADER_SIZE, "Unexpected subheader size change");
+  if (get_mac_sdu_subheader_size(sdu_bytes_written, is_bh) != subhr_len) {
+    ocudu_sanity_check(subhr_len == max_subhr_len, "Unexpected subheader size change");
 
     // Shift bytes to the left by 1 position.
-    uint8_t* new_start = pdu->pdu.data() + pdu->byte_offset + MIN_MAC_SDU_SUBHEADER_SIZE;
+    uint8_t* new_start = pdu->pdu.data() + pdu->byte_offset + min_subhr_len;
     uint8_t* old_start = new_start + 1;
     std::copy(old_start, old_start + sdu_bytes_written, new_start);
 
     // Update the subheader size.
-    subhr_len = MIN_MAC_SDU_SUBHEADER_SIZE;
+    subhr_len = min_subhr_len;
   }
 
   // Encode MAC SubHeader.
-  const bool F_bit = subhr_len > MIN_MAC_SDU_SUBHEADER_SIZE;
-  pdu->encode_subheader(F_bit, lcid, subhr_len, sdu_bytes_written);
+  const bool          F_bit     = subhr_len > min_subhr_len;
+  const lcid_dl_sch_t wire_lcid = is_bh ? lcid_dl_sch_t::from_bh_lcid(lcid) : lcid_dl_sch_t{to_legacy_lcid(lcid)};
+  pdu->encode_subheader(F_bit, wire_lcid, subhr_len, sdu_bytes_written);
 
   // Advance byte offset to account for MAC SDU.
   pdu->byte_offset += sdu_bytes_written;
@@ -75,27 +83,29 @@ unsigned dl_sch_pdu::mac_sdu_encoder::encode_sdu(unsigned sdu_bytes_written)
   return subhr_len + sdu_bytes_written;
 }
 
-dl_sch_pdu::mac_sdu_encoder dl_sch_pdu::get_sdu_encoder(lcid_t lcid, unsigned sdu_payload_len_estimate)
+dl_sch_pdu::mac_sdu_encoder dl_sch_pdu::get_sdu_encoder(ext_lcid_t lcid, unsigned sdu_payload_len_estimate)
 {
+  ocudu_assert(is_legacy_lcid(lcid) or is_bh_elcid(lcid), "Invalid ext_lcid={}", lcid);
   if (sdu_payload_len_estimate == 0) {
     return mac_sdu_encoder{};
   }
 
-  unsigned rem_grant_space = pdu.size() - byte_offset;
+  const bool is_bh           = is_bh_elcid(lcid);
+  unsigned   rem_grant_space = pdu.size() - byte_offset;
   if (rem_grant_space < min_mac_subhdr_and_sdu_space_required(lcid)) {
     // No space available for the smallest possible MAC SDU.
     return mac_sdu_encoder{};
   }
 
   // Space to be used to encode the MAC subheader + SDU (expected sizes).
-  unsigned space_estim = std::min(rem_grant_space, get_mac_sdu_required_bytes(sdu_payload_len_estimate));
+  unsigned space_estim = std::min(rem_grant_space, get_mac_sdu_required_bytes(sdu_payload_len_estimate, is_bh));
   // Space to encode expected MAC SDU without subheader.
-  unsigned sdu_space_estim = get_mac_sdu_payload_size(space_estim);
+  unsigned sdu_space_estim = get_mac_sdu_payload_size(space_estim, is_bh);
 
   return mac_sdu_encoder{*this, lcid, sdu_space_estim};
 }
 
-unsigned dl_sch_pdu::add_sdu(lcid_t lcid, span<uint8_t> sdu)
+unsigned dl_sch_pdu::add_sdu(ext_lcid_t lcid, span<const uint8_t> sdu)
 {
   ocudu_assert(not sdu.empty(), "Trying to add an empty SDU");
 
@@ -111,7 +121,7 @@ unsigned dl_sch_pdu::add_sdu(lcid_t lcid, span<uint8_t> sdu)
   return sdu_enc.encode_sdu(sdu.size());
 }
 
-unsigned dl_sch_pdu::add_sdu(lcid_t lcid, const byte_buffer& sdu)
+unsigned dl_sch_pdu::add_sdu(ext_lcid_t lcid, const byte_buffer& sdu)
 {
   ocudu_assert(not sdu.empty(), "Trying to add an empty SDU");
 
@@ -178,6 +188,37 @@ void dl_sch_pdu::add_differential_koffset(const differential_koffset_ce_payload&
   pdu[byte_offset++] = static_cast<uint8_t>(ce_payload.koffset.count()) & 0x3fU;
 }
 
+void dl_sch_pdu::add_timing_delta(const timing_delta_ce_payload& ce_payload)
+{
+  ocudu_assert(ce_payload.is_valid(), "Invalid Timing Delta CE value ({} > 1199)", ce_payload.t_delta);
+  const lcid_dl_sch_t lcid        = lcid_dl_sch_t::from_elcid(elcid_dl_sch_t::TIMING_DELTA);
+  const unsigned      header_len  = get_mac_ce_subheader_size(lcid);
+  const unsigned      payload_len = lcid.sizeof_ce();
+
+  encode_subheader(false, lcid, header_len, payload_len);
+  pdu[byte_offset++] = static_cast<uint8_t>((ce_payload.t_delta >> 3U) & 0xffU);
+  pdu[byte_offset++] = static_cast<uint8_t>((ce_payload.t_delta & 0x07U) << 5U);
+}
+
+void dl_sch_pdu::add_provided_guard_symbols(const guard_symbols_ce_payload& ce_payload)
+{
+  ocudu_assert(ce_payload.is_valid(), "Invalid Provided Guard Symbols CE payload");
+  const lcid_dl_sch_t lcid        = lcid_dl_sch_t::from_elcid(elcid_dl_sch_t::PROVIDED_GUARD_SYMBOLS);
+  const unsigned      header_len  = get_mac_ce_subheader_size(lcid);
+  const unsigned      payload_len = lcid.sizeof_ce();
+
+  encode_subheader(false, lcid, header_len, payload_len);
+  pdu[byte_offset++] = static_cast<uint8_t>(((ce_payload.serving_cell_id & 0x1fU) << 2U) | (ce_payload.scs & 0x03U));
+  pdu[byte_offset++] =
+      static_cast<uint8_t>(((ce_payload.nmb_gs[0] & 0x07U) << 5U) | ((ce_payload.nmb_gs[1] & 0x07U) << 2U) |
+                           ((ce_payload.nmb_gs[2] >> 1U) & 0x03U));
+  pdu[byte_offset++] =
+      static_cast<uint8_t>(((ce_payload.nmb_gs[2] & 0x01U) << 7U) | ((ce_payload.nmb_gs[3] & 0x07U) << 4U) |
+                           ((ce_payload.nmb_gs[4] & 0x07U) << 1U) | ((ce_payload.nmb_gs[5] >> 2U) & 0x01U));
+  pdu[byte_offset++] = static_cast<uint8_t>(((ce_payload.nmb_gs[5] & 0x03U) << 6U) |
+                                            ((ce_payload.nmb_gs[6] & 0x07U) << 3U) | (ce_payload.nmb_gs[7] & 0x07U));
+}
+
 void dl_sch_pdu::add_padding(unsigned len)
 {
   // 1 Byte R/LCID MAC subheader.
@@ -193,6 +234,22 @@ void dl_sch_pdu::add_padding(unsigned len)
 void dl_sch_pdu::encode_subheader(bool F_bit, lcid_dl_sch_t lcid, unsigned header_len, unsigned payload_len)
 {
   pdu[byte_offset++] = ((F_bit ? 1U : 0U) << 6U) | (lcid.value() & 0x3fU);
+  if (lcid.is_bh_sdu()) {
+    // 4-octet (F=0) or 5-octet (F=1) R/F/LCID(33)/eLCID(2B BE)/L(1B/2B BE) subheader.
+    const uint16_t elcid_be = lcid.to_elcid_2oct();
+    pdu[byte_offset++]      = static_cast<uint8_t>((elcid_be >> 8U) & 0xffU);
+    pdu[byte_offset++]      = static_cast<uint8_t>(elcid_be & 0xffU);
+    if (header_len == MAX_MAC_BH_SDU_SUBHEADER_SIZE) {
+      pdu[byte_offset++] = static_cast<uint8_t>((payload_len & 0xff00U) >> 8U);
+      pdu[byte_offset++] = static_cast<uint8_t>(payload_len & 0xffU);
+      return;
+    }
+    if (header_len == MIN_MAC_BH_SDU_SUBHEADER_SIZE) {
+      pdu[byte_offset++] = static_cast<uint8_t>(payload_len & 0xffU);
+      return;
+    }
+    report_fatal_error("Error while packing BH PDU. Unsupported header length ({})", header_len);
+  }
   if (lcid.is_elcid()) {
     // 2 Byte R/LCID/eLCID MAC subheader of a fixed-sized MAC CE, as per TS 38.321, Figure 6.1.2-3. It carries no
     // L field.
@@ -232,13 +289,13 @@ public:
     fmtbuf.clear();
   }
 
-  void add_sdu(lcid_t lcid, unsigned len)
+  void add_sdu(ext_lcid_t lcid, unsigned len)
   {
     if (not enabled) {
       return;
     }
     if (lcid != current_sdu_lcid) {
-      if (current_sdu_lcid != lcid_t::INVALID_LCID) {
+      if (current_sdu_lcid != INVALID_EXT_LCID) {
         fmt::format_to(std::back_inserter(fmtbuf),
                        "{}SDU: lcid={} nof_sdus={} total_size={}",
                        separator(),
@@ -283,6 +340,26 @@ public:
     fmt::format_to(std::back_inserter(fmtbuf), "{}DIFF_KOFFSET: koffset={}ms", separator(), ce_payload.koffset.count());
   }
 
+  void add_timing_delta(const timing_delta_ce_payload& ce_payload)
+  {
+    if (not enabled) {
+      return;
+    }
+    fmt::format_to(std::back_inserter(fmtbuf), "{}T_DELTA: t_delta={}", separator(), ce_payload.t_delta);
+  }
+
+  void add_provided_guard_symbols(const guard_symbols_ce_payload& ce_payload)
+  {
+    if (not enabled) {
+      return;
+    }
+    fmt::format_to(std::back_inserter(fmtbuf),
+                   "{}PROVIDED_GS: cell_id={} scs={}",
+                   separator(),
+                   ce_payload.serving_cell_id,
+                   ce_payload.scs);
+  }
+
   void log()
   {
     if (not enabled) {
@@ -290,7 +367,7 @@ public:
     }
 
     // Log pending LCID SDUs.
-    if (current_sdu_lcid != lcid_t::INVALID_LCID) {
+    if (current_sdu_lcid != INVALID_EXT_LCID) {
       fmt::format_to(std::back_inserter(fmtbuf),
                      "{}SDU: lcid={} nof_sdus={} total_size={}",
                      separator(),
@@ -313,7 +390,7 @@ private:
   fmt::memory_buffer&     fmtbuf;
   const bool              enabled;
 
-  lcid_t       current_sdu_lcid = lcid_t::INVALID_LCID;
+  ext_lcid_t   current_sdu_lcid = INVALID_EXT_LCID;
   unsigned     nof_sdus         = 0;
   units::bytes sum_bytes{0U};
 };
@@ -385,26 +462,27 @@ void dl_sch_pdu_assembler::assemble_sdus(dl_sch_pdu&           ue_pdu,
                                          const dl_msg_lc_info& lc_grant_info,
                                          pdu_log_builder&      pdu_logger)
 {
-  // Fetch RLC Bearer.
-  const lcid_t        lcid   = lc_grant_info.lcid.to_lcid();
-  mac_sdu_tx_builder* bearer = ue_mng.get_lc_sdu_builder(rnti, lcid);
+  // Fetch RLC Bearer (legacy 0..32 or BH-RLC 320..65855).
+  const ext_lcid_t    ext_lcid = lc_grant_info.lcid.to_ext_lcid();
+  const bool          is_bh    = is_bh_elcid(ext_lcid);
+  mac_sdu_tx_builder* bearer   = ue_mng.get_lc_sdu_builder(rnti, ext_lcid);
   ocudu_sanity_check(bearer != nullptr, "Scheduler is allocating inexistent bearers");
 
   const unsigned total_space =
-      std::min(get_mac_sdu_required_bytes(lc_grant_info.sched_bytes), ue_pdu.nof_empty_bytes());
+      std::min(get_mac_sdu_required_bytes(lc_grant_info.sched_bytes, is_bh), ue_pdu.nof_empty_bytes());
   unsigned rem_bytes        = total_space;
-  size_t   min_mac_sdu_size = min_mac_subhdr_and_sdu_space_required(lcid);
+  size_t   min_mac_sdu_size = min_mac_subhdr_and_sdu_space_required(ext_lcid);
   while (rem_bytes >= min_mac_sdu_size) {
     // Get MAC opportunity size based on the remaining bytes to encode for this LCID.
-    const unsigned mac_opportunity_size = get_mac_sdu_payload_size(rem_bytes);
+    const unsigned mac_opportunity_size = get_mac_sdu_payload_size(rem_bytes, is_bh);
 
     // Setup a SDU encoder.
-    dl_sch_pdu::mac_sdu_encoder sdu_enc = ue_pdu.get_sdu_encoder(lcid, mac_opportunity_size);
+    dl_sch_pdu::mac_sdu_encoder sdu_enc = ue_pdu.get_sdu_encoder(ext_lcid, mac_opportunity_size);
     if (not sdu_enc.valid()) {
       logger.info("ue={} rnti={} lcid={}: Insufficient MAC opportunity size={}. Remaining space in PDU={}",
                   ue_mng.get_ue_index(rnti),
                   rnti,
-                  lcid,
+                  ext_lcid,
                   mac_opportunity_size,
                   rem_bytes);
       break;
@@ -417,7 +495,7 @@ void dl_sch_pdu_assembler::assemble_sdus(dl_sch_pdu&           ue_pdu,
       logger.debug("ue={} rnti={} lcid={}: Unable to encode MAC SDU in MAC opportunity of size={}.",
                    ue_mng.get_ue_index(rnti),
                    rnti,
-                   lcid,
+                   ext_lcid,
                    mac_opportunity_size);
       break;
     }
@@ -428,14 +506,14 @@ void dl_sch_pdu_assembler::assemble_sdus(dl_sch_pdu&           ue_pdu,
       logger.error("ue={} rnti={} lcid={}: Scheduled SDU with size={} cannot fit in scheduled DL grant",
                    ue_mng.get_ue_index(rnti),
                    rnti,
-                   lc_grant_info.lcid.to_lcid(),
+                   ext_lcid,
                    lc_grant_info.sched_bytes);
       break;
     }
     ocudu_assert(rem_bytes >= subh_and_sdu_size, "Too many bytes were packed in MAC SDU");
 
     // Log SDU.
-    pdu_logger.add_sdu(lc_grant_info.lcid.to_lcid(), subh_and_sdu_size);
+    pdu_logger.add_sdu(ext_lcid, subh_and_sdu_size);
 
     rem_bytes -= subh_and_sdu_size;
   }
@@ -449,7 +527,7 @@ void dl_sch_pdu_assembler::assemble_sdus(dl_sch_pdu&           ue_pdu,
                      "Allocated SDU size={} is too small.",
                      ue_mng.get_ue_index(rnti),
                      rnti,
-                     lc_grant_info.lcid.to_lcid(),
+                     ext_lcid,
                      ue_pdu.capacity(),
                      ue_pdu.nof_empty_bytes(),
                      lc_grant_info.sched_bytes);
@@ -457,7 +535,7 @@ void dl_sch_pdu_assembler::assemble_sdus(dl_sch_pdu&           ue_pdu,
       logger.info("ue={} rnti={} lcid={}: Skipping MAC SDU encoding. Cause: RLC could not encode any SDU",
                   ue_mng.get_ue_index(rnti),
                   rnti,
-                  lc_grant_info.lcid.to_lcid());
+                  ext_lcid);
     }
   }
 }
@@ -484,15 +562,34 @@ void dl_sch_pdu_assembler::assemble_ce(dl_sch_pdu&           ue_pdu,
     } break;
     case lcid_dl_sch_t::EXT_LCID_1_OCTET: {
       // Every MAC CE identified by a one-octet eLCID shares this LCID, so the eLCID decides which one it is.
-      if (subpdu.lcid.to_elcid() != elcid_dl_sch_t::DIFFERENTIAL_KOFFSET) {
-        report_fatal_error("Invalid MAC CE elcid={}", static_cast<unsigned>(subpdu.lcid.to_elcid()));
+      switch (subpdu.lcid.to_elcid()) {
+        case elcid_dl_sch_t::DIFFERENTIAL_KOFFSET: {
+          ocudu_assert(std::holds_alternative<differential_koffset_ce_payload>(subpdu.ce_payload),
+                       "Invalid MAC CE payload for elcid={}",
+                       static_cast<unsigned>(subpdu.lcid.to_elcid()));
+          const auto ce_payload = std::get<differential_koffset_ce_payload>(subpdu.ce_payload);
+          ue_pdu.add_differential_koffset(ce_payload);
+          pdu_logger.add_differential_koffset(ce_payload);
+        } break;
+        case elcid_dl_sch_t::TIMING_DELTA: {
+          ocudu_assert(std::holds_alternative<timing_delta_ce_payload>(subpdu.ce_payload),
+                       "Invalid MAC CE payload for elcid={}",
+                       static_cast<unsigned>(subpdu.lcid.to_elcid()));
+          const auto ce_payload = std::get<timing_delta_ce_payload>(subpdu.ce_payload);
+          ue_pdu.add_timing_delta(ce_payload);
+          pdu_logger.add_timing_delta(ce_payload);
+        } break;
+        case elcid_dl_sch_t::PROVIDED_GUARD_SYMBOLS: {
+          ocudu_assert(std::holds_alternative<guard_symbols_ce_payload>(subpdu.ce_payload),
+                       "Invalid MAC CE payload for elcid={}",
+                       static_cast<unsigned>(subpdu.lcid.to_elcid()));
+          const auto ce_payload = std::get<guard_symbols_ce_payload>(subpdu.ce_payload);
+          ue_pdu.add_provided_guard_symbols(ce_payload);
+          pdu_logger.add_provided_guard_symbols(ce_payload);
+        } break;
+        default:
+          report_fatal_error("Invalid MAC CE elcid={}", static_cast<unsigned>(subpdu.lcid.to_elcid()));
       }
-      ocudu_assert(std::holds_alternative<differential_koffset_ce_payload>(subpdu.ce_payload) == true,
-                   "Invalid MAC CE payload for elcid={}",
-                   static_cast<unsigned>(subpdu.lcid.to_elcid()));
-      const auto ce_payload = std::get<differential_koffset_ce_payload>(subpdu.ce_payload);
-      ue_pdu.add_differential_koffset(ce_payload);
-      pdu_logger.add_differential_koffset(ce_payload);
     } break;
     default:
       report_fatal_error("Invalid MAC CE lcid={}", subpdu.lcid);

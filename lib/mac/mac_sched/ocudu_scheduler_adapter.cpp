@@ -218,6 +218,37 @@ void ocudu_scheduler_adapter::handle_ul_bsr_indication(const mac_bsr_ce_info& bs
   sched_impl->handle_ul_bsr_indication(ul_bsr_ind);
 }
 
+void ocudu_scheduler_adapter::handle_ul_preemptive_bsr_indication(const mac_iab_bsr_ce_info& bsr)
+{
+  ul_iab_bsr_indication_message ind{};
+  ind.cell_index = bsr.cell_index;
+  ind.ue_index   = bsr.ue_index;
+  ind.crnti      = bsr.rnti;
+  ind.type       = bsr.bsr_fmt;
+  for (const ext_lcg_bsr_report& r : bsr.lcg_reports) {
+    ind.reported_lcgs.push_back(ul_iab_bsr_lcg_report{r.lcg_id, buff_size_field_to_bytes(r.buffer_size, bsr.bsr_fmt)});
+  }
+  sched_impl->handle_ul_preemptive_bsr_indication(ind);
+}
+
+void ocudu_scheduler_adapter::handle_ul_iab_bsr_indication(const mac_iab_bsr_ce_info& bsr)
+{
+  ul_iab_bsr_indication_message ind{};
+  ind.cell_index = bsr.cell_index;
+  ind.ue_index   = bsr.ue_index;
+  ind.crnti      = bsr.rnti;
+  ind.type       = bsr.bsr_fmt;
+  for (const ext_lcg_bsr_report& r : bsr.lcg_reports) {
+    ind.reported_lcgs.push_back(ul_iab_bsr_lcg_report{r.lcg_id, buff_size_field_to_bytes(r.buffer_size, bsr.bsr_fmt)});
+  }
+  sched_impl->handle_ul_iab_bsr_indication(ind);
+}
+
+void ocudu_scheduler_adapter::handle_ul_desired_guard_symbols_indication(const mac_desired_guard_symbols_ce_info& gs)
+{
+  sched_impl->handle_ul_desired_guard_symbols_indication(gs.ue_index, gs.guard_symbols);
+}
+
 void ocudu_scheduler_adapter::handle_ul_sched_command(const mac_ul_scheduling_command& cmd)
 {
   // Convert UL scheduling command into a small BSR indication. The SR indication is not used for this purpose
@@ -279,6 +310,26 @@ void ocudu_scheduler_adapter::handle_dl_buffer_state_update(const mac_dl_buffer_
 
   // Forward DL buffer status.
   sched_impl->handle_dl_buffer_state_indication(bs);
+}
+
+void ocudu_scheduler_adapter::handle_bh_dl_buffer_state_update(
+    const mac_bh_dl_buffer_state_indication_message& dl_bs_ind)
+{
+  using namespace std::chrono;
+
+  bh_dl_buffer_state_indication_message bs{};
+  bs.ue_index = dl_bs_ind.ue_index;
+  bs.lcid     = dl_bs_ind.lcid;
+  bs.bs       = dl_bs_ind.bs;
+  if (dl_bs_ind.hol_toa.has_value()) {
+    const steady_clock::time_point sl_tp = last_slot_tp.load(std::memory_order_relaxed);
+    if (sl_tp != steady_clock::time_point{}) {
+      bs.hol_toa = chrono_to_slot_point(
+          dl_bs_ind.hol_toa.value(), sl_tp, last_slot_point.load(std::memory_order_relaxed).without_hyper_sfn());
+    }
+  }
+
+  sched_impl->handle_bh_dl_buffer_state_indication(bs);
 }
 
 void ocudu_scheduler_adapter::handle_ul_phr_indication(const mac_phr_ce_info& phr)

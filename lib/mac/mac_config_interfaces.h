@@ -7,6 +7,7 @@
 
 #include "mac_dl/mac_dl_configurator.h"
 #include "ocudu/mac/mac.h"
+#include "ocudu/support/async/async_no_op_task.h"
 #include "ocudu/support/async/async_task.h"
 
 namespace ocudu {
@@ -19,7 +20,16 @@ public:
   virtual async_task<bool> addmod_bearers(du_ue_index_t                                  ue_index,
                                           const std::vector<mac_logical_channel_config>& ul_logical_channels) = 0;
   virtual async_task<bool> remove_bearers(du_ue_index_t ue_index, span<const lcid_t> lcids_to_rem)            = 0;
-  virtual async_task<void> remove_ue(const mac_ue_delete_request& msg)                                        = 0;
+  virtual async_task<bool> addmod_bh_bearers(du_ue_index_t                                     ue_index,
+                                             const std::vector<mac_bh_logical_channel_config>& bh_logical_channels)
+  {
+    return launch_no_op_task<bool>(true);
+  }
+  virtual async_task<bool> remove_bh_bearers(du_ue_index_t ue_index, span<const ext_lcid_t> lcids_to_rem)
+  {
+    return launch_no_op_task<bool>(true);
+  }
+  virtual async_task<void> remove_ue(const mac_ue_delete_request& msg) = 0;
   /// Processes the content of a Msg3 deferred until the UE context existed.
   virtual bool flush_ul_ccch_msg(du_ue_index_t    ue_index,
                                  du_cell_index_t  cell_index,
@@ -48,6 +58,21 @@ public:
   /// \brief Remove the bearers of an existing UE in the MAC DL processor.
   virtual async_task<bool>
   remove_bearers(du_ue_index_t ue_index, du_cell_index_t pcell_index, span<const lcid_t> lcids_to_rem) = 0;
+
+  /// \brief Update the BH bearers of an existing UE in the MAC DL processor.
+  virtual async_task<bool> addmod_bh_bearers(du_ue_index_t                             ue_index,
+                                             du_cell_index_t                           pcell_index,
+                                             span<const mac_bh_logical_channel_config> bh_logical_channels)
+  {
+    return launch_no_op_task<bool>(true);
+  }
+
+  /// \brief Remove the BH bearers of an existing UE in the MAC DL processor.
+  virtual async_task<bool>
+  remove_bh_bearers(du_ue_index_t ue_index, du_cell_index_t pcell_index, span<const ext_lcid_t> lcids_to_rem)
+  {
+    return launch_no_op_task<bool>(true);
+  }
 
   /// \brief Remove an existing UE in the MAC DL processor.
   virtual async_task<void> remove_ue(const mac_ue_delete_request& msg) = 0;

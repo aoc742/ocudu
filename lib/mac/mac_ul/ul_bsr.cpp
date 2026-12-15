@@ -151,6 +151,243 @@ expected<long_bsr_report> ocudu::decode_lbsr(bsr_format format, byte_buffer_view
   return lbsr;
 }
 
+expected<long_bsr_report> ocudu::decode_preemptive_bsr(byte_buffer_view payload)
+{
+  if (payload.empty()) {
+    ocudulog::fetch_basic_logger("MAC").warning("Discarding Pre-emptive BSR CE. Cause: Empty payload.");
+    return make_unexpected(default_error_t{});
+  }
+
+  const uint8_t  bitmap   = payload[0];
+  const unsigned expected = 1U + static_cast<unsigned>(__builtin_popcount(bitmap));
+  if (payload.length() != expected) {
+    ocudulog::fetch_basic_logger("MAC").warning(
+        "Discarding Pre-emptive BSR CE. Cause: Payload length {} != expected {}.", payload.length(), expected);
+    return make_unexpected(default_error_t{});
+  }
+
+  long_bsr_report report = {};
+  size_t          idx    = 1;
+  for (uint8_t i = 0; i != MAX_NOF_LCGS; ++i) {
+    if ((bitmap & (1U << i)) != 0) {
+      const uint8_t bs = payload[idx++];
+      if (bs == 255) {
+        ocudulog::fetch_basic_logger("MAC").warning("lcg={}: Discarding Pre-emptive BSR. Cause: BSR=255 is invalid.",
+                                                    i);
+        return make_unexpected(default_error_t{});
+      }
+      report.list.push_back(lcg_bsr_report{uint_to_lcg_id(i), bs});
+    }
+  }
+  return report;
+}
+
+expected<ext_lcg_bsr_report_list> ocudu::decode_ext_lbsr(bsr_format format, byte_buffer_view payload)
+{
+  if (format != bsr_format::EXTENDED_LONG_BSR and format != bsr_format::EXTENDED_LONG_TRUNC_BSR and
+      format != bsr_format::EXTENDED_PREEMPTIVE_BSR) {
+    ocudulog::fetch_basic_logger("MAC").warning("Discarding Extended BSR CE. Cause: Unsupported format.");
+    return make_unexpected(default_error_t{});
+  }
+
+  static constexpr size_t BITMAP_BYTES = 32;
+  if (payload.length() < BITMAP_BYTES) {
+    ocudulog::fetch_basic_logger("MAC").warning(
+        "Discarding Extended BSR CE. Cause: Payload length {} < 32-byte bitmap.", payload.length());
+    return make_unexpected(default_error_t{});
+  }
+
+  unsigned set_bits = 0;
+  for (size_t i = 0; i < BITMAP_BYTES; ++i) {
+    set_bits += static_cast<unsigned>(__builtin_popcount(payload[i]));
+  }
+
+  if (format == bsr_format::EXTENDED_LONG_BSR or format == bsr_format::EXTENDED_PREEMPTIVE_BSR) {
+    if (payload.length() != BITMAP_BYTES + set_bits) {
+      ocudulog::fetch_basic_logger("MAC").warning(
+          "Discarding Extended BSR CE. Cause: Payload length {} != 32 + popcount(bitmap)={}.",
+          payload.length(),
+          BITMAP_BYTES + set_bits);
+      return make_unexpected(default_error_t{});
+    }
+  } else {
+    // EXTENDED_LONG_TRUNC_BSR: 32 <= L <= 32 + popcount(bitmap)
+    if (payload.length() > BITMAP_BYTES + set_bits) {
+      ocudulog::fetch_basic_logger("MAC").warning(
+          "Discarding Extended Long Truncated BSR CE. Cause: Payload length {} > 32 + popcount(bitmap)={}.",
+          payload.length(),
+          BITMAP_BYTES + set_bits);
+      return make_unexpected(default_error_t{});
+    }
+  }
+
+  ext_lcg_bsr_report_list reports;
+  size_t                  bs_idx = BITMAP_BYTES;
+  for (size_t byte_idx = 0; byte_idx < BITMAP_BYTES; ++byte_idx) {
+    const uint8_t b = payload[byte_idx];
+    if (b == 0) {
+      continue;
+    }
+    for (unsigned bit = 0; bit < 8; ++bit) {
+      if ((b & (1U << bit)) != 0) {
+        const auto lcg_id = static_cast<uint8_t>(byte_idx * 8U + bit);
+        uint8_t    bs     = 0;
+        if (bs_idx < payload.length()) {
+          bs = payload[bs_idx++];
+          if (bs == 255) {
+            ocudulog::fetch_basic_logger("MAC").warning(
+                "ext_lcg={}: Discarding Extended BSR. Cause: BSR=255 is invalid.", lcg_id);
+            return make_unexpected(default_error_t{});
+          }
+        } else {
+          // EXTENDED_LONG_TRUNC_BSR truncated tail: bit is 1 so non-zero data is available.
+          bs = 64;
+        }
+        reports.push_back(ext_lcg_bsr_report{ext_lcg_id_t{lcg_id}, bs});
+      }
+    }
+  }
+
+  return reports;
+}
+
+size_t ocudu::encode_preemptive_bsr(span<const lcg_bsr_report> reports, span<uint8_t> out)
+{
+  std::array<bool, MAX_NOF_LCGS>    present{};
+  std::array<uint8_t, MAX_NOF_LCGS> levels{};
+  for (const auto& r : reports) {
+    if (r.lcg_id >= MAX_NOF_LCGS or r.buffer_size == 255) {
+      return 0;
+    }
+    present[r.lcg_id] = true;
+    levels[r.lcg_id]  = r.buffer_size;
+  }
+
+  uint8_t bitmap = 0;
+  size_t  count  = 0;
+  for (unsigned i = 0; i < MAX_NOF_LCGS; ++i) {
+    if (present[i]) {
+      bitmap |= static_cast<uint8_t>(1U << i);
+      ++count;
+    }
+  }
+  const size_t total_len = 1U + count;
+  if (out.size() < total_len) {
+    return 0;
+  }
+  out[0]     = bitmap;
+  size_t pos = 1;
+  for (unsigned i = 0; i < MAX_NOF_LCGS; ++i) {
+    if (present[i]) {
+      out[pos++] = levels[i];
+    }
+  }
+  return total_len;
+}
+
+size_t ocudu::encode_ext_lbsr(bsr_format format, span<const ext_lcg_bsr_report> reports, span<uint8_t> out)
+{
+  if (format != bsr_format::EXTENDED_LONG_BSR and format != bsr_format::EXTENDED_LONG_TRUNC_BSR and
+      format != bsr_format::EXTENDED_PREEMPTIVE_BSR) {
+    return 0;
+  }
+  static constexpr size_t BITMAP_BYTES = 32;
+  if (out.size() < BITMAP_BYTES) {
+    return 0;
+  }
+
+  std::array<bool, MAX_NOF_IAB_LCGS>    present{};
+  std::array<uint8_t, MAX_NOF_IAB_LCGS> levels{};
+  for (const auto& r : reports) {
+    if (r.buffer_size == 255) {
+      return 0;
+    }
+    present[r.lcg_id.value()] = true;
+    levels[r.lcg_id.value()]  = r.buffer_size;
+  }
+
+  std::fill(out.begin(), out.begin() + BITMAP_BYTES, 0);
+  size_t count = 0;
+  for (size_t i = 0; i < MAX_NOF_IAB_LCGS; ++i) {
+    if (present[i]) {
+      out[i / 8U] |= static_cast<uint8_t>(1U << (i % 8U));
+      ++count;
+    }
+  }
+
+  const size_t total_len = BITMAP_BYTES + count;
+  if (out.size() < total_len) {
+    return 0;
+  }
+  size_t pos = BITMAP_BYTES;
+  for (size_t i = 0; i < MAX_NOF_IAB_LCGS; ++i) {
+    if (present[i]) {
+      out[pos++] = levels[i];
+    }
+  }
+  return total_len;
+}
+
+size_t ocudu::encode_guard_symbols_ce(const guard_symbols_ce_payload& ce, span<uint8_t> out)
+{
+  if (not ce.is_valid() or out.size() < 4) {
+    return 0;
+  }
+  out[0] = static_cast<uint8_t>(((ce.serving_cell_id & 0x1fU) << 2U) | (ce.scs & 0x03U));
+  out[1] = static_cast<uint8_t>(((ce.nmb_gs[0] & 0x07U) << 5U) | ((ce.nmb_gs[1] & 0x07U) << 2U) |
+                                ((ce.nmb_gs[2] >> 1U) & 0x03U));
+  out[2] = static_cast<uint8_t>(((ce.nmb_gs[2] & 0x01U) << 7U) | ((ce.nmb_gs[3] & 0x07U) << 4U) |
+                                ((ce.nmb_gs[4] & 0x07U) << 1U) | ((ce.nmb_gs[5] >> 2U) & 0x01U));
+  out[3] =
+      static_cast<uint8_t>(((ce.nmb_gs[5] & 0x03U) << 6U) | ((ce.nmb_gs[6] & 0x07U) << 3U) | (ce.nmb_gs[7] & 0x07U));
+  return 4;
+}
+
+expected<guard_symbols_ce_payload> ocudu::decode_guard_symbols_ce(byte_buffer_view payload)
+{
+  if (payload.length() != 4) {
+    return make_unexpected(default_error_t{});
+  }
+  guard_symbols_ce_payload ce{};
+  ce.serving_cell_id = static_cast<uint8_t>((payload[0] >> 2U) & 0x1fU);
+  ce.scs             = static_cast<uint8_t>(payload[0] & 0x03U);
+  ce.nmb_gs[0]       = static_cast<uint8_t>((payload[1] >> 5U) & 0x07U);
+  ce.nmb_gs[1]       = static_cast<uint8_t>((payload[1] >> 2U) & 0x07U);
+  ce.nmb_gs[2]       = static_cast<uint8_t>(((payload[1] & 0x03U) << 1U) | ((payload[2] >> 7U) & 0x01U));
+  ce.nmb_gs[3]       = static_cast<uint8_t>((payload[2] >> 4U) & 0x07U);
+  ce.nmb_gs[4]       = static_cast<uint8_t>((payload[2] >> 1U) & 0x07U);
+  ce.nmb_gs[5]       = static_cast<uint8_t>(((payload[2] & 0x01U) << 2U) | ((payload[3] >> 6U) & 0x03U));
+  ce.nmb_gs[6]       = static_cast<uint8_t>((payload[3] >> 3U) & 0x07U);
+  ce.nmb_gs[7]       = static_cast<uint8_t>(payload[3] & 0x07U);
+  if (not ce.is_valid()) {
+    return make_unexpected(default_error_t{});
+  }
+  return ce;
+}
+
+size_t ocudu::encode_timing_delta_ce(const timing_delta_ce_payload& ce, span<uint8_t> out)
+{
+  if (not ce.is_valid() or out.size() < 2) {
+    return 0;
+  }
+  out[0] = static_cast<uint8_t>((ce.t_delta >> 3U) & 0xffU);
+  out[1] = static_cast<uint8_t>((ce.t_delta & 0x07U) << 5U);
+  return 2;
+}
+
+expected<timing_delta_ce_payload> ocudu::decode_timing_delta_ce(byte_buffer_view payload)
+{
+  if (payload.length() != 2) {
+    return make_unexpected(default_error_t{});
+  }
+  timing_delta_ce_payload ce{};
+  ce.t_delta = static_cast<uint16_t>((static_cast<uint16_t>(payload[0]) << 3U) | ((payload[1] >> 5U) & 0x07U));
+  if (not ce.is_valid()) {
+    return make_unexpected(default_error_t{});
+  }
+  return ce;
+}
+
 /// Converts the buffer size field of a BSR (5 or 8-bit Buffer Size field) into Bytes.
 /// \param buff_size_index The buffer size field contained in the MAC PDU.
 /// \param format The BSR format that determines the buffer size field length.
@@ -177,7 +414,11 @@ uint32_t ocudu::buff_size_field_to_bytes(size_t buff_size_index, bsr_format form
       return buffer_size_levels_5bit[idx] + offset;
     } break;
     case bsr_format::LONG_BSR:
-    case bsr_format::LONG_TRUNC_BSR: {
+    case bsr_format::LONG_TRUNC_BSR:
+    case bsr_format::PREEMPTIVE_BSR:
+    case bsr_format::EXTENDED_LONG_BSR:
+    case bsr_format::EXTENDED_LONG_TRUNC_BSR:
+    case bsr_format::EXTENDED_PREEMPTIVE_BSR: {
       const size_t   idx    = std::min(buff_size_index, buffer_size_levels_8bit.size() - 1);
       const uint32_t offset = buff_size_index >= buffer_size_levels_8bit.size() - 1 ? max_offset : 0;
       return buffer_size_levels_8bit[idx] + offset;

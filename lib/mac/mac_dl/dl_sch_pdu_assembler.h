@@ -16,6 +16,8 @@ class byte_buffer_chain;
 class cell_dl_harq_buffer_pool;
 struct ta_cmd_ce_payload;
 struct differential_koffset_ce_payload;
+struct timing_delta_ce_payload;
+struct guard_symbols_ce_payload;
 struct dl_msg_tb_info;
 struct dl_msg_lc_info;
 
@@ -30,7 +32,11 @@ public:
   {
   public:
     mac_sdu_encoder() = default;
-    mac_sdu_encoder(dl_sch_pdu& pdu_, lcid_t lcid_, unsigned max_sdu_size_);
+    mac_sdu_encoder(dl_sch_pdu& pdu_, ext_lcid_t lcid_, unsigned max_sdu_size_);
+    mac_sdu_encoder(dl_sch_pdu& pdu_, lcid_t lcid_, unsigned max_sdu_size_) :
+      mac_sdu_encoder(pdu_, from_legacy_lcid(lcid_), max_sdu_size_)
+    {
+    }
 
     bool valid() const { return pdu != nullptr; }
 
@@ -43,20 +49,30 @@ public:
     unsigned encode_sdu(unsigned sdu_bytes_written);
 
   private:
-    dl_sch_pdu* pdu = nullptr;
-    lcid_t      lcid;
-    unsigned    subhr_len;
-    unsigned    max_sdu_size;
+    dl_sch_pdu* pdu          = nullptr;
+    ext_lcid_t  lcid         = INVALID_EXT_LCID;
+    bool        is_bh        = false;
+    unsigned    subhr_len    = 0;
+    unsigned    max_sdu_size = 0;
   };
 
   explicit dl_sch_pdu(span<uint8_t> pdu_buffer_) : pdu(pdu_buffer_) {}
 
-  /// \brief Gets a MAC SDU encoder for a given LCID and scheduler grant size.
-  mac_sdu_encoder get_sdu_encoder(lcid_t lcid, unsigned sdu_payload_len_estimate);
+  /// \brief Gets a MAC SDU encoder for a given LCID / extended LCID and scheduler grant size.
+  mac_sdu_encoder get_sdu_encoder(ext_lcid_t lcid, unsigned sdu_payload_len_estimate);
+  mac_sdu_encoder get_sdu_encoder(lcid_t lcid, unsigned sdu_payload_len_estimate)
+  {
+    return get_sdu_encoder(from_legacy_lcid(lcid), sdu_payload_len_estimate);
+  }
 
   /// Adds a MAC SDU as a subPDU.
-  unsigned add_sdu(lcid_t lcid_, span<uint8_t> sdu);
-  unsigned add_sdu(lcid_t lcid_, const byte_buffer& sdu);
+  unsigned add_sdu(ext_lcid_t lcid_, span<const uint8_t> sdu);
+  unsigned add_sdu(ext_lcid_t lcid_, const byte_buffer& sdu);
+  unsigned add_sdu(lcid_t lcid_, span<uint8_t> sdu)
+  {
+    return add_sdu(from_legacy_lcid(lcid_), span<const uint8_t>{sdu});
+  }
+  unsigned add_sdu(lcid_t lcid_, const byte_buffer& sdu) { return add_sdu(from_legacy_lcid(lcid_), sdu); }
 
   /// Adds a UE Contention Resolution CE as a subPDU.
   void add_ue_con_res_id(const ue_con_res_id_t& con_res_payload);
@@ -66,6 +82,12 @@ public:
 
   /// Adds a Differential Koffset CE as a subPDU.
   void add_differential_koffset(const differential_koffset_ce_payload& ce_payload);
+
+  /// Adds an IAB Timing Delta (T_delta) CE as a subPDU (LCID=34, eLCID=255 / 0xFF).
+  void add_timing_delta(const timing_delta_ce_payload& ce_payload);
+
+  /// Adds an IAB Provided Guard Symbols CE as a subPDU (LCID=34, eLCID=254 / 0xFE).
+  void add_provided_guard_symbols(const guard_symbols_ce_payload& ce_payload);
 
   /// Adds a padding CE as a subPDU.
   void add_padding(unsigned len);

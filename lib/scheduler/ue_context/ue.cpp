@@ -89,7 +89,7 @@ void ue::handle_dl_buffer_state_indication(lcid_t lcid, unsigned bs, slot_point 
           rem_harqs--;
           if (h_dl->pdsch_slot() > last_sl_tx and h_dl->nof_retxs() == 0 and h_dl->is_waiting_ack()) {
             for (const auto& lc : h_dl->get_grant_params().lc_sched_info) {
-              if (lc.lcid.is_sdu() and lc.lcid.to_lcid() == lcid) {
+              if (lc.lcid.is_sdu() and not lc.lcid.is_bh_sdu() and lc.lcid.to_lcid() == lcid) {
                 unsigned bytes_sched =
                     lc.sched_bytes.value() - std::min(lc.sched_bytes.value(), RLC_AM_HEADER_SIZE_ESTIM);
                 pending_bytes -= std::min(pending_bytes, bytes_sched);
@@ -102,6 +102,36 @@ void ue::handle_dl_buffer_state_indication(lcid_t lcid, unsigned bs, slot_point 
   }
 
   lc_ch_mgr.handle_dl_buffer_status_indication(lcid, pending_bytes, hol_toa);
+}
+
+void ue::handle_bh_dl_buffer_state_indication(ext_lcid_t lcid, unsigned bs, slot_point hol_toa)
+{
+  unsigned                  pending_bytes            = bs;
+  static constexpr unsigned RLC_AM_HEADER_SIZE_ESTIM = 4;
+  for (unsigned c = 0, ce = nof_cells(); c != ce; ++c) {
+    auto& ue_cc = *cells.ue_cells[c];
+
+    if (last_sl_tx.valid() and ue_cc.harqs.last_pdsch_slot().valid() and ue_cc.harqs.last_pdsch_slot() > last_sl_tx) {
+      unsigned rem_harqs = ue_cc.harqs.nof_dl_harqs() - ue_cc.harqs.nof_empty_dl_harqs();
+      for (unsigned i = 0, e = ue_cc.harqs.nof_dl_harqs(); i != e and rem_harqs > 0; ++i) {
+        auto h_dl = ue_cc.harqs.dl_harq(to_harq_id(i));
+        if (h_dl.has_value()) {
+          rem_harqs--;
+          if (h_dl->pdsch_slot() > last_sl_tx and h_dl->nof_retxs() == 0 and h_dl->is_waiting_ack()) {
+            for (const auto& lc : h_dl->get_grant_params().lc_sched_info) {
+              if (lc.lcid.is_bh_sdu() and lc.lcid.to_ext_lcid() == lcid) {
+                unsigned bytes_sched =
+                    lc.sched_bytes.value() - std::min(lc.sched_bytes.value(), RLC_AM_HEADER_SIZE_ESTIM);
+                pending_bytes -= std::min(pending_bytes, bytes_sched);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  lc_ch_mgr.handle_bh_dl_buffer_status_indication(lcid, pending_bytes, hol_toa);
 }
 
 units::bytes ue::pending_ul_newtx_bytes() const

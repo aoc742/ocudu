@@ -13,8 +13,10 @@ namespace ocudu {
 /// TS 38.321, Table 6.2.1-1b - Values of one-octet eLCID for DL-SCH.
 enum class elcid_dl_sch_t : uint8_t {
   /// [Implementation-defined] Codepoints 0 to 215 are reserved, so none of them identifies a MAC CE.
-  INVALID_ELCID        = 0,
-  DIFFERENTIAL_KOFFSET = 230
+  INVALID_ELCID          = 0,
+  DIFFERENTIAL_KOFFSET   = 230,
+  PROVIDED_GUARD_SYMBOLS = 254,
+  TIMING_DELTA           = 255
 };
 
 /// Number of payload bytes of the MAC CE identified by the provided one-octet eLCID.
@@ -24,6 +26,10 @@ constexpr uint32_t sizeof_elcid_ce(elcid_dl_sch_t elcid)
   switch (elcid) {
     case elcid_dl_sch_t::DIFFERENTIAL_KOFFSET:
       return 1;
+    case elcid_dl_sch_t::PROVIDED_GUARD_SYMBOLS:
+      return 4;
+    case elcid_dl_sch_t::TIMING_DELTA:
+      return 2;
     default:
       return 0;
   }
@@ -43,6 +49,9 @@ public:
     LCID1 = 1,
     // ...
     LCID32 = 32,
+
+    /// Extended logical channel ID field (two-octet eLCID field for BH RLC channels)
+    EXT_LCID_2_OCTET = 0b100001,
 
     /// Extended logical channel ID field (one-octet eLCID field)
     EXT_LCID_1_OCTET = 0b100010,
@@ -85,10 +94,20 @@ public:
     lcid.elcid_val = elcid_;
     return lcid;
   }
+  /// Returns the DL-SCH LCID representing a BH RLC channel identified by a two-octet eLCID (320..65855).
+  static constexpr lcid_dl_sch_t from_bh_lcid(ext_lcid_t bh)
+  {
+    ocudu_assert(is_bh_elcid(bh), "Invalid BH eLCID={}", bh);
+    lcid_dl_sch_t lcid{EXT_LCID_2_OCTET};
+    lcid.elcid_2oct_val = to_wire_elcid_16(bh);
+    return lcid;
+  }
   constexpr lcid_dl_sch_t& operator=(underlying_type lcid)
   {
     ocudu_assert(lcid <= PADDING, "Invalid LCID");
-    lcid_val = lcid;
+    lcid_val       = lcid;
+    elcid_val      = elcid_dl_sch_t::INVALID_ELCID;
+    elcid_2oct_val = 0;
     return *this;
   }
 
@@ -103,6 +122,10 @@ public:
 
   /// Whether the MAC CE is identified by a one-octet eLCID rather than by the LCID alone.
   constexpr bool is_elcid() const { return lcid_val == EXT_LCID_1_OCTET; }
+  constexpr bool is_elcid_1oct() const { return is_elcid(); }
+
+  /// Whether this represents a BH RLC channel SDU carried with a two-octet eLCID.
+  constexpr bool is_bh_sdu() const { return lcid_val == EXT_LCID_2_OCTET; }
 
   /// eLCID of the MAC CE, as per TS 38.321, Table 6.2.1-1b.
   constexpr elcid_dl_sch_t to_elcid() const
@@ -111,13 +134,26 @@ public:
     return elcid_val;
   }
 
-  /// Whether LCID belongs to a Radio Bearer Logical Channel
-  constexpr bool is_sdu() const { return lcid_val <= LCID32 and lcid_val >= CCCH; }
+  /// Wire 16-bit two-octet eLCID codepoint (ext_lcid - 320).
+  constexpr uint16_t to_elcid_2oct() const
+  {
+    ocudu_assert(is_bh_sdu(), "Invalid to_elcid_2oct() access to lcid={}", lcid_val);
+    return elcid_2oct_val;
+  }
+
+  /// Whether LCID belongs to a Radio Bearer Logical Channel or BH RLC Channel.
+  constexpr bool is_sdu() const { return (lcid_val <= LCID32 and lcid_val >= CCCH) or is_bh_sdu(); }
 
   constexpr lcid_t to_lcid() const
   {
-    ocudu_assert(is_sdu(), "Invalid to_lcid() access to lcid={}", lcid_val);
-    return (lcid_t)lcid_val;
+    ocudu_assert(lcid_val <= LCID32 and lcid_val >= CCCH, "Invalid to_lcid() access to lcid={}", lcid_val);
+    return static_cast<lcid_t>(lcid_val);
+  }
+
+  constexpr ext_lcid_t to_ext_lcid() const
+  {
+    ocudu_assert(is_sdu(), "Invalid to_ext_lcid() access to lcid={}", lcid_val);
+    return is_bh_sdu() ? from_wire_elcid_16(elcid_2oct_val) : from_legacy_lcid(to_lcid());
   }
 
   /// Returns false for all reserved values in Table 6.2.1-1 and 6.2.1-2
@@ -156,7 +192,8 @@ public:
 
   constexpr bool operator==(lcid_dl_sch_t other) const
   {
-    return lcid_val == other.lcid_val and (not is_elcid() or elcid_val == other.elcid_val);
+    return lcid_val == other.lcid_val and (not is_elcid() or elcid_val == other.elcid_val) and
+           (not is_bh_sdu() or elcid_2oct_val == other.elcid_2oct_val);
   }
   constexpr bool operator!=(lcid_dl_sch_t other) const { return not(*this == other); }
 
@@ -164,6 +201,8 @@ private:
   underlying_type lcid_val;
   /// eLCID of the MAC CE. Only meaningful when the LCID is the one-octet eLCID field.
   elcid_dl_sch_t elcid_val = elcid_dl_sch_t::INVALID_ELCID;
+  /// Two-octet eLCID codepoint (ext_lcid - 320). Only meaningful when lcid_val == EXT_LCID_2_OCTET.
+  uint16_t elcid_2oct_val = 0;
 };
 
 constexpr uint16_t format_as(lcid_dl_sch_t lcid)

@@ -85,3 +85,23 @@ mac_dl_processor::remove_bearers(du_ue_index_t ue_index, du_cell_index_t pcell_i
   }
   return cells[pcell_index]->remove_bearers(ue_index, lcids_to_rem);
 }
+
+async_task<bool> mac_dl_processor::addmod_bh_bearers(du_ue_index_t                             ue_index,
+                                                     du_cell_index_t                           pcell_index,
+                                                     span<const mac_bh_logical_channel_config> bh_logical_channels)
+{
+  if (not has_cell(pcell_index)) {
+    return launch_no_op_task<bool>(false);
+  }
+  return cells[pcell_index]->addmod_bh_bearers(ue_index, bh_logical_channels);
+}
+
+async_task<bool> mac_dl_processor::remove_bh_bearers(du_ue_index_t          ue_index,
+                                                     du_cell_index_t        pcell_index,
+                                                     span<const ext_lcid_t> lcids_to_rem)
+{
+  if (not has_cell(pcell_index)) {
+    return launch_no_op_task<bool>(false);
+  }
+  return cells[pcell_index]->remove_bh_bearers(ue_index, lcids_to_rem);
+}

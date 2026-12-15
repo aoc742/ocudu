@@ -61,6 +61,33 @@ async_task<bool> mac_ul_processor::remove_bearers(du_ue_index_t ue_index, span<c
       });
 }
 
+async_task<bool>
+mac_ul_processor::addmod_bh_bearers(du_ue_index_t                                     ue_index,
+                                    const std::vector<mac_bh_logical_channel_config>& bh_logical_channels)
+{
+  return execute_and_continue_on_blocking(
+      cfg.ue_exec_mapper.ctrl_executor(ue_index),
+      cfg.ctrl_exec,
+      cfg.timers,
+      [this, ue_index, bh_logical_channels]() { return ue_manager.addmod_bh_bearers(ue_index, bh_logical_channels); },
+      [this, ue_index]() {
+        logger.warning("ue={}: Postponed UE BH bearer add/mod operation. Cause: Task queue is full", ue_index);
+      });
+}
+
+async_task<bool> mac_ul_processor::remove_bh_bearers(du_ue_index_t ue_index, span<const ext_lcid_t> lcids_to_rem)
+{
+  std::vector<ext_lcid_t> lcids(lcids_to_rem.begin(), lcids_to_rem.end());
+  return execute_and_continue_on_blocking(
+      cfg.ue_exec_mapper.ctrl_executor(ue_index),
+      cfg.ctrl_exec,
+      cfg.timers,
+      [this, ue_index, lcids = std::move(lcids)]() { return ue_manager.remove_bh_bearers(ue_index, lcids); },
+      [this, ue_index]() {
+        logger.warning("ue={}: Postponed UE BH bearer removal. Cause: Task queue is full", ue_index);
+      });
+}
+
 async_task<void> mac_ul_processor::remove_ue(const mac_ue_delete_request& msg)
 {
   // Note: We use "mac_ul_pdu_executor" to ensure that the removal of the UE from the MAC UL happens after all the

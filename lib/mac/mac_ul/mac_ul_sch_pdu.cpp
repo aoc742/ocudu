@@ -23,10 +23,55 @@ error_type<std::string> mac_ul_sch_subpdu::unpack(byte_buffer_reader& subpdu_rea
   payload_view = {};
 
   // Skip R, read F bit and LCID
-  F_bit    = (*subpdu_reader & 0x40U) > 0;
-  lcid_val = *subpdu_reader & 0x3fU;
+  F_bit                  = (*subpdu_reader & 0x40U) > 0;
+  const uint8_t raw_lcid = *subpdu_reader & 0x3fU;
   ++subpdu_reader;
   header_length = 1;
+
+  if (raw_lcid == lcid_ul_sch_t::EXT_LCID_2_OCTET) {
+    // 2-octet eLCID subheader: 4 octets (F=0) or 5 octets (F=1).
+    const unsigned req_hdr_len = F_bit ? 5U : 4U;
+    if (subpdu_len < req_hdr_len) {
+      return make_unexpected(std::string{"Not enough bytes remaining in PDU to decode 2-octet eLCID subheader."});
+    }
+    const uint16_t elcid_hi = static_cast<uint16_t>(*subpdu_reader) << 8U;
+    ++subpdu_reader;
+    const uint16_t elcid_16 = elcid_hi | static_cast<uint16_t>(*subpdu_reader);
+    ++subpdu_reader;
+    lcid_val = lcid_ul_sch_t::from_bh_lcid(from_wire_elcid_16(elcid_16));
+    header_length += 2;
+
+    uint32_t sdu_length = static_cast<uint32_t>(*subpdu_reader);
+    ++subpdu_reader;
+    header_length++;
+    if (F_bit) {
+      sdu_length = (sdu_length << 8U) | (static_cast<uint32_t>(*subpdu_reader) & 0xffU);
+      ++subpdu_reader;
+      header_length++;
+    }
+    if (sdu_length == 0) {
+      return make_unexpected(std::string{"Zero-length 2-octet eLCID SDU is invalid."});
+    }
+    if (subpdu_len < static_cast<unsigned>(header_length) + sdu_length) {
+      return make_unexpected(fmt::format("Not enough bytes remaining in PDU to decode SDU payload ({} < {}).",
+                                         subpdu_len - header_length,
+                                         sdu_length));
+    }
+    payload_view = subpdu_reader.split_and_advance(sdu_length);
+    return {};
+  }
+
+  if (raw_lcid == lcid_ul_sch_t::EXT_LCID_1_OCTET) {
+    if (subpdu_len < 2U) {
+      return make_unexpected(std::string{"Not enough bytes remaining in PDU to decode 1-octet eLCID subheader."});
+    }
+    const auto elcid = static_cast<elcid_ul_sch_t>(*subpdu_reader);
+    ++subpdu_reader;
+    header_length++;
+    lcid_val = lcid_ul_sch_t::from_elcid(elcid);
+  } else {
+    lcid_val = raw_lcid;
+  }
 
   if (not lcid_val.is_valid_lcid()) {
     return make_unexpected(fmt::format("Unrecognized lcid={}.", lcid_val));
@@ -36,7 +81,8 @@ error_type<std::string> mac_ul_sch_subpdu::unpack(byte_buffer_reader& subpdu_rea
   if (lcid_val.has_length_field()) {
     // Variable-sized MAC CEs or SDUs
 
-    if (subpdu_len < (F_bit ? 3 : 2)) {
+    const unsigned min_hdr_with_len = static_cast<unsigned>(header_length) + (F_bit ? 2U : 1U);
+    if (subpdu_len < min_hdr_with_len) {
       return make_unexpected(fmt::format("Not enough bytes remaining in PDU to decode length prefix."));
     }
 

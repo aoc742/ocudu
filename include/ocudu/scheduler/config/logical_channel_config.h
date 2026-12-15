@@ -64,6 +64,31 @@ struct logical_channel_config {
   }
 };
 
+/// IAB Backhaul RLC Logical Channel Configuration (TS 38.331 / 38.473 BH-RLC-ChannelConfig).
+struct bh_logical_channel_config {
+  ext_lcid_t   lcid{INVALID_EXT_LCID};
+  ext_lcg_id_t lc_group{ext_lcg_id_t{0}};
+  /// Slice associated with this Backhaul RLC Channel.
+  rrm_policy_member rrm_policy{};
+  /// QoS information associated with this BH RLC channel.
+  std::optional<logical_channel_config::qos_info>      qos;
+  std::optional<scheduling_request_id>                 sr_id;
+  bool                                                 lc_sr_mask                = false;
+  bool                                                 lc_sr_delay_timer_applied = false;
+  std::optional<mac_lc_config::triggered_ul_grant_cfg> triggered_ul_grant;
+  std::optional<ul_harq_mode>                          allowed_harq_mode;
+  std::optional<dl_harq_feedback>                      allowed_dl_harq_feedback;
+
+  bool operator==(const bh_logical_channel_config& rhs) const
+  {
+    return lcid == rhs.lcid and lc_group == rhs.lc_group and rrm_policy == rhs.rrm_policy and qos == rhs.qos and
+           sr_id == rhs.sr_id and lc_sr_mask == rhs.lc_sr_mask and
+           lc_sr_delay_timer_applied == rhs.lc_sr_delay_timer_applied and
+           triggered_ul_grant == rhs.triggered_ul_grant and allowed_harq_mode == rhs.allowed_harq_mode and
+           allowed_dl_harq_feedback == rhs.allowed_dl_harq_feedback;
+  }
+};
+
 /// \brief Restrictions a DL transport block carries.
 ///
 /// A logical channel joins the block where the two agree, and closes the restrictions it sets for the channels after
@@ -86,8 +111,23 @@ struct dl_transport_block_restrictions {
            harq_feedback == lc_cfg.allowed_dl_harq_feedback;
   }
 
+  /// Checks whether this block admits the given BH logical channel.
+  [[nodiscard]] bool admits(const bh_logical_channel_config& lc_cfg) const
+  {
+    return not harq_feedback.has_value() or not lc_cfg.allowed_dl_harq_feedback.has_value() or
+           harq_feedback == lc_cfg.allowed_dl_harq_feedback;
+  }
+
   /// Narrows these restrictions by the ones the given logical channel sets, leaving the others open.
   void narrow(const logical_channel_config& lc_cfg)
+  {
+    if (lc_cfg.allowed_dl_harq_feedback.has_value()) {
+      harq_feedback = lc_cfg.allowed_dl_harq_feedback;
+    }
+  }
+
+  /// Narrows these restrictions by the ones the given BH logical channel sets.
+  void narrow(const bh_logical_channel_config& lc_cfg)
   {
     if (lc_cfg.allowed_dl_harq_feedback.has_value()) {
       harq_feedback = lc_cfg.allowed_dl_harq_feedback;
@@ -114,8 +154,23 @@ struct ul_grant_restrictions {
            harq_mode == lc_cfg.allowed_harq_mode;
   }
 
+  /// Checks whether this grant admits the given BH logical channel.
+  [[nodiscard]] bool admits(const bh_logical_channel_config& lc_cfg) const
+  {
+    return not harq_mode.has_value() or not lc_cfg.allowed_harq_mode.has_value() or
+           harq_mode == lc_cfg.allowed_harq_mode;
+  }
+
   /// Narrows these restrictions by the ones the given logical channel sets, leaving the others open.
   void narrow(const logical_channel_config& lc_cfg)
+  {
+    if (lc_cfg.allowed_harq_mode.has_value()) {
+      harq_mode = lc_cfg.allowed_harq_mode;
+    }
+  }
+
+  /// Narrows these restrictions by the ones the given BH logical channel sets.
+  void narrow(const bh_logical_channel_config& lc_cfg)
   {
     if (lc_cfg.allowed_harq_mode.has_value()) {
       harq_mode = lc_cfg.allowed_harq_mode;
