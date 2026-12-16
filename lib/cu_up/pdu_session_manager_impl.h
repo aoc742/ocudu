@@ -10,8 +10,10 @@
 #include "pdu_session.h"
 #include "pdu_session_manager.h"
 #include "xnu_session_manager.h"
+#include "ocudu/adt/span.h"
 #include "ocudu/cu_up/cu_up_config.h"
 #include "ocudu/cu_up/cu_up_types.h"
+#include "ocudu/e1ap/common/e1ap_iab_types.h"
 #include "ocudu/e1ap/common/e1ap_types.h"
 #include "ocudu/e1ap/cu_up/e1ap_cu_up.h"
 #include "ocudu/f1u/cu_up/f1u_gateway.h"
@@ -20,6 +22,7 @@
 #include "ocudu/support/rate_limiting/token_bucket.h"
 #include "ocudu/support/timers.h"
 #include <map>
+#include <mutex>
 
 namespace ocudu::ocuup {
 
@@ -79,6 +82,11 @@ public:
   void suspend();
   void resume();
 
+  /// Updates DL F1-U peer IP addresses for any DRB matching an old_ip -> new_ip entry.
+  /// Returns UL UP TNL update items for updated bearers (self-mapped {ul_ip, ul_ip} when available).
+  std::vector<e1ap_up_tnl_address_update_item>
+  update_dl_up_tnl_addresses(span<const e1ap_up_tnl_address_update_item> updates);
+
   async_task<void> await_crypto_rx_all_pdu_sessions();
   async_task<void> await_crypto_rx_all_drbs(const std::unique_ptr<pdu_session>& pdu_session);
   async_task<void> await_crypto_tx_all_pdu_sessions();
@@ -130,6 +138,8 @@ private:
   ngu_session_manager&                                     ngu_session_mngr;
   cu_up_manager_pdcp_interface&                            cu_up_mngr_pdcp_if;
   std::map<pdu_session_id_t, std::unique_ptr<pdu_session>> pdu_sessions; // key is pdu_session_id
+  mutable std::mutex                                       drb_tnl_mutex;
+  std::map<drb_id_t, up_transport_layer_info>              drb_dl_up_tnl_info;
 };
 
 } // namespace ocudu::ocuup

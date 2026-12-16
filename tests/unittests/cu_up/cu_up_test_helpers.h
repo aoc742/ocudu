@@ -25,6 +25,7 @@
 #include <condition_variable>
 #include <list>
 #include <mutex>
+#include <thread>
 #include <utility>
 
 constexpr auto default_wait_timeout = std::chrono::seconds(3);
@@ -48,7 +49,10 @@ public:
 class dummy_cu_up_executor_mapper final : public ocuup::cu_up_executor_mapper
 {
 public:
-  dummy_cu_up_executor_mapper(task_executor* test_executor_) : test_executor(test_executor_) {}
+  dummy_cu_up_executor_mapper(task_executor* test_executor_, task_executor* ue_executor_ = nullptr) :
+    test_executor(test_executor_), ue_executor(ue_executor_ != nullptr ? ue_executor_ : test_executor_)
+  {
+  }
 
   task_executor& ctrl_executor() override { return *test_executor; }
 
@@ -68,11 +72,12 @@ public:
 
   std::unique_ptr<ocuup::ue_executor_mapper> create_ue_executor_mapper() override
   {
-    return std::make_unique<dummy_ue_executor_mapper>(*test_executor);
+    return std::make_unique<dummy_ue_executor_mapper>(*ue_executor);
   }
 
 private:
   task_executor* test_executor;
+  task_executor* ue_executor;
 };
 
 /// Dummy GTP-U Rx Demux
@@ -284,7 +289,9 @@ public:
                       const up_transport_layer_info& dl_up_tnl_info,
                       udp_tx_qos_params              qos_params) override
   {
-    last_qos_params = qos_params;
+    last_attach_thread_id = std::this_thread::get_id();
+    last_dl_tnl_info      = dl_up_tnl_info;
+    last_qos_params       = qos_params;
     attached_ul_teid_list.push_back(ul_up_tnl_info.gtp_teid);
   }
 
@@ -293,10 +300,12 @@ public:
     removed_ul_teid_list.push_back(ul_up_tnl_info.gtp_teid);
   }
 
-  std::list<gtpu_teid_t> created_ul_teid_list  = {};
-  std::list<gtpu_teid_t> attached_ul_teid_list = {};
-  std::list<gtpu_teid_t> removed_ul_teid_list  = {};
-  udp_tx_qos_params      last_qos_params{};
+  std::list<gtpu_teid_t>  created_ul_teid_list  = {};
+  std::list<gtpu_teid_t>  attached_ul_teid_list = {};
+  std::list<gtpu_teid_t>  removed_ul_teid_list  = {};
+  udp_tx_qos_params       last_qos_params{};
+  up_transport_layer_info last_dl_tnl_info{};
+  std::thread::id         last_attach_thread_id{};
 };
 
 class dummy_gtpu_gateway final : public gtpu_tnl_pdu_session

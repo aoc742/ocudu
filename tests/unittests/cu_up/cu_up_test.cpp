@@ -10,6 +10,7 @@
 #include "ocudu/asn1/e1ap/e1ap.h"
 #include "ocudu/ran/pdcp/pdcp_sn_util.h"
 #include "ocudu/support/async/async_test_utils.h"
+#include "ocudu/support/async/event_sender_receiver.h"
 #include "ocudu/support/executors/task_worker.h"
 #include "ocudu/support/io/io_broker_factory.h"
 #include <arpa/inet.h>
@@ -826,6 +827,280 @@ TEST_F(cu_up_test, when_bearer_context_mod_contains_qos_map_info_then_f1u_gw_rec
   ASSERT_TRUE(mod_resp.success);
   EXPECT_EQ(f1u_gw->last_qos_params.dscp, 46U);
   EXPECT_EQ(f1u_gw->last_qos_params.ipv6_flow_label, 0x54321U);
+
+  ::close(upf_info.sock_fd);
+}
+
+TEST_F(cu_up_test, when_iab_up_tnl_address_update_same_ip_and_no_ues_then_succeeds)
+{
+  cu_up_config cfg = get_default_cu_up_config();
+  init(cfg, get_default_cu_up_dependencies());
+
+  e1ap_iab_up_tnl_address_update_request req;
+  const transport_layer_address          tla = transport_layer_address::create_from_string("10.53.3.10");
+  req.dl_up_tnl_address_to_update_list.push_back(e1ap_up_tnl_address_update_item{tla, tla});
+
+  std::promise<e1ap_iab_up_tnl_address_update_response> done;
+  auto                                                  fut = done.get_future();
+  ASSERT_TRUE(executor->execute([this, req, &done]() {
+    ASSERT_TRUE(cu_up->get_cu_up_manager()->schedule_cu_up_async_task(
+        launch_async([this, req, &done](coro_context<async_task<void>>& ctx) {
+          CORO_BEGIN(ctx);
+          CORO_AWAIT_VALUE(e1ap_iab_up_tnl_address_update_response r,
+                           cu_up->get_cu_up_manager()->handle_iab_up_tnl_address_update(req));
+          done.set_value(std::move(r));
+          CORO_RETURN();
+        })));
+  }));
+  ASSERT_TRUE(wait_until([&fut]() { return fut.wait_for(std::chrono::milliseconds{0}) == std::future_status::ready; },
+                         std::chrono::milliseconds{5000}));
+  const e1ap_iab_up_tnl_address_update_response resp = fut.get();
+  EXPECT_TRUE(resp.success);
+  EXPECT_FALSE(resp.cause.has_value());
+}
+
+TEST_F(cu_up_test, when_iab_up_tnl_address_update_invalid_ip_then_semantic_error)
+{
+  cu_up_config cfg = get_default_cu_up_config();
+  init(cfg, get_default_cu_up_dependencies());
+
+  e1ap_iab_up_tnl_address_update_request req;
+  req.dl_up_tnl_address_to_update_list.push_back(
+      e1ap_up_tnl_address_update_item{transport_layer_address::create_from_string("0.0.0.0"),
+                                      transport_layer_address::create_from_string("10.53.3.10")});
+
+  std::promise<e1ap_iab_up_tnl_address_update_response> done;
+  auto                                                  fut = done.get_future();
+  ASSERT_TRUE(executor->execute([this, req, &done]() {
+    ASSERT_TRUE(cu_up->get_cu_up_manager()->schedule_cu_up_async_task(
+        launch_async([this, req, &done](coro_context<async_task<void>>& ctx) {
+          CORO_BEGIN(ctx);
+          CORO_AWAIT_VALUE(e1ap_iab_up_tnl_address_update_response r,
+                           cu_up->get_cu_up_manager()->handle_iab_up_tnl_address_update(req));
+          done.set_value(std::move(r));
+          CORO_RETURN();
+        })));
+  }));
+  ASSERT_TRUE(wait_until([&fut]() { return fut.wait_for(std::chrono::milliseconds{0}) == std::future_status::ready; },
+                         std::chrono::milliseconds{5000}));
+  const e1ap_iab_up_tnl_address_update_response resp = fut.get();
+  EXPECT_FALSE(resp.success);
+  ASSERT_TRUE(resp.cause.has_value());
+  EXPECT_EQ(*resp.cause, e1ap_cause_t{cause_protocol_t::semantic_error});
+}
+
+TEST_F(cu_up_test, when_iab_up_tnl_address_update_changes_dl_ip_then_reattaches_f1u_gw_on_ue_executor)
+{
+  auto ue_worker = std::make_unique<task_worker>("ue_thread", 128, os_thread_realtime_priority::no_realtime());
+  auto ue_exec   = make_task_executor_ptr(*ue_worker);
+  exec_pool      = std::make_unique<dummy_cu_up_executor_mapper>(executor.get(), ue_exec.get());
+
+  std::promise<std::thread::id> ctrl_tid_p;
+  auto                          ctrl_tid_f = ctrl_tid_p.get_future();
+  ASSERT_TRUE(executor->execute([&ctrl_tid_p]() { ctrl_tid_p.set_value(std::this_thread::get_id()); }));
+  std::promise<std::thread::id> ue_tid_p;
+  auto                          ue_tid_f = ue_tid_p.get_future();
+  ASSERT_TRUE(ue_exec->execute([&ue_tid_p]() { ue_tid_p.set_value(std::this_thread::get_id()); }));
+  const std::thread::id ctrl_tid = ctrl_tid_f.get();
+  const std::thread::id ue_tid   = ue_tid_f.get();
+  ASSERT_NE(ctrl_tid, ue_tid);
+
+  cu_up_config cfg = get_default_cu_up_config();
+  upf_info_t   upf_info = init_upf();
+  ASSERT_GE(upf_info.sock_fd, 0);
+  cfg.ngu_cfg.upf_port = ntohs(upf_info.upf_addr.sin_port);
+  init(cfg, get_default_cu_up_dependencies());
+
+  e1ap_message asn1_setup = generate_bearer_context_setup_request(9);
+  std::optional<e1ap_bearer_context_setup_request> setup_req = make_e1ap_bearer_context_setup_request(
+      asn1_setup.pdu.init_msg().value.bearer_context_setup_request(), cu_up_e1_index_t::min, test_logger);
+  ASSERT_TRUE(setup_req.has_value());
+  setup_req->e1_index = cu_up_e1_index_t{0};
+  e1ap_bearer_context_setup_response setup_resp =
+      cu_up->get_cu_up_manager()->handle_bearer_context_setup_request(*setup_req);
+  ASSERT_TRUE(setup_resp.success);
+  ASSERT_FALSE(setup_resp.pdu_session_resource_setup_list.empty());
+  const auto& pdu_setup = *setup_resp.pdu_session_resource_setup_list.begin();
+  ASSERT_FALSE(pdu_setup.drb_setup_list_ng_ran.empty());
+  const drb_id_t drb_id = pdu_setup.drb_setup_list_ng_ran.begin()->drb_id;
+
+  e1ap_bearer_context_modification_request mod_req;
+  mod_req.ue_index = setup_resp.ue_index;
+  auto& ng_mod     = mod_req.ng_ran_bearer_context_mod_request.emplace();
+  e1ap_pdu_session_res_to_modify_item pdu_mod;
+  pdu_mod.pdu_session_id = pdu_setup.pdu_session_id;
+  e1ap_drb_to_modify_item_ng_ran drb_mod;
+  drb_mod.drb_id = drb_id;
+  e1ap_up_params_item dl_param;
+  dl_param.up_tnl_info   = {transport_layer_address::create_from_string("10.53.2.12"), int_to_gtpu_teid(0x33)};
+  dl_param.cell_group_id = 0;
+  drb_mod.dl_up_params.push_back(dl_param);
+  pdu_mod.drb_to_modify_list_ng_ran.emplace(drb_id, std::move(drb_mod));
+  ng_mod.pdu_session_res_to_modify_list.emplace(pdu_setup.pdu_session_id, std::move(pdu_mod));
+
+  std::promise<e1ap_bearer_context_modification_response> done;
+  auto                                                   fut = done.get_future();
+  ASSERT_TRUE(cu_up->get_cu_up_manager()->schedule_ue_async_task(
+      setup_resp.ue_index,
+      launch_async([this, mod_req = std::move(mod_req), &done](coro_context<async_task<void>>& ctx) mutable {
+        CORO_BEGIN(ctx);
+        CORO_AWAIT_VALUE(e1ap_bearer_context_modification_response res,
+                         cu_up->get_cu_up_manager()->handle_bearer_context_modification_request(mod_req));
+        done.set_value(std::move(res));
+        CORO_RETURN();
+      })));
+
+  ASSERT_TRUE(wait_until([&fut]() { return fut.wait_for(std::chrono::milliseconds{0}) == std::future_status::ready; },
+                         std::chrono::milliseconds{5000}));
+  ASSERT_TRUE(fut.get().success);
+  ASSERT_EQ(f1u_gw->attached_ul_teid_list.size(), 1U);
+
+  e1ap_iab_up_tnl_address_update_request iab_upd;
+  iab_upd.dl_up_tnl_address_to_update_list.push_back(
+      e1ap_up_tnl_address_update_item{transport_layer_address::create_from_string("10.53.2.12"),
+                                      transport_layer_address::create_from_string("10.53.3.10")});
+
+  std::promise<e1ap_iab_up_tnl_address_update_response> iab_done;
+  auto                                                  iab_fut = iab_done.get_future();
+  ASSERT_TRUE(executor->execute([this, iab_upd, &iab_done]() {
+    ASSERT_TRUE(cu_up->get_cu_up_manager()->schedule_cu_up_async_task(
+        launch_async([this, iab_upd, &iab_done](coro_context<async_task<void>>& ctx) {
+          CORO_BEGIN(ctx);
+          CORO_AWAIT_VALUE(e1ap_iab_up_tnl_address_update_response res,
+                           cu_up->get_cu_up_manager()->handle_iab_up_tnl_address_update(iab_upd));
+          iab_done.set_value(std::move(res));
+          CORO_RETURN();
+        })));
+  }));
+
+  ASSERT_TRUE(
+      wait_until([&iab_fut]() { return iab_fut.wait_for(std::chrono::milliseconds{0}) == std::future_status::ready; },
+                 std::chrono::milliseconds{5000}));
+  const e1ap_iab_up_tnl_address_update_response iab_resp = iab_fut.get();
+  EXPECT_TRUE(iab_resp.success);
+  EXPECT_EQ(f1u_gw->attached_ul_teid_list.size(), 2U);
+  EXPECT_EQ(f1u_gw->last_attach_thread_id, ue_tid);
+  EXPECT_EQ(f1u_gw->last_dl_tnl_info.tp_address, transport_layer_address::create_from_string("10.53.3.10"));
+
+  ::close(upf_info.sock_fd);
+  auto stop_fut = std::async(std::launch::async, [this]() {
+    cu_up->stop();
+    cu_up.reset();
+  });
+  ASSERT_TRUE(wait_until([&stop_fut]() { return stop_fut.wait_for(std::chrono::milliseconds{0}) == std::future_status::ready; },
+                         std::chrono::milliseconds{5000}));
+  stop_fut.get();
+  exec_pool.reset();
+  ue_worker->wait_pending_tasks();
+}
+
+TEST_F(cu_up_test, when_bearer_release_queued_ahead_of_iab_up_tnl_address_update_then_no_uaf)
+{
+  cu_up_config cfg = get_default_cu_up_config();
+  upf_info_t   upf_info = init_upf();
+  ASSERT_GE(upf_info.sock_fd, 0);
+  cfg.ngu_cfg.upf_port = ntohs(upf_info.upf_addr.sin_port);
+  init(cfg, get_default_cu_up_dependencies());
+
+  e1ap_message asn1_setup = generate_bearer_context_setup_request(9);
+  std::optional<e1ap_bearer_context_setup_request> setup_req = make_e1ap_bearer_context_setup_request(
+      asn1_setup.pdu.init_msg().value.bearer_context_setup_request(), cu_up_e1_index_t::min, test_logger);
+  ASSERT_TRUE(setup_req.has_value());
+  setup_req->e1_index = cu_up_e1_index_t{0};
+  e1ap_bearer_context_setup_response setup_resp =
+      cu_up->get_cu_up_manager()->handle_bearer_context_setup_request(*setup_req);
+  ASSERT_TRUE(setup_resp.success);
+  ASSERT_FALSE(setup_resp.pdu_session_resource_setup_list.empty());
+  const auto& pdu_setup = *setup_resp.pdu_session_resource_setup_list.begin();
+  ASSERT_FALSE(pdu_setup.drb_setup_list_ng_ran.empty());
+  const drb_id_t drb_id = pdu_setup.drb_setup_list_ng_ran.begin()->drb_id;
+
+  e1ap_bearer_context_modification_request mod_req;
+  mod_req.ue_index = setup_resp.ue_index;
+  auto& ng_mod     = mod_req.ng_ran_bearer_context_mod_request.emplace();
+  e1ap_pdu_session_res_to_modify_item pdu_mod;
+  pdu_mod.pdu_session_id = pdu_setup.pdu_session_id;
+  e1ap_drb_to_modify_item_ng_ran drb_mod;
+  drb_mod.drb_id = drb_id;
+  e1ap_up_params_item dl_param;
+  dl_param.up_tnl_info   = {transport_layer_address::create_from_string("10.53.2.12"), int_to_gtpu_teid(0x33)};
+  dl_param.cell_group_id = 0;
+  drb_mod.dl_up_params.push_back(dl_param);
+  pdu_mod.drb_to_modify_list_ng_ran.emplace(drb_id, std::move(drb_mod));
+  ng_mod.pdu_session_res_to_modify_list.emplace(pdu_setup.pdu_session_id, std::move(pdu_mod));
+
+  std::promise<e1ap_bearer_context_modification_response> mod_done;
+  auto                                                   mod_fut = mod_done.get_future();
+  ASSERT_TRUE(cu_up->get_cu_up_manager()->schedule_ue_async_task(
+      setup_resp.ue_index,
+      launch_async([this, mod_req = std::move(mod_req), &mod_done](coro_context<async_task<void>>& ctx) mutable {
+        CORO_BEGIN(ctx);
+        CORO_AWAIT_VALUE(e1ap_bearer_context_modification_response res,
+                         cu_up->get_cu_up_manager()->handle_bearer_context_modification_request(mod_req));
+        mod_done.set_value(std::move(res));
+        CORO_RETURN();
+      })));
+  ASSERT_TRUE(
+      wait_until([&mod_fut]() { return mod_fut.wait_for(std::chrono::milliseconds{0}) == std::future_status::ready; },
+                 std::chrono::milliseconds{5000}));
+  ASSERT_TRUE(mod_fut.get().success);
+  ASSERT_EQ(f1u_gw->attached_ul_teid_list.size(), 1U);
+
+  event_receiver<void>                                  gate_rx;
+  auto                                                  gate_tx = gate_rx.get_sender();
+  std::promise<e1ap_iab_up_tnl_address_update_response> iab_done;
+  auto                                                  iab_fut = iab_done.get_future();
+
+  e1ap_bearer_context_release_command rel_cmd{};
+  rel_cmd.ue_index = setup_resp.ue_index;
+
+  e1ap_iab_up_tnl_address_update_request iab_upd;
+  iab_upd.dl_up_tnl_address_to_update_list.push_back(
+      e1ap_up_tnl_address_update_item{transport_layer_address::create_from_string("10.53.2.12"),
+                                      transport_layer_address::create_from_string("10.53.3.10")});
+
+  ASSERT_TRUE(executor->execute([this,
+                                 ue_idx = setup_resp.ue_index,
+                                 rel_cmd,
+                                 iab_upd,
+                                 &gate_rx,
+                                 gate_tx = std::move(gate_tx),
+                                 &iab_done]() mutable {
+    // 1. Hold ue_task_schedulers[ue_idx] open so release + Proc 24 both queue while UE is still alive.
+    ASSERT_TRUE(cu_up->get_cu_up_manager()->schedule_ue_async_task(
+        ue_idx, launch_async([&gate_rx](coro_context<async_task<void>>& ctx) mutable {
+          CORO_BEGIN(ctx);
+          CORO_AWAIT(gate_rx);
+          CORO_RETURN();
+        })));
+    // 2. Queue bearer context release ahead of Proc 24 on the same UE task scheduler.
+    ASSERT_TRUE(cu_up->get_cu_up_manager()->schedule_ue_async_task(
+        ue_idx, launch_async([this, rel_cmd](coro_context<async_task<void>>& ctx) mutable {
+          CORO_BEGIN(ctx);
+          CORO_AWAIT(cu_up->get_cu_up_manager()->handle_bearer_context_release_command(rel_cmd));
+          CORO_RETURN();
+        })));
+    // 3. Queue Proc 24 while UE is still in ue_db and not yet remove_pending().
+    ASSERT_TRUE(cu_up->get_cu_up_manager()->schedule_cu_up_async_task(
+        launch_async([this, iab_upd, &iab_done](coro_context<async_task<void>>& ctx) {
+          CORO_BEGIN(ctx);
+          CORO_AWAIT_VALUE(e1ap_iab_up_tnl_address_update_response res,
+                           cu_up->get_cu_up_manager()->handle_iab_up_tnl_address_update(iab_upd));
+          iab_done.set_value(std::move(res));
+          CORO_RETURN();
+        })));
+    // 4. Unblock the gate: release destroys ue_context before Proc 24's per-UE task executes.
+    gate_tx.set();
+  }));
+
+  ASSERT_TRUE(
+      wait_until([&iab_fut]() { return iab_fut.wait_for(std::chrono::milliseconds{0}) == std::future_status::ready; },
+                 std::chrono::milliseconds{5000}));
+  const e1ap_iab_up_tnl_address_update_response iab_resp = iab_fut.get();
+  EXPECT_TRUE(iab_resp.success);
+  EXPECT_TRUE(iab_resp.ul_up_tnl_address_to_update_list.empty());
+  EXPECT_EQ(f1u_gw->attached_ul_teid_list.size(), 1U);
+  EXPECT_EQ(cu_up->get_cu_up_manager()->get_nof_ues(), 0U);
 
   ::close(upf_info.sock_fd);
 }

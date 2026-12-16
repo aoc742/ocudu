@@ -181,11 +181,11 @@ public:
 
   void on_connection_loss(cu_up_e1_index_t e1_index) override {}
 
-  e1ap_iab_up_tnl_address_update_response
+  async_task<e1ap_iab_up_tnl_address_update_response>
   on_iab_up_tnl_address_update_received(const e1ap_iab_up_tnl_address_update_request& msg) override
   {
     last_iab_up_tnl_update = msg;
-    return next_iab_up_tnl_update_resp;
+    return launch_no_op_task(next_iab_up_tnl_update_resp);
   }
 
   void on_iab_psk_notification_received(const e1ap_iab_psk_notification& msg) override

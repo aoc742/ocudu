@@ -346,6 +346,7 @@ private:
   void on_statistics_report_timer_expired();
 
   void schedule_iab_route_update();
+  void schedule_iab_e1_up_tnl_update();
 
   cu_cp_configuration cfg;
 
@@ -393,10 +394,13 @@ private:
   std::unordered_map<cu_cp_du_index_t, cu_cp_iab_stage1_handler*> iab_stage1_handlers;
 
   // Dynamic CU-CP IAB topology & routing state (declared before du_db so DUs detach before destruction).
-  std::unique_ptr<iab_topology_manager> iab_topo_mng;
-  fifo_async_task_scheduler             iab_route_task_sched{32};
-  bool                                  iab_route_update_in_flight = false;
-  bool                                  iab_route_update_pending   = false;
+  std::unique_ptr<iab_topology_manager>               iab_topo_mng;
+  fifo_async_task_scheduler                           iab_route_task_sched{32};
+  fifo_async_task_scheduler                           iab_e1_task_sched{32};
+  bool                                                iab_route_update_in_flight = false;
+  bool                                                iab_route_update_pending   = false;
+  bool                                                pending_iab_e1_sync        = false;
+  std::unordered_map<uint16_t, std::vector<uint32_t>> iab_e1_synced_tnl_ips;
 
   // DU connections being managed by the CU-CP.
   du_processor_repository du_db;

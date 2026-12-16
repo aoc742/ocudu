@@ -7,6 +7,7 @@
 
 #include "ocudu/cu_up/cu_up_manager.h"
 #include "ocudu/e1ap/cu_up/e1ap_cu_up.h"
+#include "ocudu/support/async/async_no_op_task.h"
 
 namespace ocudu::ocuup {
 
@@ -83,6 +84,19 @@ public:
       return false;
     }
     return cu_up_handler->schedule_ue_async_task(ue_index, std::move(task));
+  }
+
+  async_task<e1ap_iab_up_tnl_address_update_response>
+  on_iab_up_tnl_address_update_received(const e1ap_iab_up_tnl_address_update_request& msg) override
+  {
+    if (cu_up_handler == nullptr) {
+      logger.warning("Could not handle IAB-UPTNLAddressUpdate, no CU-UP handler present");
+      e1ap_iab_up_tnl_address_update_response resp;
+      resp.success = false;
+      resp.cause   = cause_misc_t::unspecified;
+      return launch_no_op_task(resp);
+    }
+    return cu_up_handler->handle_iab_up_tnl_address_update(msg);
   }
 
   void on_connection_loss(cu_up_e1_index_t e1_index) override

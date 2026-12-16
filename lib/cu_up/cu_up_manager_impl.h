@@ -76,6 +76,10 @@ public:
   async_task<void> handle_e1_reset(const e1ap_reset& msg) override;
 
   // See interface for documentation.
+  async_task<e1ap_iab_up_tnl_address_update_response>
+  handle_iab_up_tnl_address_update(const e1ap_iab_up_tnl_address_update_request& msg) override;
+
+  // See interface for documentation.
   [[nodiscard]] bool schedule_cu_up_async_task(async_task<void> task) override;
 
   // See interface for documentation.

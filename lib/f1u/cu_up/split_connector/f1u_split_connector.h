@@ -49,11 +49,16 @@ public:
 
   void on_new_pdu(nru_dl_message msg) override
   {
-    if (tunnel_tx == nullptr) {
+    std::shared_ptr<gtpu_tunnel_nru_tx_lower_layer_interface> tx;
+    {
+      std::lock_guard<std::mutex> lock(tunnel_tx_mutex);
+      tx = tunnel_tx;
+    }
+    if (tx == nullptr) {
       logger.log_debug("DL GTPU tunnel not connected. Discarding SDU.");
       return;
     }
-    tunnel_tx->handle_sdu(std::move(msg));
+    tx->handle_sdu(std::move(msg));
   }
 
   void attach_tunnel_rx(std::unique_ptr<gtpu_tunnel_common_rx_upper_layer_interface> tunnel_rx_)
@@ -63,7 +68,9 @@ public:
 
   void attach_tunnel_tx(std::unique_ptr<gtpu_tunnel_nru_tx_lower_layer_interface> tunnel_tx_)
   {
-    tunnel_tx = std::move(tunnel_tx_);
+    std::shared_ptr<gtpu_tunnel_nru_tx_lower_layer_interface> next_tx(std::move(tunnel_tx_));
+    std::lock_guard<std::mutex>                              lock(tunnel_tx_mutex);
+    tunnel_tx = std::move(next_tx);
   }
 
   std::unique_ptr<gtpu_tx_udp_gw_adapter> gtpu_to_network_adapter;
@@ -84,7 +91,8 @@ private:
   up_transport_layer_info                                      ul_tnl_info;
   gtpu_tnl_pdu_session&                                        udp_session;
   std::unique_ptr<gtpu_tunnel_common_rx_upper_layer_interface> tunnel_rx;
-  std::unique_ptr<gtpu_tunnel_nru_tx_lower_layer_interface>    tunnel_tx;
+  std::mutex                                                   tunnel_tx_mutex;
+  std::shared_ptr<gtpu_tunnel_nru_tx_lower_layer_interface>    tunnel_tx;
 
 public:
   /// Holds notifier that will point to NR-U bearer on the UL path

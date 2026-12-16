@@ -10,6 +10,8 @@
 #include "routines/cu_up_test_mode_routines.h"
 #include "ocudu/support/async/async_no_op_task.h"
 #include "ocudu/support/async/execute_on_blocking.h"
+#include <arpa/inet.h>
+#include <netinet/in.h>
 
 using namespace ocudu;
 using namespace ocuup;
@@ -213,6 +215,92 @@ async_task<void> cu_up_manager_impl::handle_e1_reset(const e1ap_reset& msg)
   }
 
   return ue_mng->remove_ues(msg.ues);
+}
+
+namespace {
+
+bool is_valid_tnl_ip_address(const transport_layer_address& addr)
+{
+  if (addr.empty()) {
+    return false;
+  }
+  const auto native = addr.native();
+  if (native.addr == nullptr) {
+    return false;
+  }
+  if (native.addr->sa_family == AF_INET) {
+    if (native.addrlen < static_cast<socklen_t>(sizeof(sockaddr_in))) {
+      return false;
+    }
+    const auto* sin = reinterpret_cast<const sockaddr_in*>(native.addr);
+    return sin->sin_addr.s_addr != htonl(INADDR_ANY);
+  }
+  if (native.addr->sa_family == AF_INET6) {
+    if (native.addrlen < static_cast<socklen_t>(sizeof(sockaddr_in6))) {
+      return false;
+    }
+    const auto* sin6 = reinterpret_cast<const sockaddr_in6*>(native.addr);
+    return !IN6_IS_ADDR_UNSPECIFIED(&sin6->sin6_addr);
+  }
+  return false;
+}
+
+} // namespace
+
+async_task<e1ap_iab_up_tnl_address_update_response>
+cu_up_manager_impl::handle_iab_up_tnl_address_update(const e1ap_iab_up_tnl_address_update_request& msg)
+{
+  e1ap_iab_up_tnl_address_update_response early_resp;
+
+  bool has_ip_change = false;
+  for (const auto& item : msg.dl_up_tnl_address_to_update_list) {
+    if (!is_valid_tnl_ip_address(item.old_ip_address) || !is_valid_tnl_ip_address(item.new_ip_address)) {
+      logger.warning("Rejecting E1AP IAB-UPTNLAddressUpdate: invalid or unspecified IPv4/IPv6 TNL address");
+      early_resp.success = false;
+      early_resp.cause   = cause_protocol_t::semantic_error;
+      return launch_no_op_task(early_resp);
+    }
+    if (item.old_ip_address != item.new_ip_address) {
+      has_ip_change = true;
+    }
+  }
+
+  if (!has_ip_change) {
+    early_resp.success = true;
+    logger.info("Handled E1AP IAB-UPTNLAddressUpdate ({} DL items, has_change=false, 0 UL items)",
+                msg.dl_up_tnl_address_to_update_list.size());
+    return launch_no_op_task(early_resp);
+  }
+
+  return launch_async([this,
+                       nof_dl_items   = msg.dl_up_tnl_address_to_update_list.size(),
+                       updates        = msg.dl_up_tnl_address_to_update_list,
+                       raw_ul_updates = std::vector<e1ap_up_tnl_address_update_item>{},
+                       resp           = e1ap_iab_up_tnl_address_update_response{}](
+                          coro_context<async_task<e1ap_iab_up_tnl_address_update_response>>& ctx) mutable {
+    CORO_BEGIN(ctx);
+
+    CORO_AWAIT_VALUE(raw_ul_updates, ue_mng->update_dl_up_tnl_addresses(std::move(updates)));
+
+    for (const auto& upd : raw_ul_updates) {
+      const bool seen =
+          std::any_of(resp.ul_up_tnl_address_to_update_list.begin(),
+                      resp.ul_up_tnl_address_to_update_list.end(),
+                      [&upd](const e1ap_up_tnl_address_update_item& existing) {
+                        return existing.old_ip_address == upd.old_ip_address &&
+                               existing.new_ip_address == upd.new_ip_address;
+                      });
+      if (!seen) {
+        resp.ul_up_tnl_address_to_update_list.push_back(upd);
+      }
+    }
+
+    resp.success = true;
+    logger.info("Handled E1AP IAB-UPTNLAddressUpdate ({} DL items, has_change=true, {} UL items)",
+                nof_dl_items,
+                resp.ul_up_tnl_address_to_update_list.size());
+    CORO_RETURN(std::move(resp));
+  });
 }
 
 //

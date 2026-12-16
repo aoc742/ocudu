@@ -530,3 +530,83 @@ TEST(cu_cp_iab_f1_e1_test, stop_while_stage1_proc34_in_flight_does_not_deadlock)
     stop_future.get();
   }
 }
+
+TEST(cu_cp_iab_f1_e1_test, child_du_f1_setup_triggers_e1ap_iab_up_tnl_address_update)
+{
+  cu_cp_iab_f1_e1_test_env env;
+  env.start_with_ng_and_f1_and_e1(/*iab_supported=*/true, /*mobile_iab_supported=*/true);
+
+  env.run_iab_stage1_attach(int_to_gnb_du_ue_f1ap_id(10),
+                            to_rnti(0x4601),
+                            uint_to_amf_ue_id(100),
+                            /*is_mobile_iab=*/false,
+                            /*du_allocates_tnl=*/true,
+                            /*expected_bap_addr=*/2U,
+                            ipv4_u32(10, 53, 3, 10));
+
+  // Connect child IAB-DU 1 with matching BAP address 0x002 and TNL IP 10.53.3.10.
+  std::unique_ptr<mock_du> child_du = create_mock_du({env.cu_cp_inst->get_f1c_handler()});
+  ASSERT_NE(child_du, nullptr);
+
+  test_helpers::served_cell_item_info cell_info;
+  cell_info.plmn_id = plmn_identity::test_value();
+  cell_info.nci     = nr_cell_identity::create(env.cu_cp_cfg.node.gnb_id, 1).value();
+  cell_info.pci     = 2;
+  cell_info.tac     = 7;
+
+  f1ap_message setup_req = test_helpers::generate_f1_setup_request(int_to_gnb_du_id(1), {cell_info});
+  auto&        req       = setup_req.pdu.init_msg().value.f1_setup_request();
+  req->gnb_du_name_present = true;
+  req->gnb_du_name.from_string("iab-du-1");
+  req->bap_address_present = true;
+  req->bap_address.from_number(2U);
+  req->transport_layer_address_info_present = true;
+  auto& tnl_item = req->transport_layer_address_info.transport_up_layer_address_info_to_add_list;
+  tnl_item.resize(1);
+  tnl_item[0].ip_sec_transport_layer_address.resize(32);
+  tnl_item[0].ip_sec_transport_layer_address.from_number(ipv4_u32(10, 53, 3, 10));
+
+  child_du->push_ul_pdu(setup_req);
+
+  f1ap_message f1_setup_resp;
+  bool         got_f1_resp = false;
+  for (int i = 0; i < 1000; ++i) {
+    if (child_du->try_pop_dl_pdu(f1_setup_resp)) {
+      got_f1_resp = true;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ASSERT_TRUE(got_f1_resp);
+  ASSERT_EQ(f1_setup_resp.pdu.type().value, asn1::f1ap::f1ap_pdu_c::types_opts::successful_outcome);
+  ASSERT_EQ(f1_setup_resp.pdu.successful_outcome().proc_code, ASN1_F1AP_ID_F1_SETUP);
+
+  // CU-CP must dispatch E1AP Proc 24 IAB-UPTNLAddressUpdate to connected CU-UP.
+  e1ap_message e1_msg;
+  bool         got_e1_upd = false;
+  for (int i = 0; i < 1000; ++i) {
+    if (env.cu_up_stub->try_pop_rx_pdu(e1_msg)) {
+      if (e1_msg.pdu.type().value == asn1::e1ap::e1ap_pdu_c::types_opts::init_msg &&
+          e1_msg.pdu.init_msg().proc_code == ASN1_E1AP_ID_I_AB_UP_TNL_ADDRESS_UPD) {
+        got_e1_upd = true;
+        break;
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ASSERT_TRUE(got_e1_upd);
+  const auto& upd_req = e1_msg.pdu.init_msg().value.iab_up_tnl_address_upd();
+  ASSERT_GT(upd_req->dl_up_tnl_address_to_upd_list.size(), 0U);
+  EXPECT_EQ(upd_req->dl_up_tnl_address_to_upd_list[0].old_tnl_adress.to_number(), ipv4_u32(10, 53, 3, 10));
+  EXPECT_EQ(upd_req->dl_up_tnl_address_to_upd_list[0].new_tnl_adress.to_number(), ipv4_u32(10, 53, 3, 10));
+
+  // Reply with E1AP Proc 24 Acknowledge and verify clean shutdown.
+  e1ap_message e1_ack;
+  e1_ack.pdu.set_successful_outcome().load_info_obj(ASN1_E1AP_ID_I_AB_UP_TNL_ADDRESS_UPD);
+  auto& ack           = e1_ack.pdu.successful_outcome().value.iab_up_tnl_address_upd_ack();
+  ack->transaction_id = upd_req->transaction_id;
+  env.cu_up_stub->push_tx_pdu(e1_ack);
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  child_du.reset();
+}

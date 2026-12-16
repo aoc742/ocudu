@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "ocudu/e1ap/common/e1ap_iab_types.h"
 #include "ocudu/e1ap/cu_up/e1ap_cu_up_bearer_context_update.h"
 #include "ocudu/ran/cause/e1ap_cause.h"
 #include "ocudu/support/async/async_task.h"
@@ -39,6 +40,11 @@ public:
   /// \brief Handle E1 reset message. It will release bearer contexts as indicated by the reset message.
   /// \param[in] msg The reset message.
   virtual async_task<void> handle_e1_reset(const e1ap_reset& msg) = 0;
+
+  /// \brief Handle IAB-UPTNLAddressUpdate request (proc 24).
+  /// \param[in] msg The IAB UP TNL address update request from CU-CP.
+  virtual async_task<e1ap_iab_up_tnl_address_update_response>
+  handle_iab_up_tnl_address_update(const e1ap_iab_up_tnl_address_update_request& msg) = 0;
 
   /// \brief Handles the loss of the E1 connection, or a failed initial E1 setup, by retrying the E1 setup.
   /// \param[in] e1_index E1 interface whose connection was lost.

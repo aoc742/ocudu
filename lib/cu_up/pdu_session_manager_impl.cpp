@@ -675,6 +675,11 @@ pdu_session_manager_impl::modify_pdu_session(const e1ap_pdu_session_res_to_modif
                             drb_to_mod.dl_up_params[0].up_tnl_info,
                             drb_iter->second->f1u_tx_qos_params);
 
+      {
+        std::lock_guard<std::mutex> lock(drb_tnl_mutex);
+        drb_dl_up_tnl_info[drb_iter->second->drb_id] = drb_to_mod.dl_up_params[0].up_tnl_info;
+      }
+
       drb_iter->second->pdcp_to_f1u_adapter.connect_f1u(drb_iter->second->f1u->get_tx_sdu_handler());
     }
 
@@ -799,6 +804,10 @@ pdu_session_manager_impl::modify_pdu_session(const e1ap_pdu_session_res_to_modif
                  drb_iter->second->drb_id);
 
     // remove DRB (this will automatically disconnect from F1-U gateway)
+    {
+      std::lock_guard<std::mutex> lock(drb_tnl_mutex);
+      drb_dl_up_tnl_info.erase(drb_to_rem);
+    }
     if (not f1u_teid_allocator.release_teid(drb_iter->second->f1u_ul_teid)) {
       logger.log_error("{} drb_id={} could not free ul_teid={}", session.pdu_session_id, drb_to_rem);
     }
@@ -842,6 +851,15 @@ void pdu_session_manager_impl::remove_pdu_session(pdu_session_id_t pdu_session_i
   }
 
   disconnect_pdu_session(pdu_session_id);
+
+  {
+    std::lock_guard<std::mutex> lock(drb_tnl_mutex);
+    const auto&                 sess = pdu_sessions.at(pdu_session_id);
+    for (const auto& [drb_id, drb_ptr] : sess->drbs) {
+      (void)drb_ptr;
+      drb_dl_up_tnl_info.erase(drb_id);
+    }
+  }
 
   pdu_sessions.erase(pdu_session_id);
   logger.log_info("Removing PDU session with {}", pdu_session_id);
@@ -1065,6 +1083,54 @@ pdu_session_state_t pdu_session_manager_impl::get_pdu_session_state()
     st.insert({psi, drb_st});
   }
   return st;
+}
+
+std::vector<e1ap_up_tnl_address_update_item>
+pdu_session_manager_impl::update_dl_up_tnl_addresses(span<const e1ap_up_tnl_address_update_item> updates)
+{
+  std::vector<e1ap_up_tnl_address_update_item> ul_updates;
+  std::lock_guard<std::mutex>                  lock(drb_tnl_mutex);
+
+  for (const auto& [psi, sess] : pdu_sessions) {
+    (void)psi;
+    for (const auto& [drb_id, drb] : sess->drbs) {
+      auto tnl_it = drb_dl_up_tnl_info.find(drb_id);
+      if (tnl_it == drb_dl_up_tnl_info.end() || drb->f1u_gw_bearer == nullptr) {
+        continue;
+      }
+      for (const auto& item : updates) {
+        if (item.old_ip_address == item.new_ip_address) {
+          continue;
+        }
+        if (tnl_it->second.tp_address != item.old_ip_address) {
+          continue;
+        }
+
+        const expected<std::string> bind_addr = drb->f1u_gw_bearer->get_bind_address();
+        const transport_layer_address ul_tp =
+            bind_addr.has_value() ? transport_layer_address::create_from_string(bind_addr.value())
+                                  : transport_layer_address{};
+        const up_transport_layer_info ul_tnl{ul_tp, drb->f1u_ul_teid};
+        const up_transport_layer_info new_dl_tnl{item.new_ip_address, tnl_it->second.gtp_teid};
+
+        logger.log_info("Updating DL F1-U peer address for {}: {} -> {} (ul_teid={})",
+                        drb_id,
+                        item.old_ip_address,
+                        item.new_ip_address,
+                        drb->f1u_ul_teid);
+
+        f1u_gw.attach_dl_teid(ul_tnl, new_dl_tnl, drb->f1u_tx_qos_params);
+        tnl_it->second = new_dl_tnl;
+
+        if (!ul_tp.empty()) {
+          ul_updates.push_back(e1ap_up_tnl_address_update_item{ul_tp, ul_tp});
+        }
+        break;
+      }
+    }
+  }
+
+  return ul_updates;
 }
 
 static bool requests_dl_data_forwarding(const std::optional<e1ap_data_forwarding_info_request>& request)

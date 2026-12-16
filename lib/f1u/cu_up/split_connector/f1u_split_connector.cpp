@@ -274,6 +274,10 @@ void f1u_split_connector::attach_dl_teid(const up_transport_layer_info& ul_up_tn
   std::unique_ptr<gtpu_tunnel_nru_tx_lower_layer_interface> tunnel_tx = ocudu::create_gtpu_tunnel_nru_tx(msg);
 
   // attach it to the F1-U bearer
+  {
+    std::lock_guard<std::mutex> lock(map_mutex);
+    cu_bearer->dl_tnl_info = dl_up_tnl_info;
+  }
   cu_bearer->attach_tunnel_tx(std::move(tunnel_tx));
 
   logger_cu.info(

@@ -214,6 +214,12 @@ public:
 
   cu_up_e1_index_t get_e1_index() { return e1ap.get_e1_index(); }
 
+  std::vector<e1ap_up_tnl_address_update_item>
+  update_dl_up_tnl_addresses(span<const e1ap_up_tnl_address_update_item> updates)
+  {
+    return pdu_session_manager.update_dl_up_tnl_addresses(updates);
+  }
+
 private:
   cu_up_ue_index_t index;
   ue_context_cfg   cfg;

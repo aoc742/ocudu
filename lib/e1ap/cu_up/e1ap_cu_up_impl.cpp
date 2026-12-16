@@ -394,23 +394,41 @@ void e1ap_cu_up_impl::handle_cu_up_e1ap_reset(const reset_s& msg)
 
 void e1ap_cu_up_impl::handle_iab_up_tnl_address_update(const iab_up_tnl_address_upd_s& msg)
 {
+  const uint8_t                                transaction_id = msg->transaction_id;
   const e1ap_iab_up_tnl_address_update_request req = asn1_to_e1ap_iab_up_tnl_address_update_request(*msg);
-  const e1ap_iab_up_tnl_address_update_response resp =
-      cu_up_notifier.on_iab_up_tnl_address_update_received(req);
 
-  e1ap_message e1ap_msg;
-  if (resp.success) {
-    e1ap_msg.pdu.set_successful_outcome().load_info_obj(ASN1_E1AP_ID_I_AB_UP_TNL_ADDRESS_UPD);
-    auto& ack           = e1ap_msg.pdu.successful_outcome().value.iab_up_tnl_address_upd_ack();
-    ack->transaction_id = msg->transaction_id;
-    fill_asn1_iab_up_tnl_address_update_ack(*ack, resp);
-  } else {
-    e1ap_msg.pdu.set_unsuccessful_outcome().load_info_obj(ASN1_E1AP_ID_I_AB_UP_TNL_ADDRESS_UPD);
-    auto& fail           = e1ap_msg.pdu.unsuccessful_outcome().value.iab_up_tnl_address_upd_fail();
-    fail->transaction_id = msg->transaction_id;
-    fail->cause = resp.cause.has_value() ? cause_to_asn1(*resp.cause) : cause_to_asn1(cause_misc_t::unspecified);
+  auto send_response = [this, transaction_id](const e1ap_iab_up_tnl_address_update_response& resp) {
+    e1ap_message e1ap_msg;
+    if (resp.success) {
+      e1ap_msg.pdu.set_successful_outcome().load_info_obj(ASN1_E1AP_ID_I_AB_UP_TNL_ADDRESS_UPD);
+      auto& ack           = e1ap_msg.pdu.successful_outcome().value.iab_up_tnl_address_upd_ack();
+      ack->transaction_id = transaction_id;
+      fill_asn1_iab_up_tnl_address_update_ack(*ack, resp);
+    } else {
+      e1ap_msg.pdu.set_unsuccessful_outcome().load_info_obj(ASN1_E1AP_ID_I_AB_UP_TNL_ADDRESS_UPD);
+      auto& fail           = e1ap_msg.pdu.unsuccessful_outcome().value.iab_up_tnl_address_upd_fail();
+      fail->transaction_id = transaction_id;
+      fail->cause = resp.cause.has_value() ? cause_to_asn1(*resp.cause) : cause_to_asn1(cause_misc_t::unspecified);
+    }
+    pdu_notifier->on_new_message(e1ap_msg);
+  };
+
+  if (!cu_up_notifier.on_schedule_cu_up_async_task(launch_async(
+          [this,
+           req           = std::move(req),
+           send_response = std::move(send_response),
+           resp          = e1ap_iab_up_tnl_address_update_response{}](coro_context<async_task<void>>& ctx) mutable {
+            CORO_BEGIN(ctx);
+            CORO_AWAIT_VALUE(resp, cu_up_notifier.on_iab_up_tnl_address_update_received(req));
+            send_response(resp);
+            CORO_RETURN();
+          }))) {
+    logger.log_warning("Failed to schedule E1AP IAB-UPTNLAddressUpdate procedure");
+    e1ap_iab_up_tnl_address_update_response fail_resp;
+    fail_resp.success = false;
+    fail_resp.cause   = cause_misc_t::unspecified;
+    send_response(fail_resp);
   }
-  pdu_notifier->on_new_message(e1ap_msg);
 }
 
 void e1ap_cu_up_impl::handle_iab_psk_notification(const iabpsk_notif_s& msg)

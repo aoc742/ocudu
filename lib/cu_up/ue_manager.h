@@ -9,7 +9,9 @@
 #include "ue_manager_interfaces.h"
 #include "xnu_session_manager.h"
 #include "ocudu/adt/slotted_array.h"
+#include "ocudu/adt/span.h"
 #include "ocudu/cu_up/cu_up_state.h"
+#include "ocudu/e1ap/common/e1ap_iab_types.h"
 #include "ocudu/f1u/cu_up/f1u_gateway.h"
 #include "ocudu/gtpu/gtpu_teid_pool.h"
 #include "ocudu/support/async/fifo_async_task_scheduler.h"
@@ -76,6 +78,9 @@ public:
 
   [[nodiscard]] bool schedule_ue_async_task(cu_up_ue_index_t ue_index, async_task<void> task);
 
+  async_task<std::vector<e1ap_up_tnl_address_update_item>>
+  update_dl_up_tnl_addresses(std::vector<e1ap_up_tnl_address_update_item> updates);
+
 private:
   /// \brief Get the next available UE index.
   /// \return The UE index.
@@ -90,6 +95,10 @@ private:
   std::vector<cu_up_ue_index_t> get_ue_indexes(std::optional<cu_up_e1_index_t> e1_index = std::nullopt) const;
 
   async_task<expected<>> schedule_and_wait_ue_removal(cu_up_ue_index_t ue_index);
+  async_task<std::vector<e1ap_up_tnl_address_update_item>>
+  dispatch_ue_tnl_update(ue_context& ue_ctx, const std::vector<e1ap_up_tnl_address_update_item>& updates);
+  async_task<expected<std::vector<e1ap_up_tnl_address_update_item>>>
+  schedule_and_wait_ue_tnl_update(cu_up_ue_index_t ue_index, const std::vector<e1ap_up_tnl_address_update_item>& updates);
 
   uint32_t                                            max_nof_ues;
   const ngu_interface_config&                         ngu_config;

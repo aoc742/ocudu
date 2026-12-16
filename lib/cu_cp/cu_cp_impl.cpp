@@ -163,7 +163,14 @@ cu_cp_impl::cu_cp_impl(const cu_cp_configuration& config_, const cu_cp_dependenc
                              .rrc_reject_wait_time           = cfg.rrc.rrc_reject_wait_time,
                              .rrc_version                    = cfg.rrc.rrc_version,
                              .enable_rrc_metrics             = cfg.metrics.layers_cfg.enable_rrc_metrics,
-                             .f1ap                           = cfg.f1ap,
+                             .f1ap =
+                                 [](const cu_cp_configuration& c) {
+                                   f1ap_configuration f1ap_cfg = c.f1ap;
+                                   if (c.iab.enabled and f1ap_cfg.proc_timeout < std::chrono::milliseconds{5000}) {
+                                     f1ap_cfg.proc_timeout = std::chrono::milliseconds{5000};
+                                   }
+                                   return f1ap_cfg;
+                                 }(cfg),
                              .ntn_location_mappings          = cfg.ntn_location_mappings,
                              .default_bap_address            = cfg.iab.default_bap_address,
                              .f1_ip_pool_prefix              = cfg.iab.f1_ip_pool_prefix},
@@ -358,6 +365,7 @@ void cu_cp_impl::stop()
       metrics_session->stop();
     }
     iab_route_task_sched.clear_pending_tasks();
+    iab_e1_task_sched.clear_pending_tasks();
     iab_route_update_pending = false;
   })) {
     logger.debug("Failed to dispatch CU-CP stop task. Retrying...");
@@ -509,6 +517,10 @@ void cu_cp_impl::handle_e1_release_request(cu_cp_cu_up_index_t cu_up_index)
 
 bool cu_cp_impl::handle_ue_setup_request(cu_cp_ue_index_t ue_index, establishment_cause_t establishment_cause)
 {
+  if (pending_iab_e1_sync && cu_up_db.get_nof_cu_ups() > 0) {
+    schedule_iab_e1_up_tnl_update();
+  }
+
   cu_cp_ue* ue = ue_mng.find_ue(ue_index);
   if (ue == nullptr) {
     logger.warning("ue={}: Could not find UE", ue_index);
@@ -2892,6 +2904,10 @@ void cu_cp_impl::on_statistics_report_timer_expired()
                nof_e1ap_ues,
                nof_cu_cp_ues);
 
+  if (pending_iab_e1_sync && cu_up_db.get_nof_cu_ups() > 0) {
+    schedule_iab_e1_up_tnl_update();
+  }
+
   // Restart timer.
   statistics_report_timer.set(cfg.metrics.statistics_report_period, [this]() { on_statistics_report_timer_expired(); });
   statistics_report_timer.run();
@@ -2960,6 +2976,7 @@ void cu_cp_impl::schedule_iab_route_update()
   if (iab_topo_mng == nullptr or stopped.load(std::memory_order_acquire)) {
     return;
   }
+  schedule_iab_e1_up_tnl_update();
   if (iab_route_update_in_flight) {
     iab_route_update_pending = true;
     return;
@@ -2989,6 +3006,143 @@ void cu_cp_impl::schedule_iab_route_update()
       })) {
     iab_route_update_in_flight = false;
     logger.warning("Failed to defer IAB route update routine");
+  }
+}
+
+void cu_cp_impl::schedule_iab_e1_up_tnl_update()
+{
+  if (iab_topo_mng == nullptr or stopped.load(std::memory_order_acquire)) {
+    return;
+  }
+
+  if (not cu_cp_executor.defer([this]() {
+        if (iab_topo_mng == nullptr or stopped.load(std::memory_order_acquire)) {
+          return;
+        }
+        if (cu_up_db.get_nof_cu_ups() == 0) {
+          pending_iab_e1_sync = true;
+          return;
+        }
+        pending_iab_e1_sync = false;
+
+        const iab_topology_snapshot           snap = iab_topo_mng->snapshot();
+        e1ap_iab_up_tnl_address_update_request req;
+        std::unordered_set<uint16_t>           active_child_baps;
+
+        for (const auto& node : snap.nodes) {
+          if (node.role == iab_node_role::donor_du or not node.du_index.has_value()) {
+            continue;
+          }
+          const std::vector<uint32_t>& cur_ips =
+              not node.f1u_tnl_ipv4_addrs.empty() ? node.f1u_tnl_ipv4_addrs : node.tnl_ipv4_addrs;
+          if (cur_ips.empty()) {
+            continue;
+          }
+          active_child_baps.insert(node.bap_address);
+
+          auto synced_it = iab_e1_synced_tnl_ips.find(node.bap_address);
+          if (synced_it == iab_e1_synced_tnl_ips.end()) {
+            for (uint32_t ip_u32 : cur_ips) {
+              const transport_layer_address tla = iab_topology_manager::u32_to_tla(ip_u32);
+              req.dl_up_tnl_address_to_update_list.push_back(e1ap_up_tnl_address_update_item{tla, tla});
+            }
+            iab_e1_synced_tnl_ips.emplace(node.bap_address, cur_ips);
+          } else if (synced_it->second != cur_ips) {
+            const std::vector<uint32_t>& prev_ips = synced_it->second;
+            for (size_t i = 0; i < cur_ips.size(); ++i) {
+              const uint32_t                old_u32 = (i < prev_ips.size()) ? prev_ips[i] : cur_ips[i];
+              const transport_layer_address old_tla = iab_topology_manager::u32_to_tla(old_u32);
+              const transport_layer_address new_tla = iab_topology_manager::u32_to_tla(cur_ips[i]);
+              req.dl_up_tnl_address_to_update_list.push_back(e1ap_up_tnl_address_update_item{old_tla, new_tla});
+            }
+            synced_it->second = cur_ips;
+          }
+        }
+
+        for (auto it = iab_e1_synced_tnl_ips.begin(); it != iab_e1_synced_tnl_ips.end();) {
+          if (active_child_baps.find(it->first) == active_child_baps.end()) {
+            it = iab_e1_synced_tnl_ips.erase(it);
+          } else {
+            ++it;
+          }
+        }
+
+        if (req.dl_up_tnl_address_to_update_list.empty()) {
+          return;
+        }
+
+        if (not iab_e1_task_sched.schedule(launch_async(
+                [this,
+                 req        = std::move(req),
+                 cu_up_idx  = 0U,
+                 cu_up_proc = static_cast<cu_up_processor*>(nullptr),
+                 resp       = e1ap_iab_up_tnl_address_update_response{}](coro_context<async_task<void>>& ctx) mutable {
+                  CORO_BEGIN(ctx);
+                  for (cu_up_idx = 0U; cu_up_idx < cfg.admission.max_nof_cu_ups; ++cu_up_idx) {
+                    if (stopped.load(std::memory_order_acquire)) {
+                      CORO_EARLY_RETURN();
+                    }
+                    cu_up_proc = cu_up_db.find_cu_up_processor(uint_to_cu_cp_cu_up_index(cu_up_idx));
+                    if (cu_up_proc != nullptr) {
+                      CORO_AWAIT_VALUE(resp, cu_up_proc->get_e1ap_handler().handle_iab_up_tnl_address_update(req));
+                      if (resp.success) {
+                        logger.info("cu_up={}: E1AP IAB-UPTNLAddressUpdate acknowledged ({} UL updates)",
+                                    cu_up_idx,
+                                    resp.ul_up_tnl_address_to_update_list.size());
+                        if (not resp.ul_up_tnl_address_to_update_list.empty() and iab_topo_mng != nullptr) {
+                          bool                        ul_info_changed = false;
+                          const iab_topology_snapshot ul_snap         = iab_topo_mng->snapshot();
+                          for (const auto& node : ul_snap.nodes) {
+                            if (not node.du_index.has_value()) {
+                              continue;
+                            }
+                            auto existing = iab_topo_mng->get_du_ul_up_tnl_info(*node.du_index);
+                            if (existing.empty()) {
+                              continue;
+                            }
+                            bool node_changed = false;
+                            for (auto& item : existing) {
+                              for (const auto& ul_upd : resp.ul_up_tnl_address_to_update_list) {
+                                if (item.ul_up_tnl_info.tp_address == ul_upd.old_ip_address and
+                                    item.ul_up_tnl_info.tp_address != ul_upd.new_ip_address) {
+                                  item.ul_up_tnl_info.tp_address = ul_upd.new_ip_address;
+                                  node_changed                   = true;
+                                }
+                              }
+                            }
+                            if (node_changed) {
+                              iab_topo_mng->record_du_ul_up_tnl_info(*node.du_index, existing);
+                              ul_info_changed = true;
+                            }
+                          }
+                          if (not ul_info_changed) {
+                            if (const auto* donor = iab_topo_mng->find_node(iab_topo_mng->donor_bap_address());
+                                donor != nullptr and donor->du_index.has_value() and
+                                iab_topo_mng->get_du_ul_up_tnl_info(*donor->du_index).empty()) {
+                              std::vector<f1ap_ul_up_tnl_info_to_update_item> donor_items;
+                              for (const auto& ul_upd : resp.ul_up_tnl_address_to_update_list) {
+                                f1ap_ul_up_tnl_info_to_update_item item{};
+                                item.ul_up_tnl_info = {ul_upd.new_ip_address, int_to_gtpu_teid(0)};
+                                donor_items.push_back(std::move(item));
+                              }
+                              iab_topo_mng->record_du_ul_up_tnl_info(*donor->du_index, donor_items);
+                            }
+                          }
+                          if (ul_info_changed) {
+                            schedule_iab_route_update();
+                          }
+                        }
+                      } else {
+                        logger.warning("cu_up={}: E1AP IAB-UPTNLAddressUpdate rejected", cu_up_idx);
+                      }
+                    }
+                  }
+                  CORO_RETURN();
+                }))) {
+          logger.warning("Failed to schedule E1AP IAB-UPTNLAddressUpdate routine; task queue is full");
+        }
+      })) {
+    logger.warning("Failed to defer E1AP IAB-UPTNLAddressUpdate check");
   }
 }
 

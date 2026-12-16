@@ -232,3 +232,70 @@ async_task<expected<>> ue_manager::schedule_and_wait_ue_removal(cu_up_ue_index_t
 
   return when_coroutine_completed_on_task_sched(ue_ctx->task_sched, std::move(t));
 }
+
+async_task<std::vector<e1ap_up_tnl_address_update_item>>
+ue_manager::dispatch_ue_tnl_update(ue_context& ue_ctx, const std::vector<e1ap_up_tnl_address_update_item>& updates)
+{
+  return execute_and_continue_on_blocking(
+      ue_ctx.ue_exec_mapper->ctrl_executor(), ctrl_executor, timers, [&ue_ctx, &updates]() {
+        return ue_ctx.update_dl_up_tnl_addresses(updates);
+      });
+}
+
+async_task<expected<std::vector<e1ap_up_tnl_address_update_item>>>
+ue_manager::schedule_and_wait_ue_tnl_update(cu_up_ue_index_t                                    ue_index,
+                                            const std::vector<e1ap_up_tnl_address_update_item>& updates)
+{
+  ocudu_assert(to_underlying(ue_index) < ue_task_schedulers.size() and ue_task_schedulers[ue_index] != nullptr,
+               "Invalid ue_index={}",
+               ue_index);
+
+  // Capture only value ue_index (not ue_context*) before queuing onto ue_task_schedulers[ue_index]:
+  // an earlier bearer release queued in this scheduler may destroy ue_context before this task runs.
+  auto t = launch_async([this,
+                         ue_index,
+                         &updates,
+                         ue_ctx = static_cast<ue_context*>(nullptr),
+                         ue_ul  = std::vector<e1ap_up_tnl_address_update_item>{}](
+                            coro_context<async_task<std::vector<e1ap_up_tnl_address_update_item>>>& ctx) mutable {
+    CORO_BEGIN(ctx);
+
+    ue_ctx = find_ue(ue_index);
+    if (ue_ctx == nullptr or ue_ctx->remove_pending()) {
+      CORO_EARLY_RETURN(std::vector<e1ap_up_tnl_address_update_item>{});
+    }
+
+    CORO_AWAIT_VALUE(ue_ul, dispatch_ue_tnl_update(*ue_ctx, updates));
+    CORO_RETURN(std::move(ue_ul));
+  });
+
+  return when_coroutine_completed_on_task_sched(*ue_task_schedulers[ue_index], std::move(t));
+}
+
+async_task<std::vector<e1ap_up_tnl_address_update_item>>
+ue_manager::update_dl_up_tnl_addresses(std::vector<e1ap_up_tnl_address_update_item> updates)
+{
+  std::vector<cu_up_ue_index_t> ue_indexes = get_ue_indexes();
+  return launch_async([this,
+                       updates    = std::move(updates),
+                       ue_indexes = std::move(ue_indexes),
+                       idx        = size_t{0},
+                       ue_ctx     = static_cast<ue_context*>(nullptr),
+                       ul_updates = std::vector<e1ap_up_tnl_address_update_item>{},
+                       ue_res     = expected<std::vector<e1ap_up_tnl_address_update_item>>{}](
+                          coro_context<async_task<std::vector<e1ap_up_tnl_address_update_item>>>& ctx) mutable {
+    CORO_BEGIN(ctx);
+
+    for (; idx < ue_indexes.size(); ++idx) {
+      ue_ctx = find_ue(ue_indexes[idx]);
+      if (ue_ctx != nullptr and not ue_ctx->remove_pending()) {
+        CORO_AWAIT_VALUE(ue_res, schedule_and_wait_ue_tnl_update(ue_indexes[idx], updates));
+        if (ue_res.has_value()) {
+          ul_updates.insert(ul_updates.end(), ue_res->begin(), ue_res->end());
+        }
+      }
+    }
+
+    CORO_RETURN(std::move(ul_updates));
+  });
+}
