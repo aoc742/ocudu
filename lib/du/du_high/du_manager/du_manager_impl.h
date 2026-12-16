@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "../iab/du_iab_manager.h"
 #include "du_cell_manager.h"
 #include "du_manager_context.h"
 #include "du_manager_controller_impl.h"
@@ -92,6 +93,15 @@ public:
   async_task<f1ap_iab_tnl_address_response>
   handle_iab_tnl_address_allocation(const f1ap_iab_tnl_address_request& request) override;
 
+  async_task<f1ap_bap_mapping_configuration_response>
+  handle_bap_mapping_configuration(const f1ap_bap_mapping_configuration_request& request) override;
+
+  async_task<f1ap_iab_up_configuration_update_response>
+  handle_iab_up_configuration_update(const f1ap_iab_up_configuration_update_request& request) override;
+
+  du_iab_manager* get_iab_manager() noexcept { return iab_mng.get(); }
+  du_ue_manager&  get_ue_manager() noexcept { return ue_mng; }
+
 private:
   std::unordered_set<uint8_t> allocated_iab_tnl_host_octets;
   uint8_t                     next_iab_tnl_host_octet = 10;
@@ -115,6 +125,7 @@ private:
   du_ran_resource_manager_impl                 cell_res_alloc;
   du_manager_metrics_aggregator_impl           metrics;
   du_ue_manager                                ue_mng;
+  std::unique_ptr<du_iab_manager>              iab_mng;
   std::unique_ptr<f1ap_du_positioning_handler> positioning_handler;
   du_proc_context_view                         proc_ctxt;
 

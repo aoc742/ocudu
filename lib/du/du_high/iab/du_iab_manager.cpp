@@ -1,0 +1,607 @@
+// SPDX-FileCopyrightText: Copyright (C) 2021-2026 Software Radio Systems Limited
+// SPDX-FileCopyrightText: Copyright (C) 2026 OCUDU contributors
+// SPDX-License-Identifier: BSD-3-Clause-Open-MPI
+// Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
+
+#include "du_iab_manager.h"
+#include "../du_manager/du_ue/du_ue_manager.h"
+#include <algorithm>
+#include <arpa/inet.h>
+#include <array>
+#include <cstring>
+#include <optional>
+
+using namespace ocudu;
+using namespace odu;
+
+namespace {
+
+std::array<uint8_t, 4> parse_ipv4_prefix3(const std::string& prefix_str)
+{
+  std::array<uint8_t, 4> prefix{10, 53, 3, 0};
+  const std::string      probe = prefix_str + "0";
+  struct ::in_addr       in{};
+  if (::inet_pton(AF_INET, probe.c_str(), &in) == 1) {
+    const uint32_t h = ntohl(in.s_addr);
+    prefix[0]        = static_cast<uint8_t>((h >> 24U) & 0xffU);
+    prefix[1]        = static_cast<uint8_t>((h >> 16U) & 0xffU);
+    prefix[2]        = static_cast<uint8_t>((h >> 8U) & 0xffU);
+  }
+  return prefix;
+}
+
+std::optional<std::array<uint8_t, 4>> parse_cidr_ipv4(const std::string& cidr)
+{
+  const auto        slash   = cidr.find('/');
+  const std::string ip_part = (slash == std::string::npos) ? cidr : cidr.substr(0, slash);
+  std::array<uint8_t, 4> out{};
+  if (::inet_pton(AF_INET, ip_part.c_str(), out.data()) == 1) {
+    return out;
+  }
+  return std::nullopt;
+}
+
+bap_ip_addr_t to_bap_ip_addr(const f1ap_iab_tnl_address& tnl)
+{
+  switch (tnl.type) {
+    case f1ap_iab_tnl_address::addr_type::ipv4:
+      return bap_ip_addr_t::from_ipv4_bytes(tnl.ipv4_addr, 32);
+    case f1ap_iab_tnl_address::addr_type::ipv6:
+      return bap_ip_addr_t::from_ipv6_bytes(tnl.ipv6_addr, 128);
+    case f1ap_iab_tnl_address::addr_type::ipv6_prefix: {
+      std::array<uint8_t, 16> bytes{};
+      std::copy_n(tnl.ipv6_prefix.begin(), 8, bytes.begin());
+      return bap_ip_addr_t::from_ipv6_bytes(bytes, 64);
+    }
+  }
+  return {};
+}
+
+} // namespace
+
+du_iab_manager::du_iab_manager(const du_iab_config&    cfg_,
+                               du_ue_manager&          ue_mng_,
+                               ocudulog::basic_logger& logger_,
+                               std::string             pool_prefix_override,
+                               bool                    auto_create_tun) :
+  cfg(cfg_),
+  ue_mng(ue_mng_),
+  logger(logger_),
+  ipv4_pool_prefix(!pool_prefix_override.empty() ? std::move(pool_prefix_override) : cfg.iab_tnl_ipv4_pool_prefix)
+{
+  ue_mng.set_bap_address(cfg.bap_address);
+  if (bap_entity* bap = ue_mng.get_bap_entity(); bap != nullptr) {
+    bap_entity_config_t bap_cfg = bap->config();
+    bap_cfg.local_bap_address   = bap_address_t{static_cast<uint16_t>(cfg.bap_address & 0x3ffU)};
+    bap_cfg.role = (cfg.role == du_iab_role::donor_du) ? bap_node_role_t::donor_du : bap_node_role_t::iab_du;
+    bap->configure(bap_cfg);
+  }
+
+  if (cfg.role == du_iab_role::donor_du) {
+    // Always reserve .1 (ocudubap0 local address) and the configured TUN host octet from the TNL pool.
+    reserved_ipv4_octets.insert(1);
+    const std::array<uint8_t, 4> pool_prefix = parse_ipv4_prefix3(ipv4_pool_prefix);
+    if (auto tun_ip = parse_cidr_ipv4(cfg.bap_tun_ip_cidr); tun_ip.has_value()) {
+      if ((*tun_ip)[0] == pool_prefix[0] && (*tun_ip)[1] == pool_prefix[1] && (*tun_ip)[2] == pool_prefix[2]) {
+        reserved_ipv4_octets.insert((*tun_ip)[3]);
+      }
+    }
+
+    if (auto_create_tun) {
+      auto io = create_linux_tun_io(cfg.bap_tun_ifname, cfg.bap_tun_ip_cidr, logger);
+      if (io != nullptr) {
+        (void)install_tun_io(std::move(io));
+      }
+    }
+  }
+}
+
+du_iab_manager::~du_iab_manager()
+{
+  stop();
+}
+
+bool du_iab_manager::install_tun_io(std::unique_ptr<du_bap_tun_io> io)
+{
+  ue_mng.register_bap_tun_bridge(nullptr);
+  if (tun_bridge != nullptr) {
+    tun_bridge->stop();
+    tun_bridge.reset();
+  }
+
+  if (io == nullptr) {
+    return false;
+  }
+
+  bap_entity* bap = ue_mng.get_bap_entity();
+  if (bap == nullptr) {
+    return false;
+  }
+
+  tun_bridge = std::make_unique<du_bap_tun_bridge>(std::move(io), *bap, logger);
+  ue_mng.register_bap_tun_bridge(tun_bridge.get());
+  return tun_bridge->start();
+}
+
+void du_iab_manager::stop()
+{
+  ue_mng.register_bap_tun_bridge(nullptr);
+  if (tun_bridge != nullptr) {
+    tun_bridge->stop();
+  }
+}
+
+f1ap_iab_tnl_address_response
+du_iab_manager::handle_tnl_address_allocation(const f1ap_iab_tnl_address_request& request)
+{
+  std::lock_guard<std::mutex> lock(mutex);
+
+  const std::array<uint8_t, 4> prefix = parse_ipv4_prefix3(ipv4_pool_prefix);
+
+  for (const auto& rem : request.tnl_addresses_to_remove) {
+    if (rem.type == f1ap_iab_tnl_address::addr_type::ipv4 && rem.ipv4_addr[0] == prefix[0] &&
+        rem.ipv4_addr[1] == prefix[1] && rem.ipv4_addr[2] == prefix[2]) {
+      allocated_ipv4_octets.erase(rem.ipv4_addr[3]);
+    } else if (rem.type == f1ap_iab_tnl_address::addr_type::ipv6) {
+      allocated_ipv6_tags.erase(rem.ipv6_addr[15]);
+    } else if (rem.type == f1ap_iab_tnl_address::addr_type::ipv6_prefix) {
+      allocated_ipv6_prefix_tags.erase(rem.ipv6_prefix[7]);
+    }
+  }
+
+  std::unordered_set<uint8_t> skip_ipv4 = reserved_ipv4_octets;
+  std::unordered_set<uint8_t> skip_ipv6;
+  std::unordered_set<uint8_t> skip_ipv6_prefix;
+  for (const auto& exc : request.tnl_addresses_exception) {
+    if (exc.type == f1ap_iab_tnl_address::addr_type::ipv4 && exc.ipv4_addr[0] == prefix[0] &&
+        exc.ipv4_addr[1] == prefix[1] && exc.ipv4_addr[2] == prefix[2]) {
+      skip_ipv4.insert(exc.ipv4_addr[3]);
+    } else if (exc.type == f1ap_iab_tnl_address::addr_type::ipv6) {
+      skip_ipv6.insert(exc.ipv6_addr[15]);
+    } else if (exc.type == f1ap_iab_tnl_address::addr_type::ipv6_prefix) {
+      skip_ipv6_prefix.insert(exc.ipv6_prefix[7]);
+    }
+  }
+
+  f1ap_iab_tnl_address_response resp{};
+  resp.success = true;
+  std::vector<uint8_t> newly_v4;
+  std::vector<uint8_t> newly_v6;
+  std::vector<uint8_t> newly_v6_prefix;
+
+  auto rollback = [&]() {
+    for (uint8_t h : newly_v4) {
+      allocated_ipv4_octets.erase(h);
+    }
+    for (uint8_t t : newly_v6) {
+      allocated_ipv6_tags.erase(t);
+    }
+    for (uint8_t t : newly_v6_prefix) {
+      allocated_ipv6_prefix_tags.erase(t);
+    }
+    resp.allocated_tnl_addresses.clear();
+    resp.success = false;
+    resp.cause   = f1ap_cause_transport_t::transport_res_unavailable;
+  };
+
+  auto alloc_ipv4 = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+    for (uint16_t i = 0; i != count; ++i) {
+      std::optional<uint8_t> chosen;
+      for (unsigned attempt = 0; attempt < 253U; ++attempt) {
+        if (next_ipv4_host_octet < 2U || next_ipv4_host_octet > 254U) {
+          next_ipv4_host_octet = 2U;
+        }
+        const uint8_t cand = next_ipv4_host_octet++;
+        if (allocated_ipv4_octets.count(cand) == 0 && skip_ipv4.count(cand) == 0) {
+          chosen = cand;
+          break;
+        }
+      }
+      if (!chosen.has_value()) {
+        return false;
+      }
+      allocated_ipv4_octets.insert(*chosen);
+      newly_v4.push_back(*chosen);
+      f1ap_iab_tnl_address addr{};
+      addr.type      = f1ap_iab_tnl_address::addr_type::ipv4;
+      addr.ipv4_addr = {prefix[0], prefix[1], prefix[2], *chosen};
+      addr.usage     = usage;
+      resp.allocated_tnl_addresses.push_back(addr);
+    }
+    return true;
+  };
+
+  auto alloc_ipv6 = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+    for (uint16_t i = 0; i != count; ++i) {
+      std::optional<uint8_t> chosen;
+      for (unsigned attempt = 0; attempt < 240U; ++attempt) {
+        if (next_ipv6_tag < 10U || next_ipv6_tag >= 250U) {
+          next_ipv6_tag = 10U;
+        }
+        const uint8_t cand = next_ipv6_tag++;
+        if (allocated_ipv6_tags.count(cand) == 0 && skip_ipv6.count(cand) == 0) {
+          chosen = cand;
+          break;
+        }
+      }
+      if (!chosen.has_value()) {
+        return false;
+      }
+      allocated_ipv6_tags.insert(*chosen);
+      newly_v6.push_back(*chosen);
+      f1ap_iab_tnl_address addr{};
+      addr.type      = f1ap_iab_tnl_address::addr_type::ipv6;
+      addr.ipv6_addr = {0xfd, 0x00, 0x00, 0x53, 0x00, 0x03, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, *chosen};
+      addr.usage     = usage;
+      resp.allocated_tnl_addresses.push_back(addr);
+    }
+    return true;
+  };
+
+  auto alloc_ipv6_prefix = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+    for (uint16_t i = 0; i != count; ++i) {
+      std::optional<uint8_t> chosen;
+      for (unsigned attempt = 0; attempt < 240U; ++attempt) {
+        if (next_ipv6_prefix_tag == 0U || next_ipv6_prefix_tag >= 250U) {
+          next_ipv6_prefix_tag = 1U;
+        }
+        const uint8_t cand = next_ipv6_prefix_tag++;
+        if (allocated_ipv6_prefix_tags.count(cand) == 0 && skip_ipv6_prefix.count(cand) == 0) {
+          chosen = cand;
+          break;
+        }
+      }
+      if (!chosen.has_value()) {
+        return false;
+      }
+      allocated_ipv6_prefix_tags.insert(*chosen);
+      newly_v6_prefix.push_back(*chosen);
+      f1ap_iab_tnl_address addr{};
+      addr.type        = f1ap_iab_tnl_address::addr_type::ipv6_prefix;
+      addr.ipv6_prefix = {0xfd, 0x00, 0x00, 0x53, 0x00, 0x03, 0x00, *chosen};
+      addr.usage       = usage;
+      resp.allocated_tnl_addresses.push_back(addr);
+    }
+    return true;
+  };
+
+  if (request.ipv4_addresses_requested.has_value()) {
+    const auto& req = *request.ipv4_addresses_requested;
+    if ((req.all_traffic.has_value() && !alloc_ipv4(*req.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) ||
+        (req.f1_c.has_value() && !alloc_ipv4(*req.f1_c, f1ap_iab_tnl_address_usage::f1_c)) ||
+        (req.f1_u.has_value() && !alloc_ipv4(*req.f1_u, f1ap_iab_tnl_address_usage::f1_u)) ||
+        (req.non_f1.has_value() && !alloc_ipv4(*req.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
+      rollback();
+      return resp;
+    }
+  }
+  if (request.ipv6_addresses_requested.has_value()) {
+    const auto& req = *request.ipv6_addresses_requested;
+    if ((req.all_traffic.has_value() && !alloc_ipv6(*req.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) ||
+        (req.f1_c.has_value() && !alloc_ipv6(*req.f1_c, f1ap_iab_tnl_address_usage::f1_c)) ||
+        (req.f1_u.has_value() && !alloc_ipv6(*req.f1_u, f1ap_iab_tnl_address_usage::f1_u)) ||
+        (req.non_f1.has_value() && !alloc_ipv6(*req.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
+      rollback();
+      return resp;
+    }
+  }
+  if (request.ipv6_prefixes_requested.has_value()) {
+    const auto& req = *request.ipv6_prefixes_requested;
+    if ((req.all_traffic.has_value() && !alloc_ipv6_prefix(*req.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) ||
+        (req.f1_c.has_value() && !alloc_ipv6_prefix(*req.f1_c, f1ap_iab_tnl_address_usage::f1_c)) ||
+        (req.f1_u.has_value() && !alloc_ipv6_prefix(*req.f1_u, f1ap_iab_tnl_address_usage::f1_u)) ||
+        (req.non_f1.has_value() && !alloc_ipv6_prefix(*req.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
+      rollback();
+      return resp;
+    }
+  }
+
+  return resp;
+}
+
+void du_iab_manager::remove_ip_mapping_by_idx_locked(bap_entity& bap, uint32_t mapping_info_idx)
+{
+  auto it = ip_entries_by_idx.find(mapping_info_idx);
+  if (it == ip_entries_by_idx.end()) {
+    return;
+  }
+  const bap_ip_addr_t target_ip = it->second.dst_ip;
+  (void)bap.remove_ip_mappings(target_ip);
+  ip_entries_by_idx.erase(it);
+
+  // Re-insert any remaining entries sharing the same dst_ip (e.g. distinct DSCP rules).
+  for (const auto& [other_idx, other_entry] : ip_entries_by_idx) {
+    (void)other_idx;
+    if (other_entry.dst_ip == target_ip) {
+      (void)bap.add_ip_mapping(other_entry);
+    }
+  }
+}
+
+f1ap_bap_mapping_configuration_response
+du_iab_manager::handle_bap_mapping_configuration(const f1ap_bap_mapping_configuration_request& request)
+{
+  std::lock_guard<std::mutex> lock(mutex);
+
+  bap_entity* bap = ue_mng.get_bap_entity();
+  if (bap == nullptr) {
+    return {false, cause_misc_t::unspecified};
+  }
+
+  // Validate all entries before applying mutations.
+  for (const auto& item : request.bh_routing_info_added_list) {
+    const bap_routing_id_t rid{bap_address_t{item.routing_id.bap_address}, bap_path_id_t{item.routing_id.bap_path_id}};
+    const bap_address_t    nh{item.next_hop_bap_address};
+    if (!rid.is_valid() || !is_valid_bap_address(nh)) {
+      return {false, f1ap_cause_radio_network_t::unspecified};
+    }
+  }
+
+  std::vector<std::pair<uint32_t, bap_traffic_map_entry_t>> validated_ip_adds;
+  validated_ip_adds.reserve(request.ip_to_l2_traffic_map_to_add.size());
+  for (const auto& item : request.ip_to_l2_traffic_map_to_add) {
+    if (!item.bh_info.bap_routing_id.has_value() || item.bh_info.egress_bh_rlc_ch_list.empty()) {
+      return {false, f1ap_cause_radio_network_t::unspecified};
+    }
+    const bap_routing_id_t rid{bap_address_t{item.bh_info.bap_routing_id->bap_address},
+                               bap_path_id_t{item.bh_info.bap_routing_id->bap_path_id}};
+    const bap_address_t    nh{item.bh_info.egress_bh_rlc_ch_list.front().next_hop_bap_address};
+    if (!rid.is_valid() || !is_valid_bap_address(nh)) {
+      return {false, f1ap_cause_radio_network_t::unspecified};
+    }
+    if (item.dscp_list.size() > 64U) {
+      return {false, f1ap_cause_radio_network_t::unspecified};
+    }
+    bap_traffic_map_entry_t entry{};
+    entry.dst_ip = to_bap_ip_addr(item.dest_iab_tnl_address);
+    for (uint8_t d : item.dscp_list) {
+      if (d > MAX_BAP_DSCP) {
+        return {false, f1ap_cause_radio_network_t::unspecified};
+      }
+      entry.dscp_list.push_back(d);
+    }
+    if (item.ipv6_flow_label.has_value()) {
+      if (!entry.dst_ip.is_ipv6 || *item.ipv6_flow_label > MAX_IPV6_FLOW_LABEL) {
+        return {false, f1ap_cause_radio_network_t::unspecified};
+      }
+      entry.ipv6_flow_label = item.ipv6_flow_label;
+    }
+    entry.routing_id = rid;
+    entry.next_hop   = nh;
+    entry.egress_ch  = bh_rlc_channel_id_t{item.bh_info.egress_bh_rlc_ch_list.front().bh_rlc_ch_id};
+    validated_ip_adds.emplace_back(item.mapping_info_idx, std::move(entry));
+  }
+
+  std::vector<std::tuple<uint32_t, bap_transit_map_key_t, bh_rlc_channel_id_t>> validated_transit_adds;
+  validated_transit_adds.reserve(request.bap_layer_bh_rlc_map_to_add.size());
+  for (const auto& item : request.bap_layer_bh_rlc_map_to_add) {
+    if (!item.next_hop_bap_address.has_value() || !item.egress_bh_rlc_ch_id.has_value()) {
+      return {false, f1ap_cause_radio_network_t::unspecified};
+    }
+    bap_transit_map_key_t key{};
+    key.prior_hop = item.prior_hop_bap_address.has_value() ? bap_address_t{*item.prior_hop_bap_address} : INVALID_BAP_ADDRESS;
+    if (key.prior_hop != INVALID_BAP_ADDRESS && !is_valid_bap_address(key.prior_hop)) {
+      return {false, f1ap_cause_radio_network_t::unspecified};
+    }
+    if (item.ingress_bh_rlc_ch_id.has_value()) {
+      key.ingress_ch = bh_rlc_channel_id_t{*item.ingress_bh_rlc_ch_id};
+    }
+    key.next_hop = bap_address_t{*item.next_hop_bap_address};
+    if (!is_valid_bap_address(key.next_hop)) {
+      return {false, f1ap_cause_radio_network_t::unspecified};
+    }
+    validated_transit_adds.emplace_back(
+        item.mapping_info_idx, key, bh_rlc_channel_id_t{*item.egress_bh_rlc_ch_id});
+  }
+
+  // Rollback journal so Proc 32 failures leave bap_entity and reverse maps completely unchanged.
+  std::vector<bap_routing_id_t>                             added_routes;
+  std::vector<std::pair<bap_routing_id_t, bap_address_t>>   saved_routes;
+  std::unordered_set<uint64_t>                              touched_route_keys;
+  std::vector<uint32_t>                                     added_ip_indices;
+  std::vector<std::pair<uint32_t, bap_traffic_map_entry_t>> saved_ip_entries;
+  std::unordered_set<uint32_t>                              touched_ip_indices;
+  std::vector<uint32_t>                                     added_transit_indices;
+  std::vector<std::pair<uint32_t, transit_map_record>>      saved_transit_entries;
+  std::unordered_set<uint32_t>                              touched_transit_indices;
+
+  auto record_route_prestate = [&](const bap_routing_id_t& rid) {
+    const uint64_t rtag = (static_cast<uint64_t>(rid.bap_address.value()) << 16U) | rid.path_id.value();
+    if (touched_route_keys.insert(rtag).second) {
+      if (auto it = routes_by_id.find(route_key{rid.bap_address.value(), rid.path_id.value()});
+          it != routes_by_id.end()) {
+        saved_routes.emplace_back(rid, bap_address_t{it->second});
+      }
+    }
+  };
+
+  auto record_ip_prestate = [&](uint32_t idx) {
+    if (touched_ip_indices.insert(idx).second) {
+      if (auto it = ip_entries_by_idx.find(idx); it != ip_entries_by_idx.end()) {
+        saved_ip_entries.emplace_back(idx, it->second);
+      }
+    }
+  };
+
+  auto record_transit_prestate = [&](uint32_t idx) {
+    if (touched_transit_indices.insert(idx).second) {
+      if (auto it = transit_entries_by_idx.find(idx); it != transit_entries_by_idx.end()) {
+        saved_transit_entries.emplace_back(idx, it->second);
+      }
+    }
+  };
+
+  auto rollback = [&]() {
+    for (uint32_t idx : added_transit_indices) {
+      if (auto it = transit_entries_by_idx.find(idx); it != transit_entries_by_idx.end()) {
+        (void)bap->remove_transit_mapping(it->second.key);
+        transit_entries_by_idx.erase(it);
+      }
+    }
+    for (const auto& [idx, rec] : saved_transit_entries) {
+      if (bap->add_or_update_transit_mapping(rec.key, rec.egress_ch)) {
+        transit_entries_by_idx.emplace(idx, rec);
+      }
+    }
+
+    for (uint32_t idx : added_ip_indices) {
+      remove_ip_mapping_by_idx_locked(*bap, idx);
+    }
+    for (const auto& [idx, entry] : saved_ip_entries) {
+      if (bap->add_ip_mapping(entry)) {
+        ip_entries_by_idx.emplace(idx, entry);
+      }
+    }
+
+    for (const auto& rid : added_routes) {
+      (void)bap->remove_route(rid);
+      routes_by_id.erase(route_key{rid.bap_address.value(), rid.path_id.value()});
+    }
+    for (const auto& [rid, old_nh] : saved_routes) {
+      if (bap->add_or_update_route(rid, old_nh)) {
+        routes_by_id[route_key{rid.bap_address.value(), rid.path_id.value()}] = old_nh.value();
+      }
+    }
+  };
+
+  // Apply routing removals and additions.
+  for (const auto& rem_id : request.bh_routing_info_removed_list) {
+    const bap_routing_id_t rid{bap_address_t{rem_id.bap_address}, bap_path_id_t{rem_id.bap_path_id}};
+    record_route_prestate(rid);
+    (void)bap->remove_route(rid);
+    routes_by_id.erase(route_key{rem_id.bap_address, rem_id.bap_path_id});
+  }
+  for (const auto& add_item : request.bh_routing_info_added_list) {
+    const bap_routing_id_t rid{bap_address_t{add_item.routing_id.bap_address},
+                               bap_path_id_t{add_item.routing_id.bap_path_id}};
+    record_route_prestate(rid);
+    if (!bap->add_or_update_route(rid, bap_address_t{add_item.next_hop_bap_address})) {
+      rollback();
+      return {false, f1ap_cause_transport_t::transport_res_unavailable};
+    }
+    added_routes.push_back(rid);
+    routes_by_id[route_key{add_item.routing_id.bap_address, add_item.routing_id.bap_path_id}] =
+        add_item.next_hop_bap_address;
+  }
+
+  // Apply IP-to-L2 traffic mapping removals and additions using mapping_info_idx reverse map.
+  for (uint32_t rem_idx : request.ip_to_l2_traffic_map_to_rem) {
+    record_ip_prestate(rem_idx);
+    remove_ip_mapping_by_idx_locked(*bap, rem_idx);
+  }
+  for (const auto& [idx, entry] : validated_ip_adds) {
+    record_ip_prestate(idx);
+    remove_ip_mapping_by_idx_locked(*bap, idx);
+    if (!bap->add_ip_mapping(entry)) {
+      rollback();
+      return {false, f1ap_cause_transport_t::transport_res_unavailable};
+    }
+    ip_entries_by_idx.emplace(idx, entry);
+    added_ip_indices.push_back(idx);
+  }
+
+  // Apply transit BH RLC channel mapping removals and additions using mapping_info_idx reverse map.
+  for (uint32_t rem_idx : request.bap_layer_bh_rlc_map_to_rem) {
+    record_transit_prestate(rem_idx);
+    auto it = transit_entries_by_idx.find(rem_idx);
+    if (it != transit_entries_by_idx.end()) {
+      (void)bap->remove_transit_mapping(it->second.key);
+      transit_entries_by_idx.erase(it);
+    }
+  }
+  for (const auto& [idx, key, egress_ch] : validated_transit_adds) {
+    record_transit_prestate(idx);
+    if (auto it = transit_entries_by_idx.find(idx); it != transit_entries_by_idx.end()) {
+      (void)bap->remove_transit_mapping(it->second.key);
+      transit_entries_by_idx.erase(it);
+    }
+    if (!bap->add_or_update_transit_mapping(key, egress_ch)) {
+      rollback();
+      return {false, f1ap_cause_transport_t::transport_res_unavailable};
+    }
+    transit_entries_by_idx.emplace(idx, transit_map_record{key, egress_ch});
+    added_transit_indices.push_back(idx);
+  }
+
+  return {true, std::nullopt};
+}
+
+f1ap_iab_up_configuration_update_response
+du_iab_manager::handle_iab_up_configuration_update(const f1ap_iab_up_configuration_update_request& request)
+{
+  std::lock_guard<std::mutex> lock(mutex);
+
+  bap_entity* bap = ue_mng.get_bap_entity();
+  if (bap == nullptr) {
+    return {false, {}, cause_misc_t::unspecified};
+  }
+
+  for (const auto& item : request.ul_up_tnl_info_to_update_list) {
+    if (item.bh_info.bap_routing_id.has_value()) {
+      const bap_routing_id_t rid{bap_address_t{item.bh_info.bap_routing_id->bap_address},
+                                 bap_path_id_t{item.bh_info.bap_routing_id->bap_path_id}};
+      if (!rid.is_valid()) {
+        return {false, {}, f1ap_cause_radio_network_t::unspecified};
+      }
+    }
+    for (const auto& e : item.bh_info.egress_bh_rlc_ch_list) {
+      if (!is_valid_bap_address(bap_address_t{e.next_hop_bap_address})) {
+        return {false, {}, f1ap_cause_radio_network_t::unspecified};
+      }
+    }
+  }
+
+  for (const auto& item : request.ul_up_tnl_info_to_update_list) {
+    auto it = std::find_if(recorded_ul_up_tnl_info.begin(),
+                           recorded_ul_up_tnl_info.end(),
+                           [&item](const f1ap_ul_up_tnl_info_to_update_item& existing) {
+                             return existing.ul_up_tnl_info == item.ul_up_tnl_info;
+                           });
+    f1ap_ul_up_tnl_info_to_update_item updated = item;
+    if (updated.new_ul_up_tnl_info.has_value()) {
+      updated.ul_up_tnl_info = *updated.new_ul_up_tnl_info;
+      updated.new_ul_up_tnl_info.reset();
+    }
+    if (it != recorded_ul_up_tnl_info.end()) {
+      *it = updated;
+    } else {
+      recorded_ul_up_tnl_info.push_back(updated);
+    }
+
+    if (item.bh_info.bap_routing_id.has_value() && !item.bh_info.egress_bh_rlc_ch_list.empty()) {
+      const bap_routing_id_t rid{bap_address_t{item.bh_info.bap_routing_id->bap_address},
+                                 bap_path_id_t{item.bh_info.bap_routing_id->bap_path_id}};
+      const bap_address_t       nh{item.bh_info.egress_bh_rlc_ch_list.front().next_hop_bap_address};
+      const bh_rlc_channel_id_t ch{item.bh_info.egress_bh_rlc_ch_list.front().bh_rlc_ch_id};
+      if (bap->add_or_update_route(rid, nh)) {
+        routes_by_id[route_key{rid.bap_address.value(), rid.path_id.value()}] = nh.value();
+      }
+      if (cfg.role != du_iab_role::donor_du) {
+        bap->set_default_ul(rid, nh, ch);
+      }
+    }
+  }
+
+  for (const auto& addr_upd : request.ul_up_tnl_address_to_update_list) {
+    recorded_ul_up_tnl_addr_updates.push_back(addr_upd);
+    for (auto& rec : recorded_ul_up_tnl_info) {
+      if (rec.ul_up_tnl_info.tp_address == addr_upd.old_ip_address) {
+        rec.ul_up_tnl_info.tp_address = addr_upd.new_ip_address;
+      }
+    }
+  }
+
+  return {true, {}, std::nullopt};
+}
+
+std::vector<f1ap_ul_up_tnl_info_to_update_item> du_iab_manager::get_recorded_ul_up_tnl_info() const
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  return recorded_ul_up_tnl_info;
+}
+
+std::vector<f1ap_up_tnl_address_update_item> du_iab_manager::get_recorded_ul_up_tnl_addr_updates() const
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  return recorded_ul_up_tnl_addr_updates;
+}

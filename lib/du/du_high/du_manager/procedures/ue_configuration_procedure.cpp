@@ -281,7 +281,14 @@ void ue_configuration_procedure::update_ue_context()
   }
 
   for (uint16_t bh_ch_to_rem_id : request.bh_chs_to_rem) {
-    auto removed = ue->bearers.remove_bh_rlc_ch(bh_rlc_channel_id_t{bh_ch_to_rem_id});
+    const bh_rlc_channel_id_t bh_ch_id{bh_ch_to_rem_id};
+    ue_mng.unbind_bh_tx_target(ue->ue_index, bh_ch_id);
+    if (ue->bearers.find_bh_rlc_ch(bh_ch_id) == nullptr) {
+      proc_logger.log_proc_warning("Ignoring removal of unknown BH RLC channel {}.", bh_ch_to_rem_id);
+      ue->bh_rlc_configs.erase(bh_ch_to_rem_id);
+      continue;
+    }
+    auto removed = ue->bearers.remove_bh_rlc_ch(bh_ch_id);
     if (removed != nullptr) {
       removed->stop();
       bh_chs_to_rem.push_back(std::move(removed));
@@ -289,8 +296,7 @@ void ue_configuration_procedure::update_ue_context()
     ue->bh_rlc_configs.erase(bh_ch_to_rem_id);
   }
 
-  bap_entity*   bap_ent   = ue_mng.get_bap_entity();
-  bap_address_t peer_addr = ue->cfg_bap_address.has_value() ? bap_address_t{*ue->cfg_bap_address} : bap_address_t{2};
+  bap_entity* bap_ent = ue_mng.get_bap_entity();
 
   for (const f1ap_bh_ch_to_setup& bh_req : request.bh_chs_to_setup) {
     bh_rlc_channel_id_t bh_id{bh_req.bh_rlc_ch_id};
@@ -302,6 +308,13 @@ void ue_configuration_procedure::update_ue_context()
     if (not elcid.has_value()) {
       failed_bh_ch_setups.push_back({bh_req.bh_rlc_ch_id, f1ap_cause_radio_network_t::no_radio_res_available});
       continue;
+    }
+    bap_address_t peer_addr = bap_address_t{2};
+    if (ue->cfg_bap_address.has_value()) {
+      peer_addr = bap_address_t{*ue->cfg_bap_address};
+    } else if (not bh_req.bap_layer_bh_rlc_map_to_add.empty() and
+               bh_req.bap_layer_bh_rlc_map_to_add.front().next_hop_bap_address.has_value()) {
+      peer_addr = bap_address_t{*bh_req.bap_layer_bh_rlc_map_to_add.front().next_hop_bap_address};
     }
     rlc_config bh_rlc_cfg = make_default_bh_rlc_cfg(bh_req.mode, du_params.ran.qos);
     if (bap_ent != nullptr) {
@@ -320,7 +333,24 @@ void ue_configuration_procedure::update_ue_context()
         failed_bh_ch_setups.push_back({bh_req.bh_rlc_ch_id, f1ap_cause_radio_network_t::no_radio_res_available});
         continue;
       }
+      bap_tx_pdu_notifier* tx_notif = &ch->connector.bap_tx_pdu_notif;
       ue->bearers.add_bh_rlc_ch(std::move(ch));
+      ue_mng.bind_bh_tx_target(ue->ue_index, peer_addr, bh_id, tx_notif);
+      if (is_valid_bap_address(peer_addr)) {
+        (void)bap_ent->add_child_peer(peer_addr);
+      }
+      for (const auto& m : bh_req.bap_layer_bh_rlc_map_to_add) {
+        if (m.next_hop_bap_address.has_value() and m.egress_bh_rlc_ch_id.has_value()) {
+          bap_transit_map_key_t key{};
+          key.prior_hop =
+              m.prior_hop_bap_address.has_value() ? bap_address_t{*m.prior_hop_bap_address} : INVALID_BAP_ADDRESS;
+          if (m.ingress_bh_rlc_ch_id.has_value()) {
+            key.ingress_ch = bh_rlc_channel_id_t{*m.ingress_bh_rlc_ch_id};
+          }
+          key.next_hop = bap_address_t{*m.next_hop_bap_address};
+          (void)bap_ent->add_or_update_transit_mapping(key, bh_rlc_channel_id_t{*m.egress_bh_rlc_ch_id});
+        }
+      }
     }
     ue->bh_rlc_configs.emplace(
         bh_req.bh_rlc_ch_id, du_ue::bh_rlc_state{bh_rlc_cfg, *elcid, bh_req.bap_ctrl_pdu_ch});

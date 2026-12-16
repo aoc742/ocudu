@@ -59,6 +59,16 @@ du_manager_impl::du_manager_impl(const du_manager_params& params_) :
   cell_res_alloc(params.ran.cells, params.mac.sched_cfg, params.ran.srbs, params.ran.qos, params.test_cfg),
   metrics(params.metrics, params.services.du_mng_exec, params.services.timers, params.f1ap.metrics),
   ue_mng(params, mem_resources, cell_res_alloc, cell_mng, metrics.get_proc_collector()),
+  iab_mng(params.ran.iab.role != du_iab_role::access_du
+              ? std::make_unique<du_iab_manager>(
+                    params.ran.iab,
+                    ue_mng,
+                    logger,
+                    (params.ran.iab.iab_tnl_ipv4_pool_prefix == "10.53.3." &&
+                     params.iab_tnl_ipv4_pool_prefix != "10.53.3.")
+                        ? params.iab_tnl_ipv4_pool_prefix
+                        : params.ran.iab.iab_tnl_ipv4_pool_prefix)
+              : nullptr),
   positioning_handler(create_du_positioning_handler(params, cell_mng, ue_mng, logger)),
   proc_ctxt{params, ctxt, cell_mng, ue_mng, cell_res_alloc, metrics, logger},
   ntn_config_manager(create_du_ntn_configuration_manager(params, *this)),
@@ -235,6 +245,10 @@ du_manager_impl::handle_write_replace_warning(const write_replace_warning_inform
 async_task<f1ap_iab_tnl_address_response>
 du_manager_impl::handle_iab_tnl_address_allocation(const f1ap_iab_tnl_address_request& request)
 {
+  if (iab_mng != nullptr) {
+    return launch_no_op_task(iab_mng->handle_tnl_address_allocation(request));
+  }
+
   std::array<uint8_t, 4> prefix{10, 53, 3, 0};
   {
     const std::string probe = params.iab_tnl_ipv4_pool_prefix + "0";
@@ -406,4 +420,22 @@ du_manager_impl::handle_iab_tnl_address_allocation(const f1ap_iab_tnl_address_re
   }
 
   return launch_no_op_task(std::move(resp));
+}
+
+async_task<f1ap_bap_mapping_configuration_response>
+du_manager_impl::handle_bap_mapping_configuration(const f1ap_bap_mapping_configuration_request& request)
+{
+  if (iab_mng == nullptr) {
+    return launch_no_op_task(f1ap_bap_mapping_configuration_response{false, cause_misc_t::unspecified});
+  }
+  return launch_no_op_task(iab_mng->handle_bap_mapping_configuration(request));
+}
+
+async_task<f1ap_iab_up_configuration_update_response>
+du_manager_impl::handle_iab_up_configuration_update(const f1ap_iab_up_configuration_update_request& request)
+{
+  if (iab_mng == nullptr) {
+    return launch_no_op_task(f1ap_iab_up_configuration_update_response{false, {}, cause_misc_t::unspecified});
+  }
+  return launch_no_op_task(iab_mng->handle_iab_up_configuration_update(request));
 }

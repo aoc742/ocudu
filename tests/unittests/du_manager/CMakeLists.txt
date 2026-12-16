@@ -15,6 +15,11 @@ add_executable(du_bearer_test du_ue/du_bearer_test.cpp du_ue/du_bh_rlc_bearer_te
 target_link_libraries(du_bearer_test du_manager_test_helpers ocudu_du_manager ocudu_bap ocudu_support ocudulog gtest ocudu_gtest_main)
 gtest_discover_tests(du_bearer_test)
 
+add_executable(du_iab_bap_test du_iab_bap_test.cpp)
+target_include_directories(du_iab_bap_test PRIVATE ${CMAKE_SOURCE_DIR})
+target_link_libraries(du_iab_bap_test du_manager_test_helpers ocudu_du_manager ocudu_du_iab ocudu_bap ocudu_support ocudulog gtest ocudu_gtest_main)
+gtest_discover_tests(du_iab_bap_test)
+
 add_executable(ue_manager_test du_ue/ue_manager_test.cpp)
 target_link_libraries(ue_manager_test
         du_manager_test_helpers

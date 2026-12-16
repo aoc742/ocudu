@@ -91,7 +91,13 @@ du_high_impl::du_high_impl(const du_high_configuration& config_, const du_high_d
   }
 
   du_mng = create_du_manager(
-      du_manager_params{{cfg.ran.gnb_du_name, cfg.ran.gnb_du_id, 1, cfg.ran.cells, cfg.ran.srbs, cfg.ran.qos},
+      du_manager_params{{cfg.ran.gnb_du_name,
+                         cfg.ran.gnb_du_id,
+                         1,
+                         cfg.ran.cells,
+                         cfg.ran.srbs,
+                         cfg.ran.qos,
+                         cfg.ran.iab},
                         {timers,
                          dependencies.exec_mapper->du_control_executor(),
                          dependencies.exec_mapper->ue_mapper(),
@@ -125,7 +131,8 @@ du_high_impl::du_high_impl(const du_high_configuration& config_, const du_high_d
                          cfg.metrics.enable_sched,
                          cfg.metrics.enable_du_proc},
                         cfg.test_cfg,
-                        {cfg.ntn, dependencies.ntn_doppler_handler}});
+                        {cfg.ntn, dependencies.ntn_doppler_handler},
+                        cfg.ran.iab.iab_tnl_ipv4_pool_prefix});
 
   // Connect Layer<->DU manager adapters.
   adapters->connect(*du_mng, *mac);

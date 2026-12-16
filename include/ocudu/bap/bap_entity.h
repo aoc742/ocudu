@@ -13,6 +13,7 @@
 #include "ocudu/bap/bap_types.h"
 #include "ocudu/pcap/dlt_pcap.h"
 #include <cstdint>
+#include <mutex>
 
 namespace ocudu {
 
@@ -72,7 +73,7 @@ public:
   /// Updates configuration (synchronizes local address and default UL fallbacks into tables).
   void configure(const bap_entity_config_t& cfg_);
 
-  const bap_entity_config_t& config() const noexcept { return cfg; }
+  bap_entity_config_t config() const noexcept;
 
   bap_routing_table&       routing_table() noexcept { return routing; }
   const bap_routing_table& routing_table() const noexcept { return routing; }
@@ -82,6 +83,26 @@ public:
 
   bap_transit_map_table&       transit_map() noexcept { return transit_map_tbl; }
   const bap_transit_map_table& transit_map() const noexcept { return transit_map_tbl; }
+
+  /// Thread-safe table mutators protected by internal mutex.
+  bool   add_or_update_route(const bap_routing_id_t& id, bap_address_t next_hop_bap_addr) noexcept;
+  bool   remove_route(const bap_routing_id_t& id) noexcept;
+  bool   add_or_update_rewrite(const bap_hdr_rewrite_entry_t& entry) noexcept;
+  bool   remove_rewrite(const bap_routing_id_t& ingress_id) noexcept;
+  bool   add_ip_mapping(const bap_traffic_map_entry_t& entry) noexcept;
+  size_t remove_ip_mappings(const bap_ip_addr_t& dst_ip) noexcept;
+  bool   add_or_update_non_up_mapping(bap_non_up_traffic_type_t      type,
+                                      const bap_non_up_map_target_t& target) noexcept;
+  bool   remove_non_up_mapping(bap_non_up_traffic_type_t type) noexcept;
+  void   set_default_ul(const bap_routing_id_t& routing_id,
+                        bap_address_t           next_hop,
+                        bh_rlc_channel_id_t     egress_ch) noexcept;
+  void   clear_default_ul() noexcept;
+  bool   add_or_update_transit_mapping(const bap_transit_map_key_t& key, bh_rlc_channel_id_t egress_ch) noexcept;
+  bool   remove_transit_mapping(const bap_transit_map_key_t& key) noexcept;
+  bool   mark_bh_link_down(bap_address_t peer_bap_addr) noexcept;
+  bool   mark_bh_link_up(bap_address_t peer_bap_addr) noexcept;
+  void   clear_tables() noexcept;
 
   /// Registers or unregisters a downstream child peer for BH RLF propagation (TS 38.340 §5.4).
   bool add_child_peer(bap_address_t child_addr) noexcept;
@@ -124,8 +145,8 @@ public:
   /// Advances deterministic protocol clock for fc_poll_prohibit_ms and periodic FC feedback.
   void on_timer_tick_ms(uint64_t now_ms);
 
-  const bap_entity_stats_t& stats() const noexcept { return entity_stats; }
-  void                      reset_stats() noexcept { entity_stats = {}; }
+  bap_entity_stats_t stats() const noexcept;
+  void               reset_stats() noexcept;
 
 private:
   struct peer_ch_key_t {
@@ -176,19 +197,40 @@ private:
     bool     sent    = false;
   };
 
-  bap_tx_status_t transmit_originated_sdu(const bap_non_up_map_target_t& target, byte_buffer sdu);
-  void            consume_tx_fc_budget(bap_address_t       next_hop,
-                                       bh_rlc_channel_id_t egress_ch,
-                                       bap_routing_id_t    routing_id,
-                                       size_t              pdu_len) noexcept;
-  void            emit_fc_feedback_to_peer(bap_address_t peer);
-  bool            send_ctrl_pdu(bap_address_t peer, const bap_ctrl_pdu_t& ctrl_pdu);
-  void            broadcast_ctrl_to_children(bap_ctrl_pdu_type_t type);
-  void            handle_rx_data_pdu(bap_address_t prior_hop, bh_rlc_channel_id_t ingress_ch, byte_buffer pdu);
-  void            handle_rx_ctrl_pdu(bap_address_t prior_hop, const byte_buffer_view& pdu);
-  bool            has_alternate_up_parent_path(bap_address_t failed_peer) const noexcept;
-  void            write_pcap(const byte_buffer& pdu) const;
+  struct pending_ctrl_tx_t {
+    bap_address_t peer = INVALID_BAP_ADDRESS;
+    byte_buffer   pdu;
+  };
+  static constexpr size_t MAX_PENDING_CTRL_TX = 2U * BAP_MAX_CHILD_PEERS + 2U;
 
+  void            configure_locked(const bap_entity_config_t& cfg_);
+  bool            add_fc_peer_locked(bap_address_t peer_addr) noexcept;
+  bap_tx_status_t transmit_originated_sdu_locked(const bap_non_up_map_target_t& target,
+                                                 byte_buffer                    sdu,
+                                                 bap_address_t&                 out_next_hop,
+                                                 bh_rlc_channel_id_t&           out_egress_ch,
+                                                 byte_buffer&                   out_pdu);
+  bool            is_tx_throttled_locked(bap_address_t       next_hop,
+                                         bh_rlc_channel_id_t egress_ch,
+                                         bap_routing_id_t    routing_id) const noexcept;
+  void            consume_tx_fc_budget_locked(bap_address_t       next_hop,
+                                              bh_rlc_channel_id_t egress_ch,
+                                              bap_routing_id_t    routing_id,
+                                              size_t              pdu_len) noexcept;
+  void emit_fc_feedback_to_peer_locked(bap_address_t                                          peer,
+                                       static_vector<pending_ctrl_tx_t, MAX_PENDING_CTRL_TX>& out_tx);
+  bool prepare_ctrl_pdu_locked(bap_address_t                                          peer,
+                               const bap_ctrl_pdu_t&                                  ctrl_pdu,
+                               static_vector<pending_ctrl_tx_t, MAX_PENDING_CTRL_TX>& out_tx);
+  void prepare_broadcast_ctrl_locked(bap_ctrl_pdu_type_t                                    type,
+                                     static_vector<pending_ctrl_tx_t, MAX_PENDING_CTRL_TX>& out_tx);
+  void handle_rx_data_pdu(bap_address_t prior_hop, bh_rlc_channel_id_t ingress_ch, byte_buffer pdu);
+  void handle_rx_ctrl_pdu(bap_address_t prior_hop, const byte_buffer_view& pdu);
+  bool has_alternate_up_parent_path_locked(bap_address_t failed_peer) const noexcept;
+  void dispatch_ctrl_tx(static_vector<pending_ctrl_tx_t, MAX_PENDING_CTRL_TX>& out_tx, bh_rlc_channel_id_t ctrl_ch);
+  void write_pcap(const byte_buffer& pdu) const;
+
+  mutable std::mutex       mutex;
   bap_entity_config_t      cfg;
   bap_routing_table        routing;
   bap_traffic_map_table    traffic_map_tbl;

@@ -747,6 +747,13 @@ TEST_F(ue_config_tester, when_bh_rlc_channels_and_bap_address_are_configured_the
   EXPECT_EQ((*cell_group.bh_rlc_ch_to_add_mod_list_r16)[0].bh_rlc_ch_id_r16.to_number(), 1U);
   ASSERT_TRUE((*cell_group.bh_rlc_ch_to_add_mod_list_r16)[0].bh_lc_ch_id_r16_present);
   EXPECT_GE((*cell_group.bh_rlc_ch_to_add_mod_list_r16)[0].bh_lc_ch_id_r16.bh_lc_ch_id_ext_r16(), 320U);
+  ASSERT_TRUE((*cell_group.bh_rlc_ch_to_add_mod_list_r16)[0].mac_lc_ch_cfg_r16_present);
+  const auto& bh_mac_lc = (*cell_group.bh_rlc_ch_to_add_mod_list_r16)[0].mac_lc_ch_cfg_r16;
+  ASSERT_TRUE(bh_mac_lc.ul_specific_params_present);
+  ASSERT_TRUE(bh_mac_lc.ul_specific_params.lc_ch_group_present);
+  EXPECT_EQ(bh_mac_lc.ul_specific_params.lc_ch_group, 1U);
+  ASSERT_TRUE(bh_mac_lc.ul_specific_params.sched_request_id_present);
+  EXPECT_EQ(bh_mac_lc.ul_specific_params.sched_request_id, 0U);
 
   // Also test releasing the BH RLC channel.
   f1ap_ue_context_update_request rel_req = create_f1ap_ue_context_update_request(test_ue->ue_index, {}, {});

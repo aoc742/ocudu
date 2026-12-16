@@ -4083,8 +4083,10 @@ void odu::populate_cell_group_config_iab(asn1::rrc_nr::cell_group_cfg_s&      ou
           lc_ch_cfg_s::ul_specific_params_s_::prioritised_bit_rate_opts::infinity;
       item.mac_lc_ch_cfg_r16.ul_specific_params.bucket_size_dur.value =
           lc_ch_cfg_s::ul_specific_params_s_::bucket_size_dur_opts::ms100;
-      item.mac_lc_ch_cfg_r16.ul_specific_params.lc_ch_group_present = true;
-      item.mac_lc_ch_cfg_r16.ul_specific_params.lc_ch_group         = 0;
+      item.mac_lc_ch_cfg_r16.ul_specific_params.lc_ch_group_present      = true;
+      item.mac_lc_ch_cfg_r16.ul_specific_params.lc_ch_group              = 1;
+      item.mac_lc_ch_cfg_r16.ul_specific_params.sched_request_id_present = true;
+      item.mac_lc_ch_cfg_r16.ul_specific_params.sched_request_id         = 0;
       list.push_back(item);
     }
   }

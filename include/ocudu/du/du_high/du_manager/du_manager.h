@@ -120,6 +120,22 @@ public:
     (void)request;
     return launch_no_op_task(f1ap_iab_tnl_address_response{false, {}, f1ap_cause_transport_t::unspecified});
   }
+
+  /// Apply BAP routing and traffic mapping configuration at the DU (F1AP proc 32, TS 38.473).
+  virtual async_task<f1ap_bap_mapping_configuration_response>
+  handle_bap_mapping_configuration(const f1ap_bap_mapping_configuration_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(f1ap_bap_mapping_configuration_response{true, std::nullopt});
+  }
+
+  /// Apply IAB UP configuration update at the DU (F1AP proc 35, TS 38.473).
+  virtual async_task<f1ap_iab_up_configuration_update_response>
+  handle_iab_up_configuration_update(const f1ap_iab_up_configuration_update_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(f1ap_iab_up_configuration_update_response{true, {}, std::nullopt});
+  }
 };
 
 /// Interface to initiate and stop the DU manager activity.

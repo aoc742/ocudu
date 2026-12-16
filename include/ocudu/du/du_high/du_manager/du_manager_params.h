@@ -6,6 +6,7 @@
 #pragma once
 
 #include "ocudu/du/du_cell_config.h"
+#include "ocudu/du/du_high/du_high_configuration.h"
 #include "ocudu/du/du_high/du_high_executor_mapper.h"
 #include "ocudu/du/du_high/du_manager/du_f1_setup_notifier.h"
 #include "ocudu/du/du_high/du_qos_config.h"
@@ -47,6 +48,7 @@ struct du_manager_params {
     std::vector<du_cell_config>        cells;
     std::map<srb_id_t, du_srb_config>  srbs;
     std::map<five_qi_t, du_qos_config> qos;
+    du_iab_config                      iab;
   };
 
   struct service_params {

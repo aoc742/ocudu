@@ -297,6 +297,10 @@ async_task<void> du_ue_controller_impl::handle_activity_stop_request(bool stop_s
 
 async_task<void> du_ue_controller_impl::handle_rb_stop_request(bool stop_srbs)
 {
+  // Unbind and deactivate any BAP TX target slots before disconnecting BH-RLC channels so queued/in-flight
+  // BAP TX dispatcher tasks never access stopped or freed BH-RLC bearers.
+  ue_db.unbind_ue_bh_peers(ue_index);
+
   // Disable RBs
   if (stop_srbs) {
     logger.debug("ue={}: Stopping SRB and DRB traffic...", ue_index);

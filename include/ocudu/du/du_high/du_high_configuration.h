@@ -41,6 +41,18 @@ namespace odu {
 class f1u_du_gateway;
 class du_metrics_notifier;
 
+/// IAB role of this DU instance (TS 38.401 / TS 38.473).
+enum class du_iab_role : uint8_t { access_du = 0, donor_du, iab_du, miab_du };
+
+/// DU-level IAB BAP adaptation and backhaul TNL configuration.
+struct du_iab_config {
+  du_iab_role role                     = du_iab_role::access_du;
+  uint16_t    bap_address              = 0x001; // Used when role == donor_du
+  std::string bap_tun_ifname           = "ocudubap0";
+  std::string bap_tun_ip_cidr          = "10.53.3.1/24";
+  std::string iab_tnl_ipv4_pool_prefix = "10.53.3.";
+};
+
 /// RAN-specific parameters of the DU-high.
 struct du_high_ran_config {
   std::string                        gnb_du_name = "odu";
@@ -50,6 +62,7 @@ struct du_high_ran_config {
   std::map<five_qi_t, du_qos_config> qos;
   mac_expert_config                  mac_cfg;
   scheduler_expert_config            sched_cfg;
+  du_iab_config                      iab;
 };
 
 /// Configuration passed to DU-High.

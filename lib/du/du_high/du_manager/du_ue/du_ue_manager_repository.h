@@ -44,6 +44,28 @@ public:
   /// \brief Access lazy BAP entity used when wiring Stage-1 BH-RLC bearers.
   virtual bap_entity* get_bap_entity() { return nullptr; }
 
+  /// \brief Binds a child/peer BAP address and BH RLC channel TX notifier for thread-safe cross-strand BAP TX dispatch.
+  virtual void bind_bh_tx_target(du_ue_index_t        ue_index,
+                                 bap_address_t        peer_addr,
+                                 bh_rlc_channel_id_t  ch_id,
+                                 bap_tx_pdu_notifier* tx_notif)
+  {
+    (void)ue_index;
+    (void)peer_addr;
+    (void)ch_id;
+    (void)tx_notif;
+  }
+
+  /// \brief Unbinds and synchronizes deactivation of a specific BH RLC channel BAP TX target slot.
+  virtual void unbind_bh_tx_target(du_ue_index_t ue_index, bh_rlc_channel_id_t ch_id)
+  {
+    (void)ue_index;
+    (void)ch_id;
+  }
+
+  /// \brief Unbinds and deactivates all BH RLC channel BAP TX target slots belonging to ue_index.
+  virtual void unbind_ue_bh_peers(du_ue_index_t ue_index) { (void)ue_index; }
+
   /// \brief Schedule task for a given UE.
   virtual void schedule_async_task(du_ue_index_t ue_index, async_task<void> task) = 0;
 };

@@ -285,6 +285,21 @@ async_task<f1_setup_result> du_setup_procedure::start_f1_setup_request()
   req.rrc_version      = ctxt.params.ran.rrc_version;
   req.response_timeout = ctxt.params.f1ap.f1_setup_response_timeout;
 
+  if (ctxt.params.ran.iab.role == du_iab_role::donor_du) {
+    req.bap_address = static_cast<uint16_t>(ctxt.params.ran.iab.bap_address & 0x3ffU);
+    if (not ctxt.params.ran.iab.bap_tun_ip_cidr.empty()) {
+      const auto        slash   = ctxt.params.ran.iab.bap_tun_ip_cidr.find('/');
+      const std::string ip_only = (slash == std::string::npos)
+                                      ? ctxt.params.ran.iab.bap_tun_ip_cidr
+                                      : ctxt.params.ran.iab.bap_tun_ip_cidr.substr(0, slash);
+      if (not ip_only.empty()) {
+        f1ap_transport_up_layer_address_info tnl_info{};
+        tnl_info.ipsec_tnl_address = transport_layer_address::create_from_string(ip_only);
+        req.tnl_addr_info_to_add.push_back(std::move(tnl_info));
+      }
+    }
+  }
+
   const bool log_si_info = ctxt.logger.info.enabled();
 
   req.served_cells.reserve(ctxt.cell_mng.nof_cells());

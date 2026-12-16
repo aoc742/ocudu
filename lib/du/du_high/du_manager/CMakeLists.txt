@@ -10,6 +10,7 @@ add_subdirectory(procedures)
 add_subdirectory(ran_resource_management)
 
 set(SOURCES
+        ../iab/du_iab_manager.cpp
         du_cell_manager.cpp
         du_high_ntn_sib19_update_handler_impl.cpp
         du_high_ntn_time_provider_impl.cpp
@@ -31,6 +32,7 @@ target_link_libraries(ocudu_du_manager
         mac_configuration_helpers
         ocudu_rlc
         ocudu_bap
+        ocudu_du_iab
         ocudu_f1u_du
         ocudu_gtpu
         ocudu_ntn_lib)

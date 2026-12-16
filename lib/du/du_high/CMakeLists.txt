@@ -4,6 +4,10 @@
 # Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 
+add_library(ocudu_du_iab STATIC
+        iab/du_bap_tun_bridge.cpp)
+target_link_libraries(ocudu_du_iab PUBLIC ocudu_bap ocudu_support ocudulog)
+
 add_subdirectory(du_manager)
 add_subdirectory(test_mode)
 

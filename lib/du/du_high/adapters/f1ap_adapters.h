@@ -150,6 +150,18 @@ public:
     return du_mng->handle_iab_tnl_address_allocation(request);
   }
 
+  async_task<f1ap_bap_mapping_configuration_response>
+  request_bap_mapping_configuration(const f1ap_bap_mapping_configuration_request& request) override
+  {
+    return du_mng->handle_bap_mapping_configuration(request);
+  }
+
+  async_task<f1ap_iab_up_configuration_update_response>
+  request_iab_up_configuration_update(const f1ap_iab_up_configuration_update_request& request) override
+  {
+    return du_mng->handle_iab_up_configuration_update(request);
+  }
+
 private:
   timer_factory                                                 timers;
   du_manager_f1ap_event_handler*                                du_mng = nullptr;
