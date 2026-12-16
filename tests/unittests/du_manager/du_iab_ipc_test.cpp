@@ -159,6 +159,27 @@ public:
     return true;
   }
 
+  template <typename T>
+  bool wait_ctrl_msg(uint16_t expected_type, T& out, std::chrono::milliseconds timeout = std::chrono::milliseconds{1000})
+  {
+    pollfd pfd{client_fd_, POLLIN, 0};
+    if (::poll(&pfd, 1, static_cast<int>(timeout.count())) <= 0) {
+      return false;
+    }
+    std::array<uint8_t, 512> buf{};
+    const ssize_t            n = ::recv(client_fd_, buf.data(), buf.size(), 0);
+    if (n != static_cast<ssize_t>(sizeof(iab_ipc_hdr_t) + sizeof(T))) {
+      return false;
+    }
+    iab_ipc_hdr_t hdr{};
+    std::memcpy(&hdr, buf.data(), sizeof(hdr));
+    if (hdr.msg_type != expected_type || hdr.payload_len != sizeof(T)) {
+      return false;
+    }
+    std::memcpy(&out, buf.data() + sizeof(hdr), sizeof(T));
+    return true;
+  }
+
   bool send_ctrl_msg(uint16_t msg_type, const void* payload, uint32_t len)
   {
     iab_ipc_hdr_t hdr{};
@@ -554,4 +575,127 @@ TEST(du_iab_ipc_test, aborts_promptly_when_keep_running_becomes_false_and_handle
   std::array<uint8_t, 4> dummy{1, 2, 3, 4};
   EXPECT_FALSE(client2.push_du_to_mt(2U, 1U, 0U, 1U, IAB_SHM_FLAG_PRE_ROUTED, dummy));
   client2.stop();
+}
+
+TEST(du_iab_ipc_test, parent_route_cfg_and_mt_update_round_trip)
+{
+  static_assert(sizeof(iab_ipc_parent_route_cfg_t) == 16, "iab_ipc_parent_route_cfg_t must be 16 bytes");
+
+  mock_iab_mt_ipc_server server;
+  ASSERT_TRUE(server.start_listen());
+
+  du_iab_ipc_client client(server.uds_path(), ocudulog::fetch_basic_logger("TEST"));
+  iab_ipc_mt_ready_t mt_ready{};
+  mt_ready.bap_address          = 2U;
+  mt_ready.donor_bap_address    = 1U;
+  mt_ready.parent_bap_address   = 1U;
+  mt_ready.default_ul_path_id   = 0U;
+  mt_ready.default_ul_bh_rlc_ch = 1U;
+  mt_ready.has_ipv4             = 1U;
+  mt_ready.f1c_ipv4_be          = htonl(0x0a35030aU);
+  mt_ready.f1u_ipv4_be          = htonl(0x0a35030aU);
+  std::snprintf(mt_ready.ifname, sizeof(mt_ready.ifname), "oaibap0");
+
+  std::thread server_thread([&]() { ASSERT_TRUE(server.accept_and_send_mt_ready(mt_ready)); });
+  iab_ipc_mt_ready_t rx_ready{};
+  ASSERT_TRUE(client.connect_and_wait_mt_ready(
+      std::chrono::milliseconds(5000), []() { return true; }, rx_ready));
+  server_thread.join();
+
+  std::vector<du_cell_config>    cells{config_helpers::make_default_du_cell_config()};
+  du_manager_test_bench          bench(cells);
+  du_procedure_metrics_collector proc_metrics{false};
+  bench.params.ran.iab.role                 = du_iab_role::iab_du;
+  bench.params.ran.iab.bap_address          = 2U;
+  bench.params.ran.iab.donor_bap_address    = 1U;
+  bench.params.ran.iab.parent_bap_address   = 1U;
+  bench.params.ran.iab.default_ul_path_id   = 0U;
+  bench.params.ran.iab.default_ul_bh_rlc_ch = 1U;
+  auto           ue_mng = std::make_unique<du_ue_manager>(
+      bench.params, bench.mem_resources, bench.cell_res_alloc, bench.cell_mng, proc_metrics);
+  du_iab_manager iab_mng(bench.params.ran.iab, *ue_mng, bench.logger, {}, false);
+  ASSERT_TRUE(iab_mng.install_ipc_client(&client));
+
+  // F1AP Proc 32 route update toward Donor-DU sends IAB_IPC_MSG_PARENT_ROUTE_CFG and updates BAP defaults.
+  f1ap_bap_mapping_configuration_request cfg_req{};
+  cfg_req.bh_routing_info_added_list.push_back(
+      {.routing_id = {1U, 2U}, .next_hop_bap_address = 4U});
+  const auto cfg_res = iab_mng.handle_bap_mapping_configuration(cfg_req);
+  EXPECT_TRUE(cfg_res.success);
+
+  iab_ipc_parent_route_cfg_t rx_route_cfg{};
+  ASSERT_TRUE(server.wait_ctrl_msg(IAB_IPC_MSG_PARENT_ROUTE_CFG, rx_route_cfg));
+  EXPECT_EQ(rx_route_cfg.parent_bap_address, 4U);
+  EXPECT_EQ(rx_route_cfg.donor_bap_address, 1U);
+  EXPECT_EQ(rx_route_cfg.default_ul_path_id, 2U);
+  EXPECT_EQ(rx_route_cfg.default_ul_bh_rlc_ch, 1U);
+  EXPECT_EQ(rx_route_cfg.replace_routes, 1U);
+
+  bap_entity* bap = ue_mng->get_bap_entity();
+  ASSERT_NE(bap, nullptr);
+  EXPECT_EQ(bap->config().default_ul_next_hop, bap_address_t{4U});
+  EXPECT_EQ(bap->config().default_ul_routing_id, (bap_routing_id_t{bap_address_t{1U}, bap_path_id_t{2U}}));
+
+  // IAB_IPC_MSG_MT_UPDATE updates default UL parameters on BAP entity after handover/reestablishment.
+  iab_ipc_mt_ready_t mt_upd = mt_ready;
+  mt_upd.parent_bap_address   = 5U;
+  mt_upd.default_ul_path_id   = 3U;
+  mt_upd.default_ul_bh_rlc_ch = 2U;
+  ASSERT_TRUE(server.send_ctrl_msg(IAB_IPC_MSG_MT_UPDATE, &mt_upd, sizeof(mt_upd)));
+
+  for (int i = 0; i < 200; ++i) {
+    bench.worker.run_pending_tasks();
+    if (bap->config().default_ul_next_hop == bap_address_t{5U}) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_EQ(bap->config().default_ul_next_hop, bap_address_t{5U});
+  EXPECT_EQ(bap->config().default_ul_routing_id, (bap_routing_id_t{bap_address_t{1U}, bap_path_id_t{3U}}));
+  EXPECT_EQ(bap->config().default_ul_bh_rlc_ch, bh_rlc_channel_id_t{2U});
+  EXPECT_TRUE(bap->routing_table().has_route(bap_routing_id_t{bap_address_t{1U}, bap_path_id_t{3U}}));
+
+  // Direct send_bap_route_cfg round-trip and du_iab_manager downstream child route forwarding.
+  static_assert(sizeof(iab_ipc_bap_route_cfg_t) == 16, "iab_ipc_bap_route_cfg_t must be 16 bytes");
+
+  iab_ipc_bap_route_cfg_t direct_cfg{};
+  direct_cfg.bap_address          = 0x004U;
+  direct_cfg.bap_path_id          = 1U;
+  direct_cfg.next_hop_bap_address = 0x003U;
+  direct_cfg.is_remove            = 0;
+  ASSERT_TRUE(client.send_bap_route_cfg(direct_cfg));
+
+  iab_ipc_bap_route_cfg_t rx_direct{};
+  ASSERT_TRUE(server.wait_ctrl_msg(IAB_IPC_MSG_BAP_ROUTE_CFG, rx_direct));
+  EXPECT_EQ(rx_direct.bap_address, 0x004U);
+  EXPECT_EQ(rx_direct.bap_path_id, 1U);
+  EXPECT_EQ(rx_direct.next_hop_bap_address, 0x003U);
+  EXPECT_EQ(rx_direct.is_remove, 0U);
+
+  // Proc 32 adding downstream child route (0x003, 0)->0x003 and self route (0x002, 0)->0x002 pushes ONLY 0x003.
+  f1ap_bap_mapping_configuration_request dl_add_req{};
+  dl_add_req.bh_routing_info_added_list.push_back({.routing_id = {2U, 0U}, .next_hop_bap_address = 2U});
+  dl_add_req.bh_routing_info_added_list.push_back({.routing_id = {3U, 0U}, .next_hop_bap_address = 3U});
+  EXPECT_TRUE(iab_mng.handle_bap_mapping_configuration(dl_add_req).success);
+
+  iab_ipc_bap_route_cfg_t rx_add{};
+  ASSERT_TRUE(server.wait_ctrl_msg(IAB_IPC_MSG_BAP_ROUTE_CFG, rx_add));
+  EXPECT_EQ(rx_add.bap_address, 3U);
+  EXPECT_EQ(rx_add.bap_path_id, 0U);
+  EXPECT_EQ(rx_add.next_hop_bap_address, 3U);
+  EXPECT_EQ(rx_add.is_remove, 0U);
+
+  // Proc 32 removing downstream child route (0x003, 0) pushes is_remove=1 over UDS.
+  f1ap_bap_mapping_configuration_request dl_rem_req{};
+  dl_rem_req.bh_routing_info_removed_list.push_back({3U, 0U});
+  EXPECT_TRUE(iab_mng.handle_bap_mapping_configuration(dl_rem_req).success);
+
+  iab_ipc_bap_route_cfg_t rx_rem{};
+  ASSERT_TRUE(server.wait_ctrl_msg(IAB_IPC_MSG_BAP_ROUTE_CFG, rx_rem));
+  EXPECT_EQ(rx_rem.bap_address, 3U);
+  EXPECT_EQ(rx_rem.bap_path_id, 0U);
+  EXPECT_EQ(rx_rem.is_remove, 1U);
+
+  iab_mng.stop();
+  client.stop();
 }

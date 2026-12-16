@@ -227,8 +227,10 @@ private:
     // for the t311 in the RLF timer, as the UE won't try to do RRC re-establishment at that stage.
     const auto& ue_timers = cfg.ran.cells[ue_ctx.pcell_index].si.ue_timers_and_constants;
 
-    bool has_srb2_and_drb = ue_ctx.bearers.srbs().contains(srb_id_t::srb2) and not ue_ctx.bearers.drbs().empty();
-    return has_srb2_and_drb ? ue_timers.t310 + ue_timers.t311 : ue_timers.t310;
+    bool has_srb2_and_bearer =
+        (ue_ctx.bearers.srbs().contains(srb_id_t::srb2) and not ue_ctx.bearers.drbs().empty()) or
+        not ue_ctx.bearers.bh_rlc_chs().empty();
+    return has_srb2_and_bearer ? ue_timers.t310 + ue_timers.t311 : ue_timers.t310;
   }
 
   void trigger_ue_release()

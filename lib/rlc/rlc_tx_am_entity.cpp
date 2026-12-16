@@ -48,7 +48,8 @@ rlc_tx_am_entity::rlc_tx_am_entity(gnb_du_id_t                          gnb_du_i
   tx_window(logger, window_size(to_number(cfg.sn_field_length)), window_seg_pool),
   head_min_size(rlc_am_pdu_header_min_size(cfg.sn_field_length)),
   head_max_size(rlc_am_pdu_header_max_size(cfg.sn_field_length)),
-  pdcp_sn_mask(pdcp_compute_sn_mask(cfg.pdcp_sn_len)),
+  pdcp_sn_mask((cfg.is_bh_rlc && cfg.pdcp_sn_len == pdcp_sn_size::invalid) ? 0U
+                                                                           : pdcp_compute_sn_mask(cfg.pdcp_sn_len)),
   poll_retransmit_timer(pcell_timer_factory.create_timer()),
   pcell_executor(pcell_executor_),
   ue_executor(ue_executor_),
@@ -57,7 +58,8 @@ rlc_tx_am_entity::rlc_tx_am_entity(gnb_du_id_t                          gnb_du_i
   metrics_low.metrics_set_mode(rlc_mode::am);
 
   // check PDCP SN length
-  ocudu_assert(config.pdcp_sn_len == pdcp_sn_size::size12bits || config.pdcp_sn_len == pdcp_sn_size::size18bits,
+  ocudu_assert(config.is_bh_rlc || config.pdcp_sn_len == pdcp_sn_size::size12bits ||
+                   config.pdcp_sn_len == pdcp_sn_size::size18bits,
                "Cannot create RLC TX AM, unsupported pdcp_sn_len={}. du={} ue={} {}",
                config.pdcp_sn_len,
                fmt::underlying(gnb_du_id),
@@ -84,7 +86,8 @@ void rlc_tx_am_entity::handle_sdu(byte_buffer sdu_buf, bool is_retx)
 
   sdu.buf     = std::move(sdu_buf);
   sdu.is_retx = is_retx;
-  sdu.pdcp_sn = get_pdcp_sn(sdu.buf, cfg.pdcp_sn_len, rb_id.is_srb(), logger.get_basic_logger());
+  sdu.pdcp_sn = cfg.is_bh_rlc ? std::nullopt
+                              : get_pdcp_sn(sdu.buf, cfg.pdcp_sn_len, rb_id.is_srb(), logger.get_basic_logger());
 
   // Sanity check for PDCP ReTx in SRBs
   if (OCUDU_UNLIKELY(rb_id.is_srb() && sdu.is_retx)) {
@@ -116,6 +119,11 @@ void rlc_tx_am_entity::handle_sdu(byte_buffer sdu_buf, bool is_retx)
 // TS 38.322 v16.2.0 Sec. 5.4
 void rlc_tx_am_entity::discard_sdu(uint32_t pdcp_sn_start, uint32_t block_size)
 {
+  if (OCUDU_UNLIKELY(cfg.is_bh_rlc)) {
+    logger.log_warning(
+        "Ignoring SDU discard on BH RLC entity. pdcp_sn_start={} block_size={}", pdcp_sn_start, block_size);
+    return;
+  }
   if (OCUDU_UNLIKELY(block_size == 0)) {
     logger.log_warning(
         "Ignoring discard of empty SDU block. pdcp_sn_start={} block_size={}", pdcp_sn_start, block_size);

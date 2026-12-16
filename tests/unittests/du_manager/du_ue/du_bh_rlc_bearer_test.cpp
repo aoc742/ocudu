@@ -98,6 +98,7 @@ protected:
     cfg.mode                    = rlc_mode::am;
     cfg.am.tx.sn_field_length   = rlc_am_sn_size::size12bits;
     cfg.am.tx.pdcp_sn_len       = pdcp_sn_size::size12bits;
+    cfg.am.tx.is_bh_rlc         = true;
     cfg.am.tx.queue_size        = 256;
     cfg.am.tx.queue_size_bytes  = 64U * 1024U;
     cfg.am.rx.sn_field_length   = rlc_am_sn_size::size12bits;

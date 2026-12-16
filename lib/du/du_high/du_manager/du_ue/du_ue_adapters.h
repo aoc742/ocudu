@@ -382,7 +382,7 @@ public:
                bh_rlc_channel_id_t                 bh_ch_id_,
                mac_ue_control_information_handler& mac_,
                bap_entity*                         bap_               = nullptr,
-               uint32_t                            max_rlc_buf_bytes_ = 64U * 1024U)
+               uint32_t                            max_rlc_buf_bytes_ = 1024U * 1024U)
   {
     ocudu_assert(ue_index_ != INVALID_DU_UE_INDEX, "Invalid UE index");
     ocudu_assert(is_bh_elcid(elcid_), "Invalid BH eLCID={}", elcid_);
@@ -425,7 +425,7 @@ private:
   std::atomic<bool>                   connected{true};
   ext_lcid_t                          elcid{INVALID_EXT_LCID};
   bh_rlc_channel_id_t                 bh_ch_id{0};
-  uint32_t                            max_rlc_buf_bytes = 64U * 1024U;
+  uint32_t                            max_rlc_buf_bytes = 1024U * 1024U;
   mac_ue_control_information_handler* mac               = nullptr;
   std::atomic<bap_entity*>            bap{nullptr};
 };

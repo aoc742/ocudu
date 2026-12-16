@@ -51,6 +51,12 @@ public:
   /// Sends IAB_IPC_MSG_PRE_BSR_TRIGGER over the UDS control socket.
   bool send_pre_bsr_trigger(const iab_ipc_pre_bsr_trigger_t& trigger);
 
+  /// Sends IAB_IPC_MSG_PARENT_ROUTE_CFG over the UDS control socket.
+  bool send_parent_route_cfg(const iab_ipc_parent_route_cfg_t& cfg);
+
+  /// Sends IAB_IPC_MSG_BAP_ROUTE_CFG (downstream child/subtree route add/update/remove) over the UDS control socket.
+  bool send_bap_route_cfg(const iab_ipc_bap_route_cfg_t& cfg);
+
   /// Zero-malloc lock-free push of an upstream transit BAP PDU into the DU -> MT SHM ring.
   bool push_du_to_mt(uint16_t            prior_hop,
                      uint16_t            next_hop,

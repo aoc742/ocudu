@@ -24,9 +24,12 @@ rlc_config make_default_bh_rlc_cfg(rlc_mode mode, const std::map<five_qi_t, du_q
     (void)five_qi;
     if (qos.rlc.mode == mode) {
       rlc_config cfg = qos.rlc;
-      if (cfg.mode == rlc_mode::am and cfg.am.tx.pdcp_sn_len == pdcp_sn_size::invalid) {
-        cfg.am.tx.pdcp_sn_len = pdcp_sn_size::size12bits;
-      } else if (cfg.mode != rlc_mode::am and cfg.um.tx.pdcp_sn_len == pdcp_sn_size::invalid) {
+      if (cfg.mode == rlc_mode::am) {
+        if (cfg.am.tx.pdcp_sn_len == pdcp_sn_size::invalid) {
+          cfg.am.tx.pdcp_sn_len = pdcp_sn_size::size12bits;
+        }
+        cfg.am.tx.is_bh_rlc = true;
+      } else if (cfg.um.tx.pdcp_sn_len == pdcp_sn_size::invalid) {
         cfg.um.tx.pdcp_sn_len = pdcp_sn_size::size12bits;
       }
       return cfg;
@@ -37,8 +40,9 @@ rlc_config make_default_bh_rlc_cfg(rlc_mode mode, const std::map<five_qi_t, du_q
   if (mode == rlc_mode::am) {
     cfg.am.tx.sn_field_length   = rlc_am_sn_size::size12bits;
     cfg.am.tx.pdcp_sn_len       = pdcp_sn_size::size12bits;
-    cfg.am.tx.queue_size        = 256;
-    cfg.am.tx.queue_size_bytes  = 64U * 1024U;
+    cfg.am.tx.is_bh_rlc         = true;
+    cfg.am.tx.queue_size        = 1024;
+    cfg.am.tx.queue_size_bytes  = 1024U * 1024U;
     cfg.am.rx.sn_field_length   = rlc_am_sn_size::size12bits;
     cfg.am.tx.max_retx_thresh   = 4;
     cfg.am.tx.poll_pdu          = 16;
@@ -47,12 +51,12 @@ rlc_config make_default_bh_rlc_cfg(rlc_mode mode, const std::map<five_qi_t, du_q
     cfg.am.rx.t_reassembly      = 35;
     cfg.am.rx.t_status_prohibit = 10;
   } else {
-    cfg.um.tx.sn_field_length = rlc_um_sn_size::size12bits;
-    cfg.um.tx.pdcp_sn_len     = pdcp_sn_size::size12bits;
-    cfg.um.tx.queue_size      = 256;
-    cfg.um.tx.queue_size_bytes = 64U * 1024U;
-    cfg.um.rx.sn_field_length = rlc_um_sn_size::size12bits;
-    cfg.um.rx.t_reassembly    = 35;
+    cfg.um.tx.sn_field_length  = rlc_um_sn_size::size12bits;
+    cfg.um.tx.pdcp_sn_len      = pdcp_sn_size::size12bits;
+    cfg.um.tx.queue_size       = 1024;
+    cfg.um.tx.queue_size_bytes = 1024U * 1024U;
+    cfg.um.rx.sn_field_length  = rlc_um_sn_size::size12bits;
+    cfg.um.rx.t_reassembly     = 35;
   }
   return cfg;
 }
@@ -300,9 +304,43 @@ void ue_configuration_procedure::update_ue_context()
 
   for (const f1ap_bh_ch_to_setup& bh_req : request.bh_chs_to_setup) {
     bh_rlc_channel_id_t bh_id{bh_req.bh_rlc_ch_id};
-    if (ue->bh_rlc_configs.count(bh_req.bh_rlc_ch_id) > 0) {
-      failed_bh_ch_setups.push_back({bh_req.bh_rlc_ch_id, f1ap_cause_radio_network_t::unspecified});
-      continue;
+    if (auto existing_cfg_it = ue->bh_rlc_configs.find(bh_req.bh_rlc_ch_id);
+        existing_cfg_it != ue->bh_rlc_configs.end()) {
+      du_ue_bh_rlc_ch* existing_ch = ue->bearers.find_bh_rlc_ch(bh_id);
+      if (existing_ch == nullptr or existing_ch->stopped) {
+        ue->bh_rlc_configs.erase(existing_cfg_it);
+      } else {
+        bap_address_t peer_addr = existing_ch->peer_bap_addr;
+        if (ue->cfg_bap_address.has_value()) {
+          peer_addr = bap_address_t{*ue->cfg_bap_address};
+        } else if (not bh_req.bap_layer_bh_rlc_map_to_add.empty() and
+                   bh_req.bap_layer_bh_rlc_map_to_add.front().next_hop_bap_address.has_value()) {
+          peer_addr = bap_address_t{*bh_req.bap_layer_bh_rlc_map_to_add.front().next_hop_bap_address};
+        }
+        existing_ch->peer_bap_addr = peer_addr;
+        if (bap_ent != nullptr) {
+          if (is_valid_bap_address(peer_addr)) {
+            (void)bap_ent->add_child_peer(peer_addr);
+          }
+          for (const auto& m : bh_req.bap_layer_bh_rlc_map_to_add) {
+            if (m.next_hop_bap_address.has_value() and m.egress_bh_rlc_ch_id.has_value()) {
+              bap_transit_map_key_t key{};
+              key.prior_hop =
+                  m.prior_hop_bap_address.has_value() ? bap_address_t{*m.prior_hop_bap_address} : INVALID_BAP_ADDRESS;
+              if (m.ingress_bh_rlc_ch_id.has_value()) {
+                key.ingress_ch = bh_rlc_channel_id_t{*m.ingress_bh_rlc_ch_id};
+              }
+              key.next_hop = bap_address_t{*m.next_hop_bap_address};
+              (void)bap_ent->add_or_update_transit_mapping(key, bh_rlc_channel_id_t{*m.egress_bh_rlc_ch_id});
+            }
+          }
+        }
+        ue_mng.bind_bh_tx_target(ue->ue_index, peer_addr, bh_id, &existing_ch->connector.bap_tx_pdu_notif);
+        existing_cfg_it->second.rlc_cfg         = make_default_bh_rlc_cfg(bh_req.mode, du_params.ran.qos);
+        existing_cfg_it->second.bap_ctrl_pdu_ch = bh_req.bap_ctrl_pdu_ch;
+        bh_chs_added.push_back({bh_req.bh_rlc_ch_id});
+        continue;
+      }
     }
     std::optional<ext_lcid_t> elcid = ue->bearers.allocate_bh_elcid();
     if (not elcid.has_value()) {

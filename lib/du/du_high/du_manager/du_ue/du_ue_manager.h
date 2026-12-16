@@ -15,6 +15,7 @@
 #include "ocudu/du/du_high/du_manager/du_manager_params.h"
 #include "ocudu/f1ap/common/f1ap_iab_types.h"
 #include "ocudu/support/async/fifo_async_task_scheduler.h"
+#include "ocudu/support/timers.h"
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -136,16 +137,20 @@ private:
 
   struct bh_tx_dispatch_target {
     du_ue_index_t                      ue_idx = INVALID_DU_UE_INDEX;
+    bh_rlc_channel_id_t                ch_id{0};
     std::shared_ptr<bh_tx_target_slot> slot;
   };
 
   struct bh_peer_binding {
     bap_address_t                      peer_addr = INVALID_BAP_ADDRESS;
     bh_rlc_channel_id_t                ch_id{0};
-    du_ue_index_t                      ue_index = INVALID_DU_UE_INDEX;
+    du_ue_index_t                      ue_index        = INVALID_DU_UE_INDEX;
+    bool                               bap_ctrl_pdu_ch = false;
     std::shared_ptr<bh_tx_target_slot> slot;
   };
 
+  void                                 start_bap_fc_timer();
+  void                                 on_bap_fc_timer_tick();
   void                                 sync_ue_bh_peers(du_ue_index_t ue_index);
   std::optional<bh_tx_dispatch_target> resolve_bh_tx_target(bap_address_t       next_hop,
                                                             bh_rlc_channel_id_t egress_ch) const;
@@ -182,6 +187,8 @@ private:
   std::vector<bh_peer_binding>      bh_peer_bindings;
   std::unique_ptr<du_bap_notifiers> bap_notifiers;
   std::unique_ptr<bap_entity>       bap_ent;
+  std::atomic<bool>                 bap_fc_timer_active{false};
+  unique_timer                      bap_fc_timer;
 
   // Mapping of ue_index and rnti to UEs.
   slotted_id_table<du_ue_index_t, du_ue_controller_impl, MAX_NOF_DU_UES> ue_db;

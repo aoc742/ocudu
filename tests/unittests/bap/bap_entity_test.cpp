@@ -361,3 +361,57 @@ TEST(bap_entity_test, bh_rlf_indication_recovery_and_reserved_ctrl_pdu)
   ASSERT_EQ(tx_notif.pdus.size(), 4U);
   EXPECT_EQ(bb_to_hex(tx_notif.pdus[3].pdu), "20");
 }
+
+TEST(bap_entity_test, fc_timer_periodic_feedback_and_throttling_recovery)
+{
+  mock_rx_sdu_notifier rx_notif;
+  mock_tx_pdu_notifier tx_notif;
+
+  auto cfg                  = make_default_cfg();
+  cfg.local_bap_address     = bap_address_t{10};
+  cfg.role                  = bap_node_role_t::iab_du;
+  cfg.fc_feedback_type      = bap_fc_feedback_type_t::both;
+  cfg.fc_feedback_period_ms = 20;
+  cfg.bap_ctrl_pdu_ch       = bh_rlc_channel_id_t{0};
+  cfg.default_ul_routing_id = bap_routing_id_t{bap_address_t{1}, bap_path_id_t{0}};
+  cfg.default_ul_next_hop   = bap_address_t{2};
+  cfg.default_ul_bh_rlc_ch  = bh_rlc_channel_id_t{1};
+  bap_entity entity(cfg, rx_notif, tx_notif);
+
+  ASSERT_TRUE(entity.routing_table().add_or_update_route(bap_routing_id_t{bap_address_t{1}, bap_path_id_t{0}},
+                                                           bap_address_t{2}));
+  ASSERT_TRUE(entity.add_fc_peer(bap_address_t{20}));
+  ASSERT_TRUE(entity.set_local_bh_rlc_avail_buf_kb(bh_rlc_channel_id_t{1}, 64U));
+
+  // Periodic timer emission occurs only once per fc_feedback_period_ms.
+  entity.on_timer_tick_ms(100);
+  ASSERT_EQ(tx_notif.pdus.size(), 1U);
+  EXPECT_EQ(tx_notif.pdus[0].next_hop, bap_address_t{20});
+  EXPECT_EQ(tx_notif.pdus[0].egress_ch, bh_rlc_channel_id_t{0});
+
+  entity.on_timer_tick_ms(115);
+  EXPECT_EQ(tx_notif.pdus.size(), 1U);
+
+  entity.on_timer_tick_ms(120);
+  EXPECT_EQ(tx_notif.pdus.size(), 2U);
+
+  // Incoming zero-buffer FC feedback throttles TX toward parent; non-zero feedback unthrottles.
+  bap_ctrl_pdu_t fb_zero{};
+  fb_zero.type = bap_ctrl_pdu_type_t::fc_per_bh_rlc_ch;
+  fb_zero.ch_entries.push_back(bap_fc_bh_rlc_ch_entry_t{bh_rlc_channel_id_t{1}, 0});
+  entity.handle_rx_pdu(bap_address_t{2}, bh_rlc_channel_id_t{0}, encode_bap_ctrl_pdu(fb_zero).value());
+  EXPECT_TRUE(entity.is_tx_throttled(
+      bap_address_t{2}, bh_rlc_channel_id_t{1}, bap_routing_id_t{bap_address_t{1}, bap_path_id_t{0}}));
+
+  auto sdu = byte_buffer::create(std::array<uint8_t, 5>{1, 2, 3, 4, 5});
+  ASSERT_TRUE(sdu.has_value());
+  EXPECT_EQ(entity.handle_tx_non_up_sdu(bap_non_up_traffic_type_t::f1ap_non_ue_associated, std::move(sdu.value())),
+            bap_tx_status_t::fc_throttled);
+
+  bap_ctrl_pdu_t fb_open{};
+  fb_open.type = bap_ctrl_pdu_type_t::fc_per_bh_rlc_ch;
+  fb_open.ch_entries.push_back(bap_fc_bh_rlc_ch_entry_t{bh_rlc_channel_id_t{1}, 64U});
+  entity.handle_rx_pdu(bap_address_t{2}, bh_rlc_channel_id_t{0}, encode_bap_ctrl_pdu(fb_open).value());
+  EXPECT_FALSE(entity.is_tx_throttled(
+      bap_address_t{2}, bh_rlc_channel_id_t{1}, bap_routing_id_t{bap_address_t{1}, bap_path_id_t{0}}));
+}

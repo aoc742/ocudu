@@ -268,6 +268,9 @@ std::unique_ptr<du_ue_bh_rlc_ch> ocudu::odu::create_bh_rlc_ch(const bh_rlc_creat
   // Placeholder DRB ID so lib/rlc/ uses drb_am_rx_pool / drb_am_tx_pool without modifying lib/rlc/.
   msg.rb_id          = rb_id_t(drb_id_t::drb1);
   msg.config         = info.rlc_cfg;
+  if (msg.config.mode == rlc_mode::am) {
+    msg.config.am.tx.is_bh_rlc = true;
+  }
   msg.rx_upper_dn    = &bh_ch->connector.rlc_rx_sdu_notif;
   msg.tx_upper_dn    = &bh_ch->connector.rlc_tx_data_notif;
   msg.tx_upper_cn    = &bh_ch->connector.rlc_tx_ctrl_notif;

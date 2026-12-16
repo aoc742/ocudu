@@ -168,6 +168,7 @@ bool du_iab_manager::install_ipc_client(du_iab_ipc_client* client)
   if (ipc_client != nullptr) {
     ipc_client->set_rx_pdu_callback({});
     ipc_client->set_bh_rlf_callback({});
+    ipc_client->set_mt_update_callback({});
     ipc_client = nullptr;
   }
 
@@ -241,6 +242,72 @@ bool du_iab_manager::install_ipc_client(du_iab_ipc_client* client)
     }
   });
 
+  client->set_mt_update_callback([this, alive_token](const iab_ipc_mt_ready_t& upd) {
+    if (!alive_token->load(std::memory_order_acquire)) {
+      return;
+    }
+    if (!ue_mng.get_du_mng_exec().execute([this, alive_token, upd]() {
+          if (!alive_token->load(std::memory_order_acquire)) {
+            return;
+          }
+          std::lock_guard<std::mutex> lock(mutex);
+          bap_entity*                 ent = ue_mng.get_bap_entity();
+          if (ent == nullptr) {
+            return;
+          }
+          if (upd.bap_address != 0) {
+            const uint16_t masked_bap = static_cast<uint16_t>(upd.bap_address & 0x3ffU);
+            cfg.bap_address           = masked_bap;
+            ue_mng.set_bap_address(masked_bap);
+          }
+          if (upd.donor_bap_address != 0) {
+            cfg.donor_bap_address = static_cast<uint16_t>(upd.donor_bap_address & 0x3ffU);
+          }
+          if (upd.parent_bap_address != 0) {
+            cfg.parent_bap_address = static_cast<uint16_t>(upd.parent_bap_address & 0x3ffU);
+          }
+          cfg.default_ul_path_id = static_cast<uint16_t>(upd.default_ul_path_id & 0x3ffU);
+          if (upd.default_ul_bh_rlc_ch != 0) {
+            cfg.default_ul_bh_rlc_ch = upd.default_ul_bh_rlc_ch;
+          }
+
+          const uint16_t donor_bap  = (upd.donor_bap_address != 0) ? upd.donor_bap_address : cfg.donor_bap_address;
+          const uint16_t parent_bap = (upd.parent_bap_address != 0) ? upd.parent_bap_address : cfg.parent_bap_address;
+          const uint16_t ul_ch      = (upd.default_ul_bh_rlc_ch != 0)
+                                          ? upd.default_ul_bh_rlc_ch
+                                          : (cfg.default_ul_bh_rlc_ch != 0 ? cfg.default_ul_bh_rlc_ch : uint16_t{1});
+
+          bap_entity_config_t bap_cfg = ent->config();
+          if (upd.bap_address != 0) {
+            bap_cfg.local_bap_address = bap_address_t{static_cast<uint16_t>(upd.bap_address & 0x3ffU)};
+          }
+          const bap_routing_id_t    default_rid{bap_address_t{static_cast<uint16_t>(donor_bap & 0x3ffU)},
+                                                bap_path_id_t{static_cast<uint16_t>(upd.default_ul_path_id & 0x3ffU)}};
+          const bap_address_t       default_nh{static_cast<uint16_t>(parent_bap & 0x3ffU)};
+          const bh_rlc_channel_id_t default_ch{ul_ch};
+          if (default_rid.is_valid() && is_valid_bap_address(default_nh)) {
+            bap_cfg.default_ul_routing_id = default_rid;
+            bap_cfg.default_ul_next_hop   = default_nh;
+            bap_cfg.default_ul_bh_rlc_ch  = default_ch;
+            ent->configure(bap_cfg);
+            if (ent->add_or_update_route(default_rid, default_nh)) {
+              routes_by_id[route_key{default_rid.bap_address.value(), default_rid.path_id.value()}] =
+                  default_nh.value();
+            }
+            ent->set_default_ul(default_rid, default_nh, default_ch);
+            if (ent->get_bh_rlf_state(default_nh) != bap_bh_rlf_state_t::normal) {
+              ent->trigger_bh_rlf_recovery(default_nh);
+            } else {
+              (void)ent->mark_bh_link_up(default_nh);
+            }
+          } else {
+            ent->configure(bap_cfg);
+          }
+        })) {
+      logger.warning("IAB IPC: failed to dispatch MT_UPDATE because DU manager executor queue is full");
+    }
+  });
+
   return true;
 }
 
@@ -289,6 +356,7 @@ void du_iab_manager::stop()
   if (ipc_client != nullptr) {
     ipc_client->set_rx_pdu_callback({});
     ipc_client->set_bh_rlf_callback({});
+    ipc_client->set_mt_update_callback({});
     ipc_client = nullptr;
   }
   ue_mng.register_iab_ipc_client(nullptr);
@@ -303,6 +371,14 @@ f1ap_iab_tnl_address_response
 du_iab_manager::handle_tnl_address_allocation(const f1ap_iab_tnl_address_request& request)
 {
   std::lock_guard<std::mutex> lock(mutex);
+
+  if (cfg.role != du_iab_role::donor_du) {
+    logger.warning("Rejecting F1AP Proc 34 IABTNLAddressRequest on non-donor DU (bap=0x{:03x})", cfg.bap_address);
+    f1ap_iab_tnl_address_response resp{};
+    resp.success = false;
+    resp.cause   = f1ap_cause_transport_t::transport_res_unavailable;
+    return resp;
+  }
 
   const std::array<uint8_t, 4> prefix = parse_ipv4_prefix3(ipv4_pool_prefix);
 
@@ -689,6 +765,86 @@ du_iab_manager::handle_bap_mapping_configuration(const f1ap_bap_mapping_configur
     }
     transit_entries_by_idx.emplace(idx, transit_map_record{key, egress_ch});
     added_transit_indices.push_back(idx);
+  }
+
+  if (cfg.role == du_iab_role::iab_du || cfg.role == du_iab_role::miab_du) {
+    const bap_entity_config_t cur_cfg      = bap->config();
+    const uint16_t            target_donor = (cfg.donor_bap_address != 0)
+                                                 ? cfg.donor_bap_address
+                                                 : (cur_cfg.default_ul_routing_id.is_valid()
+                                                        ? cur_cfg.default_ul_routing_id.bap_address.value()
+                                                        : uint16_t{0});
+    const uint16_t            local_bap    = static_cast<uint16_t>(cfg.bap_address & 0x3ffU);
+
+    if (!request.bh_routing_info_added_list.empty()) {
+      const f1ap_bh_routing_info_added_item* donor_route = nullptr;
+      for (const auto& add_item : request.bh_routing_info_added_list) {
+        if (target_donor != 0 && add_item.routing_id.bap_address == target_donor) {
+          if (donor_route == nullptr || add_item.routing_id.bap_path_id == cfg.default_ul_path_id) {
+            donor_route = &add_item;
+          }
+        }
+      }
+      if (donor_route != nullptr && is_valid_bap_address(bap_address_t{donor_route->next_hop_bap_address})) {
+        const uint16_t ul_ch = (cfg.default_ul_bh_rlc_ch != 0)
+                                   ? cfg.default_ul_bh_rlc_ch
+                                   : (cur_cfg.default_ul_bh_rlc_ch != bh_rlc_channel_id_t{0}
+                                          ? cur_cfg.default_ul_bh_rlc_ch.value()
+                                          : uint16_t{1});
+        const bap_routing_id_t    new_rid{bap_address_t{donor_route->routing_id.bap_address},
+                                          bap_path_id_t{donor_route->routing_id.bap_path_id}};
+        const bap_address_t       new_nh{donor_route->next_hop_bap_address};
+        const bh_rlc_channel_id_t new_ch{ul_ch};
+
+        cfg.parent_bap_address = new_nh.value();
+        cfg.default_ul_path_id = new_rid.path_id.value();
+
+        bap_entity_config_t updated_cfg   = cur_cfg;
+        updated_cfg.default_ul_routing_id = new_rid;
+        updated_cfg.default_ul_next_hop   = new_nh;
+        updated_cfg.default_ul_bh_rlc_ch  = new_ch;
+        bap->configure(updated_cfg);
+        bap->set_default_ul(new_rid, new_nh, new_ch);
+        if (bap->get_bh_rlf_state(new_nh) != bap_bh_rlf_state_t::normal) {
+          bap->trigger_bh_rlf_recovery(new_nh);
+        } else {
+          (void)bap->mark_bh_link_up(new_nh);
+        }
+
+        if (ipc_client != nullptr) {
+          iab_ipc_parent_route_cfg_t route_cfg{};
+          route_cfg.parent_bap_address   = new_nh.value();
+          route_cfg.donor_bap_address    = new_rid.bap_address.value();
+          route_cfg.default_ul_path_id   = new_rid.path_id.value();
+          route_cfg.default_ul_bh_rlc_ch = new_ch.value();
+          route_cfg.replace_routes       = 1;
+          (void)ipc_client->send_parent_route_cfg(route_cfg);
+        }
+      }
+    }
+
+    // Push downstream child/subtree DL routes (additions and removals) to the colocated IAB-MT BAP entity.
+    if (ipc_client != nullptr && target_donor != 0) {
+      for (const auto& rem_id : request.bh_routing_info_removed_list) {
+        if (rem_id.bap_address != target_donor && rem_id.bap_address != local_bap) {
+          iab_ipc_bap_route_cfg_t route_msg{};
+          route_msg.bap_address = rem_id.bap_address;
+          route_msg.bap_path_id = rem_id.bap_path_id;
+          route_msg.is_remove   = 1;
+          (void)ipc_client->send_bap_route_cfg(route_msg);
+        }
+      }
+      for (const auto& add_item : request.bh_routing_info_added_list) {
+        if (add_item.routing_id.bap_address != target_donor && add_item.routing_id.bap_address != local_bap) {
+          iab_ipc_bap_route_cfg_t route_msg{};
+          route_msg.bap_address          = add_item.routing_id.bap_address;
+          route_msg.bap_path_id          = add_item.routing_id.bap_path_id;
+          route_msg.next_hop_bap_address = add_item.next_hop_bap_address;
+          route_msg.is_remove            = 0;
+          (void)ipc_client->send_bap_route_cfg(route_msg);
+        }
+      }
+    }
   }
 
   return {true, std::nullopt};

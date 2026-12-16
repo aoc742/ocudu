@@ -372,6 +372,16 @@ bool du_iab_ipc_client::send_pre_bsr_trigger(const iab_ipc_pre_bsr_trigger_t& tr
   return send_uds_msg(IAB_IPC_MSG_PRE_BSR_TRIGGER, &trigger, sizeof(trigger));
 }
 
+bool du_iab_ipc_client::send_parent_route_cfg(const iab_ipc_parent_route_cfg_t& cfg)
+{
+  return send_uds_msg(IAB_IPC_MSG_PARENT_ROUTE_CFG, &cfg, sizeof(cfg));
+}
+
+bool du_iab_ipc_client::send_bap_route_cfg(const iab_ipc_bap_route_cfg_t& cfg)
+{
+  return send_uds_msg(IAB_IPC_MSG_BAP_ROUTE_CFG, &cfg, sizeof(cfg));
+}
+
 bool du_iab_ipc_client::push_du_to_mt(uint16_t            prior_hop,
                                       uint16_t            next_hop,
                                       uint16_t            ingress_ch,

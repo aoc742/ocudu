@@ -143,7 +143,7 @@ struct du_bh_rlc_connector {
                bap_entity&                         bap,
                rlc_entity&                         rlc_bearer,
                mac_ue_control_information_handler& mac_ue_info_handler,
-               uint32_t                            max_rlc_buf_bytes = 64U * 1024U);
+               uint32_t                            max_rlc_buf_bytes = 1024U * 1024U);
 
   /// \brief Disconnect MAC, BH RLC and BAP notifiers.
   void disconnect();
@@ -174,7 +174,7 @@ struct bh_rlc_creation_info {
   bap_entity&                     bap;
   const du_manager_params&        du_params;
   const du_manager_mem_resources& du_mem_resources;
-  uint32_t                        max_rlc_buf_bytes = 64U * 1024U;
+  uint32_t                        max_rlc_buf_bytes = 1024U * 1024U;
 };
 
 /// \brief Creates an IAB BH RLC channel instance directly wired to BAP.

@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstring>
 
 using namespace ocudu;
@@ -60,23 +61,27 @@ struct du_ue_manager::du_bap_notifiers {
       }
       std::optional<du_ue_manager::bh_tx_dispatch_target> target =
           ue_mng.resolve_bh_tx_target(next_hop, egress_ch);
-      if (!target.has_value() || !is_du_ue_index_valid(target->ue_idx) || target->slot == nullptr) {
+      if (!target.has_value()) {
         (void)ue_mng.forward_ul_ipc_transit(next_hop, egress_ch, pdu);
         return;
       }
-      const du_ue_index_t ue_idx = target->ue_idx;
+      if (!is_du_ue_index_valid(target->ue_idx) || target->slot == nullptr) {
+        return;
+      }
+      const du_ue_index_t       ue_idx    = target->ue_idx;
+      const bh_rlc_channel_id_t actual_ch = target->ch_id;
       if (!ue_mng.cfg.services.ue_execs.ctrl_executor(ue_idx).execute(
-              [token = alive, slot = std::move(target->slot), next_hop, egress_ch, pdu = std::move(pdu)]() mutable {
+              [token = alive, slot = std::move(target->slot), next_hop, actual_ch, pdu = std::move(pdu)]() mutable {
                 if (!token->load(std::memory_order_acquire)) {
                   return;
                 }
                 std::lock_guard<std::mutex> lk(slot->tx_mutex);
                 if (slot->active && slot->tx_notif != nullptr) {
-                  slot->tx_notif->on_new_pdu(next_hop, egress_ch, std::move(pdu));
+                  slot->tx_notif->on_new_pdu(next_hop, actual_ch, std::move(pdu));
                 }
               })) {
         ue_mng.logger.warning(
-            "ue={}: Dropped BAP TX PDU for bh_ch={}. Cause: UE ctrl executor full.", ue_idx, egress_ch.value());
+            "ue={}: Dropped BAP TX PDU for bh_ch={}. Cause: UE ctrl executor full.", ue_idx, actual_ch.value());
       }
     }
 
@@ -98,7 +103,8 @@ du_ue_manager::du_ue_manager(du_manager_params&              cfg_,
   metrics(metrics_),
   logger(ocudulog::fetch_basic_logger("DU-MNG")),
   f1u_teid_pool(cfg.f1u.f1u_teid_allocator),
-  ipc_client(cfg.iab_ipc_client)
+  ipc_client(cfg.iab_ipc_client),
+  bap_fc_timer(cfg.services.timers.create_unique_timer(cfg.services.du_mng_exec))
 {
   // Initialize a control loop for all UE indexes.
   const size_t max_number_of_pending_procedures = 16U;
@@ -187,7 +193,8 @@ du_ue_manager::handle_ue_create_request(const f1ap_ue_context_creation_request& 
 async_task<f1ap_ue_context_update_response>
 du_ue_manager::handle_ue_config_request(const f1ap_ue_context_update_request& req)
 {
-  if (req.bh_chs_to_setup.empty() && req.bh_chs_to_rem.empty() && !req.cfg_bap_address.has_value()) {
+  if (req.bh_chs_to_setup.empty() && req.bh_chs_to_mod.empty() && req.bh_chs_to_rem.empty() &&
+      !req.cfg_bap_address.has_value()) {
     return launch_async<ue_configuration_procedure>(req, *this, cell_mng, cfg, mem_resources);
   }
   return launch_async([this, req, resp = f1ap_ue_context_update_response{}](
@@ -404,9 +411,42 @@ bap_entity* du_ue_manager::get_bap_entity()
     bap_entity_config_t bap_cfg{};
     bap_cfg.local_bap_address = bap_address_t{local_bap_address.load(std::memory_order_acquire)};
     bap_cfg.role = (cfg.ran.iab.role == du_iab_role::donor_du) ? bap_node_role_t::donor_du : bap_node_role_t::iab_du;
-    bap_ent      = std::make_unique<bap_entity>(bap_cfg, bap_notifiers->rx, bap_notifiers->tx);
+    bap_cfg.fc_feedback_type      = bap_fc_feedback_type_t::both;
+    bap_cfg.fc_feedback_period_ms = 20;
+    bap_ent                       = std::make_unique<bap_entity>(bap_cfg, bap_notifiers->rx, bap_notifiers->tx);
+    start_bap_fc_timer();
   }
   return bap_ent.get();
+}
+
+void du_ue_manager::start_bap_fc_timer()
+{
+  if (bap_ent == nullptr || !bap_fc_timer.is_valid()) {
+    return;
+  }
+  const uint32_t period_ms = bap_ent->config().fc_feedback_period_ms;
+  if (period_ms == 0 || bap_ent->config().fc_feedback_type == bap_fc_feedback_type_t::none) {
+    return;
+  }
+  bap_fc_timer_active.store(true, std::memory_order_release);
+  bap_fc_timer.set(std::chrono::milliseconds{period_ms}, [this]() { on_bap_fc_timer_tick(); });
+  bap_fc_timer.run();
+}
+
+void du_ue_manager::on_bap_fc_timer_tick()
+{
+  if (!bap_fc_timer_active.load(std::memory_order_acquire) || bap_ent == nullptr) {
+    return;
+  }
+  const uint64_t now_ms = static_cast<uint64_t>(
+      std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+  bap_ent->on_timer_tick_ms(now_ms);
+  const bap_entity_config_t bap_cfg = bap_ent->config();
+  if (bap_fc_timer_active.load(std::memory_order_acquire) && bap_cfg.fc_feedback_period_ms > 0 &&
+      bap_cfg.fc_feedback_type != bap_fc_feedback_type_t::none) {
+    bap_fc_timer.set(std::chrono::milliseconds{bap_cfg.fc_feedback_period_ms}, [this]() { on_bap_fc_timer_tick(); });
+    bap_fc_timer.run();
+  }
 }
 
 void du_ue_manager::register_bap_tun_bridge(du_bap_tun_bridge* bridge)
@@ -419,6 +459,10 @@ void du_ue_manager::register_bap_tun_bridge(du_bap_tun_bridge* bridge)
 
 void du_ue_manager::stop_bap_tun_bridge()
 {
+  bap_fc_timer_active.store(false, std::memory_order_release);
+  if (bap_fc_timer.is_valid()) {
+    bap_fc_timer.stop();
+  }
   if (bap_notifiers != nullptr) {
     bap_notifiers->rx.disconnect();
     bap_notifiers->tx.stop();
@@ -550,7 +594,7 @@ void du_ue_manager::bind_bh_tx_target(du_ue_index_t        ue_index,
         ++it;
       }
     }
-    bh_peer_bindings.push_back(bh_peer_binding{peer_addr, ch_id, ue_index, std::move(new_slot)});
+    bh_peer_bindings.push_back(bh_peer_binding{peer_addr, ch_id, ue_index, false, std::move(new_slot)});
 
     for (auto it = removed_peers.begin(); it != removed_peers.end();) {
       const bool still_bound = std::any_of(bh_peer_bindings.begin(),
@@ -573,9 +617,11 @@ void du_ue_manager::bind_bh_tx_target(du_ue_index_t        ue_index,
   if (bap_ent != nullptr) {
     for (bap_address_t rem_peer : removed_peers) {
       (void)bap_ent->remove_child_peer(rem_peer);
+      (void)bap_ent->remove_fc_peer(rem_peer);
     }
     if (is_valid_bap_address(peer_addr)) {
       (void)bap_ent->add_child_peer(peer_addr);
+      (void)bap_ent->add_fc_peer(peer_addr);
     }
   }
 }
@@ -607,6 +653,7 @@ void du_ue_manager::unbind_bh_peer(bap_address_t peer_addr, bh_rlc_channel_id_t 
   }
   if (!peer_still_bound && bap_ent != nullptr && is_valid_bap_address(peer_addr)) {
     (void)bap_ent->remove_child_peer(peer_addr);
+    (void)bap_ent->remove_fc_peer(peer_addr);
   }
 }
 
@@ -648,6 +695,7 @@ void du_ue_manager::unbind_bh_tx_target(du_ue_index_t ue_index, bh_rlc_channel_i
   if (bap_ent != nullptr) {
     for (bap_address_t rem_peer : removed_peers) {
       (void)bap_ent->remove_child_peer(rem_peer);
+      (void)bap_ent->remove_fc_peer(rem_peer);
     }
   }
 }
@@ -694,8 +742,12 @@ void du_ue_manager::sync_ue_bh_peers(du_ue_index_t ue_index)
           slot->active   = true;
           slot->tx_notif = tx_notif;
         }
+        bool is_ctrl_ch = false;
+        if (auto cfg_it = ue->bh_rlc_configs.find(ch_ptr->bh_ch_id.value()); cfg_it != ue->bh_rlc_configs.end()) {
+          is_ctrl_ch = cfg_it->second.bap_ctrl_pdu_ch;
+        }
         bh_peer_bindings.push_back(
-            bh_peer_binding{ch_ptr->peer_bap_addr, ch_ptr->bh_ch_id, ue_index, std::move(slot)});
+            bh_peer_binding{ch_ptr->peer_bap_addr, ch_ptr->bh_ch_id, ue_index, is_ctrl_ch, std::move(slot)});
       }
     }
 
@@ -725,11 +777,14 @@ void du_ue_manager::sync_ue_bh_peers(du_ue_index_t ue_index)
   if (bap_ent != nullptr) {
     for (bap_address_t rem_peer : removed_peers) {
       (void)bap_ent->remove_child_peer(rem_peer);
+      (void)bap_ent->remove_fc_peer(rem_peer);
     }
     for (const auto& [ch_id, ch_ptr] : ue->bearers.bh_rlc_chs()) {
       (void)ch_id;
       if (ch_ptr != nullptr && !ch_ptr->stopped && is_valid_bap_address(ch_ptr->peer_bap_addr)) {
         (void)bap_ent->add_child_peer(ch_ptr->peer_bap_addr);
+        (void)bap_ent->add_fc_peer(ch_ptr->peer_bap_addr);
+        (void)bap_ent->set_local_bh_rlc_avail_buf_kb(ch_ptr->bh_ch_id, 1024U);
       }
     }
   }
@@ -774,6 +829,7 @@ void du_ue_manager::unbind_ue_bh_peers(du_ue_index_t ue_index)
   if (bap_ent != nullptr) {
     for (bap_address_t rem_peer : removed_peers) {
       (void)bap_ent->remove_child_peer(rem_peer);
+      (void)bap_ent->remove_fc_peer(rem_peer);
     }
   }
 }
@@ -782,16 +838,45 @@ std::optional<du_ue_manager::bh_tx_dispatch_target>
 du_ue_manager::resolve_bh_tx_target(bap_address_t next_hop, bh_rlc_channel_id_t egress_ch) const
 {
   std::lock_guard<std::mutex> lock(peer_map_mutex);
+  // BAP Control PDUs use egress_ch == 0 (bap_ctrl_pdu_ch = 0). Resolve to an active DL BH-RLC binding
+  // for next_hop (preferring explicit bap_ctrl_pdu_ch = true, else first active binding for next_hop).
+  if (egress_ch == bh_rlc_channel_id_t{0}) {
+    if (is_valid_bap_address(next_hop)) {
+      for (const auto& b : bh_peer_bindings) {
+        if (b.peer_addr == next_hop && b.ch_id == egress_ch) {
+          return bh_tx_dispatch_target{b.ue_index, b.ch_id, b.slot};
+        }
+      }
+      for (const auto& b : bh_peer_bindings) {
+        if (b.peer_addr == next_hop && b.bap_ctrl_pdu_ch) {
+          return bh_tx_dispatch_target{b.ue_index, b.ch_id, b.slot};
+        }
+      }
+      for (const auto& b : bh_peer_bindings) {
+        if (b.peer_addr == next_hop) {
+          return bh_tx_dispatch_target{b.ue_index, b.ch_id, b.slot};
+        }
+      }
+      return std::nullopt;
+    }
+    for (const auto& b : bh_peer_bindings) {
+      if (b.ch_id == egress_ch && b.peer_addr == INVALID_BAP_ADDRESS) {
+        return bh_tx_dispatch_target{b.ue_index, b.ch_id, b.slot};
+      }
+    }
+    return std::nullopt;
+  }
+
   // 1. Exact (next_hop, egress_ch) match.
   for (const auto& b : bh_peer_bindings) {
     if (b.peer_addr == next_hop && b.ch_id == egress_ch) {
-      return bh_tx_dispatch_target{b.ue_index, b.slot};
+      return bh_tx_dispatch_target{b.ue_index, b.ch_id, b.slot};
     }
   }
   // 2. Wildcard peer or invalid next_hop fallback.
   for (const auto& b : bh_peer_bindings) {
     if (b.ch_id == egress_ch && (next_hop == INVALID_BAP_ADDRESS || b.peer_addr == INVALID_BAP_ADDRESS)) {
-      return bh_tx_dispatch_target{b.ue_index, b.slot};
+      return bh_tx_dispatch_target{b.ue_index, b.ch_id, b.slot};
     }
   }
   return std::nullopt;

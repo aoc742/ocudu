@@ -682,6 +682,7 @@ struct rlc_tx_am_config {
   uint32_t queue_size;       ///< SDU queue size in PDUs
   uint32_t queue_size_bytes; ///< SDU queue size in bytes
   uint32_t max_window; ///< Custom parameter to limit the maximum window size for memory reasons. 0 means no limit.
+  bool     is_bh_rlc = false; ///< True for IAB backhaul RLC channels carrying BAP PDUs instead of PDCP PDUs.
 };
 
 /// \brief Configurable parameters for RLC AM
@@ -874,10 +875,11 @@ struct formatter<ocudu::rlc_tx_am_config> {
   auto format(const ocudu::rlc_tx_am_config& cfg, FormatContext& ctx) const
   {
     return format_to(ctx.out(),
-                     "tx_sn_size={} pdcp_sn_len={} t_poll_retx={} max_retx={} poll_pdu={} poll_byte={} queue_size={} "
-                     "queue_size_bytes={} max_window={}",
+                     "tx_sn_size={} pdcp_sn_len={} is_bh_rlc={} t_poll_retx={} max_retx={} poll_pdu={} poll_byte={} "
+                     "queue_size={} queue_size_bytes={} max_window={}",
                      cfg.sn_field_length,
                      cfg.pdcp_sn_len,
+                     cfg.is_bh_rlc,
                      cfg.t_poll_retx,
                      cfg.max_retx_thresh,
                      cfg.poll_pdu,

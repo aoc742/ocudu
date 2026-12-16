@@ -2360,6 +2360,87 @@ TEST_P(rlc_tx_am_test_no_window_segments, tx_pdu)
   EXPECT_EQ(test_spy.get_error_counter(), 0);
 }
 
+TEST_P(rlc_tx_am_test, bh_rlc_identical_bap_header_no_pdcp_sn_collision)
+{
+  constexpr uint32_t n_sdus      = 20;
+  constexpr uint32_t sdu_size    = 4;
+  const uint32_t     header_size = sn_size == rlc_am_sn_size::size12bits ? 2 : 3;
+
+  // 1. With is_bh_rlc == false, 20 back-to-back SDUs carrying BAP header (addr=3, path=0 -> 0x80, 0x0c, 0x00)
+  //    all decode to the same PDCP SN and collide in rlc_sdu_queue_lockfree, dropping 19 of 20 SDUs.
+  for (uint32_t i = 0; i < n_sdus; i++) {
+    std::array<uint8_t, sdu_size> raw = {0x80, 0x0c, 0x00, static_cast<uint8_t>(i)};
+    rlc->handle_sdu(byte_buffer::create(raw).value(), false);
+  }
+  pcell_worker.run_pending_tasks();
+  EXPECT_EQ(rlc->get_metrics().tx_high.num_sdus, 1U);
+  EXPECT_EQ(rlc->get_metrics().tx_high.num_dropped_sdus, n_sdus - 1U);
+  EXPECT_EQ(rlc->get_buffer_state().pending_bytes, header_size + sdu_size);
+
+  // 2. With is_bh_rlc == true, PDCP SN extraction is skipped and all 20 SDUs are queued and transmitted without drops.
+  auto run_bh_test = [&](pdcp_sn_size bh_pdcp_sn_len) {
+    rlc_tx_am_config bh_cfg = config;
+    bh_cfg.pdcp_sn_len      = bh_pdcp_sn_len;
+    bh_cfg.is_bh_rlc        = true;
+
+    auto bh_tester       = std::make_unique<rlc_tx_am_test_frame>(bh_cfg.sn_field_length);
+    auto bh_metrics_coll = std::make_unique<rlc_bearer_metrics_collector>(
+        gnb_du_id_t{}, du_ue_index_t{}, rb_id_t{}, timer_duration{1000}, bh_tester.get(), ue_worker);
+    auto bh_rlc = std::make_unique<rlc_tx_am_entity>(gnb_du_id_t::min,
+                                                     du_ue_index_t::MIN_DU_UE_INDEX,
+                                                     drb_id_t::drb1,
+                                                     bh_cfg,
+                                                     *bh_tester,
+                                                     *bh_tester,
+                                                     *bh_tester,
+                                                     *bh_metrics_coll,
+                                                     pcap,
+                                                     pcell_worker,
+                                                     ue_worker,
+                                                     timers,
+                                                     get_window_pool(),
+                                                     recycler);
+    bh_rlc->set_status_provider(bh_tester.get());
+
+    for (uint32_t i = 0; i < n_sdus; i++) {
+      std::array<uint8_t, sdu_size> raw = {0x80, 0x0c, 0x00, static_cast<uint8_t>(i)};
+      bh_rlc->handle_sdu(byte_buffer::create(raw).value(), false);
+    }
+    pcell_worker.run_pending_tasks();
+
+    EXPECT_EQ(bh_rlc->get_metrics().tx_high.num_sdus, n_sdus);
+    EXPECT_EQ(bh_rlc->get_metrics().tx_high.num_dropped_sdus, 0U);
+    EXPECT_EQ(bh_rlc->get_buffer_state().pending_bytes, n_sdus * (header_size + sdu_size));
+
+    // SDU discard is ignored cleanly on BH RLC without touching queued SDUs.
+    bh_rlc->discard_sdu(12, 1);
+    EXPECT_EQ(bh_rlc->get_buffer_state().pending_bytes, n_sdus * (header_size + sdu_size));
+    EXPECT_EQ(bh_rlc->get_metrics().tx_high.num_discarded_sdus, 0U);
+
+    std::vector<uint8_t> pdu_buf(header_size + sdu_size);
+    for (uint32_t i = 0; i < n_sdus; i++) {
+      size_t pdu_len = bh_rlc->pull_pdu(pdu_buf);
+      ASSERT_EQ(pdu_len, header_size + sdu_size);
+      std::array<uint8_t, sdu_size> expected_raw = {0x80, 0x0c, 0x00, static_cast<uint8_t>(i)};
+      EXPECT_TRUE(std::equal(pdu_buf.begin() + header_size, pdu_buf.end(), expected_raw.begin()));
+    }
+
+    EXPECT_EQ(bh_rlc->get_buffer_state().pending_bytes, 0U);
+    EXPECT_TRUE(bh_tester->highest_transmitted_pdcp_sn_list.empty());
+
+    rlc_am_status_pdu status_pdu(sn_size);
+    status_pdu.ack_sn = n_sdus;
+    bh_rlc->on_status_pdu(std::move(status_pdu));
+    pcell_worker.run_pending_tasks();
+    ue_worker.run_pending_tasks();
+    EXPECT_EQ(bh_rlc->get_state().tx_next_ack, n_sdus);
+    EXPECT_TRUE(bh_tester->highest_delivered_pdcp_sn_list.empty());
+  };
+
+  run_bh_test(config.pdcp_sn_len);
+  run_bh_test(pdcp_sn_size::invalid);
+}
+
 ///////////////////////////////////////////////////////////////////////////////
 // Finally, instantiate all testcases for each supported SN size
 ///////////////////////////////////////////////////////////////////////////////

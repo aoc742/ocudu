@@ -594,3 +594,49 @@ TEST_F(du_ue_manager_tester, when_bap_address_set_and_bh_rlc_configured_then_bap
   ASSERT_TRUE(stop_launcher.ready());
   EXPECT_TRUE(bh_bearer->stopped);
 }
+
+TEST_F(du_ue_manager_rlf_tester, when_bh_rlc_configured_without_drbs_then_rlf_timeout_waits_t310_plus_t311)
+{
+  ue_mng.set_bap_address(0x001U);
+  ASSERT_NE(ue_mng.get_bap_entity(), nullptr);
+
+  // Setup BH-RLC channel 1 (0 DRBs, as used by an integrated IAB-MT).
+  f1ap_ue_context_update_request req{};
+  req.ue_index        = test_ue_index;
+  req.cfg_bap_address = 0x002;
+  f1ap_bh_ch_to_setup bh_ch;
+  bh_ch.bh_rlc_ch_id = 1;
+  bh_ch.mode         = rlc_mode::am;
+  req.bh_chs_to_setup.push_back(bh_ch);
+
+  async_task<f1ap_ue_context_update_response>         upd_t = ue_mng.handle_ue_config_request(req);
+  lazy_task_launcher<f1ap_ue_context_update_response> launcher(upd_t);
+  worker.run_pending_tasks();
+  ASSERT_TRUE(mac_dummy.last_ue_reconf_msg.has_value());
+  mac_dummy.wait_ue_reconf.result.result = true;
+  mac_dummy.wait_ue_reconf.ready_ev.set();
+  worker.run_pending_tasks();
+  ASSERT_TRUE(launcher.ready());
+  ASSERT_TRUE(launcher.result.value().result);
+
+  const auto&    ue_timers = params.ran.cells[0].si.ue_timers_and_constants;
+  const unsigned t310_ms   = ue_timers.t310.count();
+  const unsigned t311_ms   = ue_timers.t311.count();
+  ASSERT_GT(t311_ms, 0U);
+
+  this->rlf_detected(rlf_cause::max_harq_nacks_reached);
+
+  for (unsigned i = 0; i < t310_ms; ++i) {
+    timers.tick();
+    worker.run_pending_tasks();
+  }
+  EXPECT_FALSE(f1ap_dummy.last_ue_release_req.has_value())
+      << "DU must wait full t310+t311 before releasing 0-DRB IAB-MT with BH-RLC";
+
+  for (unsigned i = 0; i < t311_ms; ++i) {
+    timers.tick();
+    worker.run_pending_tasks();
+  }
+  ASSERT_TRUE(f1ap_dummy.last_ue_release_req.has_value());
+  EXPECT_EQ(f1ap_dummy.last_ue_release_req->ue_index, test_ue_index);
+}

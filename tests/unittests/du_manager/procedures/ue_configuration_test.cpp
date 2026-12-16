@@ -774,3 +774,32 @@ TEST_F(ue_config_tester, when_bh_rlc_channels_and_bap_address_are_configured_the
   ASSERT_EQ(rel_cg.bh_rlc_ch_to_release_list_r16->size(), 1U);
   EXPECT_EQ((*rel_cg.bh_rlc_ch_to_release_list_r16)[0].to_number(), 1U);
 }
+
+TEST_F(ue_config_tester, when_existing_bh_rlc_channel_is_reestablished_then_config_succeeds)
+{
+  f1ap_ue_context_update_request req = create_f1ap_ue_context_update_request(test_ue->ue_index, {}, {});
+  req.cfg_bap_address                = 0x002;
+  f1ap_bh_ch_to_setup bh_ch;
+  bh_ch.bh_rlc_ch_id = 1;
+  bh_ch.mode         = rlc_mode::am;
+  req.bh_chs_to_setup.push_back(bh_ch);
+
+  start_procedure(req);
+  mac_finishes_ue_config(test_ue->ue_index, true);
+  ASSERT_TRUE(proc.ready());
+  ASSERT_TRUE(proc.get().result);
+  ASSERT_EQ(proc.get().bh_chs_setup.size(), 1U);
+
+  // Repeat setup of same BH-RLC channel ID (as triggered during same-DU IAB-MT reestablishment).
+  f1ap_ue_context_update_request re_req = create_f1ap_ue_context_update_request(test_ue->ue_index, {}, {});
+  re_req.cfg_bap_address                = 0x002;
+  re_req.bh_chs_to_setup.push_back(bh_ch);
+  start_procedure(re_req);
+  mac_finishes_ue_config(test_ue->ue_index, true);
+  ASSERT_TRUE(proc.ready());
+  const f1ap_ue_context_update_response re_res = proc.get();
+  EXPECT_TRUE(re_res.result);
+  EXPECT_TRUE(re_res.failed_bh_ch_setups.empty());
+  ASSERT_EQ(re_res.bh_chs_setup.size(), 1U);
+  EXPECT_EQ(re_res.bh_chs_setup[0].bh_rlc_ch_id, 1U);
+}
