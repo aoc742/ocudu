@@ -137,6 +137,8 @@ ngap_ng_setup_result ng_setup_procedure::create_ng_setup_result()
   context.relative_amf_capacity = response.relative_amf_capacity;
   context.plmn_support_list     = response.plmn_support_list;
   context.amf_name              = response.amf_name;
+  context.amf_iab_supported        = response.iab_supported;
+  context.amf_mobile_iab_supported = response.mobile_iab_supported;
   context.unavailable_guami_list.clear();
   context.overload.reset();
 
@@ -205,6 +207,16 @@ ng_setup_procedure::create_ngap_ng_setup_response(const asn1::ngap::ng_setup_res
 
   // Fill PLMN support list.
   response.plmn_support_list = asn1_to_plmn_support_list(asn1_response->plmn_support_list);
+
+  // Fill IAB / Mobile-IAB support flags (TS 38.413 section 9.2.6.2).
+  if (asn1_response->iab_supported_present &&
+      asn1_response->iab_supported == asn1::ngap::iab_supported_opts::true_value) {
+    response.iab_supported = true;
+  }
+  if (asn1_response->mobile_iab_supported_present &&
+      asn1_response->mobile_iab_supported == asn1::ngap::mobile_iab_supported_opts::true_value) {
+    response.mobile_iab_supported = true;
+  }
 
   // TODO: Add missing optional values.
 

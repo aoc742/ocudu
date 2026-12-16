@@ -17,6 +17,8 @@ struct ngap_ue_context_modification_request {
   std::optional<aggregate_maximum_bit_rate_t>                ue_aggr_max_bit_rate;
   std::optional<cu_cp_core_network_assist_info_for_inactive> core_network_assist_info_for_inactive;
   std::optional<guami_t>                                     new_guami;
+  std::optional<bool>                                        iab_authorized;
+  std::optional<bool>                                        mobile_iab_authorized;
 };
 
 struct ngap_ue_context_modification_failure {

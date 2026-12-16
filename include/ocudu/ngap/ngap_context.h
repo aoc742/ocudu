@@ -48,6 +48,8 @@ struct ngap_context_t {
   std::chrono::milliseconds procedure_timeout; // Time that the NGAP waits for a response from the AMF in milliseconds
   std::chrono::seconds      request_pdu_session_timeout; // timeout for requesting a PDU session in seconds
   byte_buffer               lmf_routing_id;
+  bool                      amf_iab_supported        = false;
+  bool                      amf_mobile_iab_supported = false;
 
   std::vector<plmn_identity> get_supported_plmns() const
   {

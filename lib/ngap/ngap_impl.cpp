@@ -242,7 +242,11 @@ void ngap_impl::handle_initial_ue_message(const cu_cp_initial_ue_message& msg)
   ngap_msg.pdu.init_msg().load_info_obj(ASN1_NGAP_ID_INIT_UE_MSG);
   fill_asn1_initial_ue_message(ngap_msg.pdu.init_msg().value.init_ue_msg(), msg, context);
 
-  send_initial_ue_message(msg.ue_index, ngap_msg);
+  if (send_initial_ue_message(msg.ue_index, ngap_msg) && ue_ctxt_list.contains(msg.ue_index)) {
+    auto& ue_ctxt              = ue_ctxt_list[msg.ue_index];
+    ue_ctxt.is_iab_node        = msg.iab_node_indication || msg.mobile_iab_node_indication;
+    ue_ctxt.is_mobile_iab_node = msg.mobile_iab_node_indication;
+  }
 }
 
 void ngap_impl::start_request_pdu_session_timer(ngap_ue_context& ue_ctxt)
@@ -1008,7 +1012,14 @@ void ngap_impl::handle_initial_context_setup_request(const asn1::ngap::init_cont
                ue_ctxt.ue_ids.amf_ue_id);
 
   // If InitialContextSetupRequest contains PDU Session Setup list, stop pdu session setup timer.
-  if (request->pdu_session_res_setup_list_cxt_req_present) {
+  // Also disarm the timer for authorized IAB-MT / mobile-IAB-MT nodes (control-plane registration without PDU session)
+  // unless AMF explicitly signals Not Authorized.
+  const bool explicit_not_authorized =
+      (request->iab_authorized_present &&
+       request->iab_authorized == asn1::ngap::iab_authorized_opts::not_authorized) ||
+      (request->mobile_iab_authorized_present &&
+       request->mobile_iab_authorized == asn1::ngap::mobile_iab_authorized_opts::not_authorized);
+  if (request->pdu_session_res_setup_list_cxt_req_present || (ue_ctxt.is_iab_node && !explicit_not_authorized)) {
     ue_ctxt.request_pdu_session_timer.stop();
   }
 

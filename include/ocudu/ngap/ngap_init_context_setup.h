@@ -37,6 +37,9 @@ struct ngap_init_context_setup_request {
   std::optional<cu_cp_redirection_voice_fallback>             redirection_voice_fallback;
   std::optional<location_report_request>                      location_report_request_type;
   // TODO: Add optional cn_assisted_ran_tuning
+  /// TS 38.413 section 9.3.1.147 / 9.3.1.242: IAB / Mobile IAB authorization status from AMF.
+  std::optional<bool> iab_authorized;
+  std::optional<bool> mobile_iab_authorized;
 };
 
 struct ngap_init_context_setup_failure {

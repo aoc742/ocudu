@@ -46,7 +46,8 @@ struct ngap_ng_setup_response {
   std::vector<ngap_plmn_support_item> plmn_support_list;
   std::optional<crit_diagnostics_t>   crit_diagnostics;
   // TODO: Add optional ue_retention_info;
-  // TODO: Add optional iab_supported;
+  bool iab_supported        = false;
+  bool mobile_iab_supported = false;
   // TODO: Add optional extended_amf_name;
   /// Packed NGAP PDUs captured during the setup exchange.
   byte_buffer packed_ng_setup_request;

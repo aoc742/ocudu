@@ -79,7 +79,15 @@ enum class ngap_cause_transport_t : uint8_t {
 };
 
 /// The NGAP NAS cause, see TS 38.413 section 9.3.1.2.
-enum class cause_nas_t : uint8_t { normal_release = 0, authentication_fail, deregister, unspecified }; // only NGAP
+enum class cause_nas_t : uint8_t {
+  normal_release = 0,
+  authentication_fail,
+  deregister,
+  unspecified,
+  ue_not_in_plmn_serving_area,
+  mobile_iab_not_authorized,
+  iab_not_authorized
+}; // only NGAP
 
 /// The NGAP misc cause, see TS 38.413 section 9.3.1.2.
 enum class ngap_cause_misc_t : uint8_t {
@@ -241,6 +249,12 @@ constexpr const char* format_as(cause_nas_t cause)
       return "deregister";
     case cause_nas_t::unspecified:
       return "unspecified";
+    case cause_nas_t::ue_not_in_plmn_serving_area:
+      return "ue_not_in_plmn_serving_area";
+    case cause_nas_t::mobile_iab_not_authorized:
+      return "mobile_iab_not_authorized";
+    case cause_nas_t::iab_not_authorized:
+      return "iab_not_authorized";
     default:
       return "unknown";
   }

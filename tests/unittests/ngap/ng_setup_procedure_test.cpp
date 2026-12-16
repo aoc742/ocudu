@@ -262,3 +262,42 @@ TEST_F(ngap_test, when_failure_is_misconfiguration_no_retries_are_done)
   ngap->handle_message(ng_setup_response_msg);
   ASSERT_TRUE(t.ready());
 }
+
+/// Test that NGSetupResponse IAB-Supported and MobileIAB-Supported flags are stored in NGAP context.
+TEST_F(ngap_test, when_ng_setup_response_has_iab_flags_then_stored_in_ngap_context)
+{
+  // Case 1: Both flags present -> true in ngap_context_t and ngap_ng_setup_response.
+  {
+    async_task<ngap_ng_setup_result>         t = ngap->handle_ng_setup_request(1);
+    lazy_task_launcher<ngap_ng_setup_result> t_launcher(t);
+    ngap_message                             resp = generate_ng_setup_response();
+    auto& ng_resp                                 = resp.pdu.successful_outcome().value.ng_setup_resp();
+    ng_resp->iab_supported_present                = true;
+    ng_resp->iab_supported                        = asn1::ngap::iab_supported_opts::true_value;
+    ng_resp->mobile_iab_supported_present         = true;
+    ng_resp->mobile_iab_supported                 = asn1::ngap::mobile_iab_supported_opts::true_value;
+    ngap->handle_message(resp);
+    ASSERT_TRUE(t.ready());
+    ASSERT_TRUE(std::holds_alternative<ngap_ng_setup_response>(t.get()));
+    const auto& setup_res = std::get<ngap_ng_setup_response>(t.get());
+    EXPECT_TRUE(setup_res.iab_supported);
+    EXPECT_TRUE(setup_res.mobile_iab_supported);
+    EXPECT_TRUE(ngap->get_ngap_context().amf_iab_supported);
+    EXPECT_TRUE(ngap->get_ngap_context().amf_mobile_iab_supported);
+  }
+
+  // Case 2: Both flags absent -> false.
+  {
+    async_task<ngap_ng_setup_result>         t = ngap->handle_ng_setup_request(1);
+    lazy_task_launcher<ngap_ng_setup_result> t_launcher(t);
+    ngap_message                             resp = generate_ng_setup_response();
+    ngap->handle_message(resp);
+    ASSERT_TRUE(t.ready());
+    ASSERT_TRUE(std::holds_alternative<ngap_ng_setup_response>(t.get()));
+    const auto& setup_res = std::get<ngap_ng_setup_response>(t.get());
+    EXPECT_FALSE(setup_res.iab_supported);
+    EXPECT_FALSE(setup_res.mobile_iab_supported);
+    EXPECT_FALSE(ngap->get_ngap_context().amf_iab_supported);
+    EXPECT_FALSE(ngap->get_ngap_context().amf_mobile_iab_supported);
+  }
+}

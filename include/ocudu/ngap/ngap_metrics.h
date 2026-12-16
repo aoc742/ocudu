@@ -19,9 +19,9 @@ namespace ocudu {
 constexpr unsigned CAUSE_RADIO_NETWORK_OFFSET = 0;
 constexpr unsigned CAUSE_TRANSPORT_OFFSET     = 57;
 constexpr unsigned CAUSE_NAS_OFFSET           = 59;
-constexpr unsigned CAUSE_PROTOCOL_OFFSET      = 63;
-constexpr unsigned CAUSE_MISC_OFFSET          = 70;
-constexpr unsigned NOF_CAUSES                 = 75;
+constexpr unsigned CAUSE_PROTOCOL_OFFSET      = 66;
+constexpr unsigned CAUSE_MISC_OFFSET          = 73;
+constexpr unsigned NOF_CAUSES                 = 78;
 
 /// \brief Convert a cause value to an index.
 /// \param cause The cause value to convert.

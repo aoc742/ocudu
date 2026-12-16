@@ -144,6 +144,16 @@ inline void fill_asn1_initial_ue_message(asn1::ngap::init_ue_msg_s&      asn1_ms
     asn1_msg->five_g_s_tmsi.five_g_tmsi.from_number(msg.five_g_s_tmsi.value().get_five_g_tmsi());
   }
 
+  if (msg.iab_node_indication) {
+    asn1_msg->iab_node_ind_present = true;
+    asn1_msg->iab_node_ind         = asn1::ngap::iab_node_ind_opts::true_value;
+  }
+
+  if (msg.mobile_iab_node_indication) {
+    asn1_msg->mobile_iab_node_ind_present = true;
+    asn1_msg->mobile_iab_node_ind         = asn1::ngap::mobile_iab_node_ind_opts::true_value;
+  }
+
   // TODO: Add missing optional values.
 }
 
@@ -482,6 +492,15 @@ inline bool fill_ngap_initial_context_setup_request(ngap_init_context_setup_requ
   // Fill Redirection for Voice EPS Fallback.
   if (asn1_request->redirection_voice_fallback_present) {
     request.redirection_voice_fallback = asn1_to_redirection_voice_fallback(asn1_request->redirection_voice_fallback);
+  }
+
+  // Fill IAB / Mobile-IAB authorization status (TS 38.413 section 9.2.2.1).
+  if (asn1_request->iab_authorized_present) {
+    request.iab_authorized = (asn1_request->iab_authorized == asn1::ngap::iab_authorized_opts::authorized);
+  }
+  if (asn1_request->mobile_iab_authorized_present) {
+    request.mobile_iab_authorized =
+        (asn1_request->mobile_iab_authorized == asn1::ngap::mobile_iab_authorized_opts::authorized);
   }
 
   // TODO: Add missing optional values.
@@ -1231,6 +1250,15 @@ inline bool ue_context_modification_request_from_asn1(ngap_ue_context_modificati
       return false;
     }
     request.new_guami = guami.value();
+  }
+
+  // Fill IAB / Mobile-IAB authorization status (TS 38.413 section 9.2.2.7).
+  if (asn1_request->iab_authorized_present) {
+    request.iab_authorized = (asn1_request->iab_authorized == asn1::ngap::iab_authorized_opts::authorized);
+  }
+  if (asn1_request->mobile_iab_authorized_present) {
+    request.mobile_iab_authorized =
+        (asn1_request->mobile_iab_authorized == asn1::ngap::mobile_iab_authorized_opts::authorized);
   }
 
   /// TODO: Fill missing optional values.

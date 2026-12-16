@@ -9,6 +9,7 @@
 #include "ocudu/adt/format.h"
 #include "ocudu/asn1/ngap/ngap_pdu_contents.h"
 #include "ocudu/ngap/ngap_configuration.h"
+#include "ocudu/ngap/ngap_factory.h"
 #include "ocudu/ran/rnti.h"
 #include "ocudu/support/async/async_test_utils.h"
 #include "ocudu/support/async/manual_event.h"
@@ -1133,4 +1134,110 @@ TEST_F(ngap_ue_context_management_procedure_test,
   ASSERT_TRUE(was_error_indication_sent());
   ASSERT_EQ(n2_gw.last_ngap_msgs.back().pdu.init_msg().value.error_ind()->cause.radio_network(),
             asn1::ngap::cause_radio_network_e::options::inconsistent_remote_ue_ngap_id);
+}
+
+/// Test InitialUEMessage encodes IABNodeIndication and MobileIABNodeIndication (TS 38.413 section 9.2.5.1).
+TEST_F(ngap_ue_context_management_procedure_test, initial_ue_message_encodes_iab_and_mobile_iab_indications)
+{
+  ASSERT_TRUE(run_ng_setup());
+
+  auto test_case = [this](rnti_t rnti, bool iab_ind, bool mobile_iab_ind) {
+    cu_cp_ue_index_t ue_idx = create_ue_without_init_ue_message(rnti);
+    ASSERT_NE(ue_idx, cu_cp_ue_index_t::invalid);
+    cu_cp_initial_ue_message msg     = generate_initial_ue_message(ue_idx);
+    msg.iab_node_indication          = iab_ind;
+    msg.mobile_iab_node_indication   = mobile_iab_ind;
+    ngap->handle_initial_ue_message(msg);
+
+    const auto& pdu = n2_gw.last_ngap_msgs.back().pdu;
+    ASSERT_EQ(pdu.init_msg().value.type(), asn1::ngap::ngap_elem_procs_o::init_msg_c::types_opts::init_ue_msg);
+    const auto& init_ue = pdu.init_msg().value.init_ue_msg();
+    EXPECT_EQ(init_ue->iab_node_ind_present, iab_ind);
+    if (iab_ind) {
+      EXPECT_EQ(init_ue->iab_node_ind, asn1::ngap::iab_node_ind_opts::true_value);
+    }
+    EXPECT_EQ(init_ue->mobile_iab_node_ind_present, mobile_iab_ind);
+    if (mobile_iab_ind) {
+      EXPECT_EQ(init_ue->mobile_iab_node_ind, asn1::ngap::mobile_iab_node_ind_opts::true_value);
+    }
+  };
+
+  test_case(to_rnti(0x4601), false, false);
+  test_case(to_rnti(0x4602), true, false);
+  test_case(to_rnti(0x4603), true, true);
+}
+
+/// Regression test: authorized IAB-MT without PDU session setup list in InitialContextSetupRequest must disarm
+/// the 40s request_pdu_session_timer so no spurious UEContextReleaseRequest is emitted after 40+ seconds.
+TEST_F(ngap_test, when_authorized_iab_mt_has_no_pdu_session_then_40s_timer_does_not_teardown_ue)
+{
+  // Create a dedicated NGAP instance with its own N2 gateway and 40s request_pdu_session_timeout.
+  dummy_n2_gateway local_n2_gw;
+  local_n2_gw.attach_handler(&dummy_amf);
+  ngap_configuration ngap_cfg_40s{};
+  ngap_cfg_40s.gnb_id                      = cu_cp_cfg.node.gnb_id;
+  ngap_cfg_40s.ran_node_name               = cu_cp_cfg.node.ran_node_name;
+  ngap_cfg_40s.supported_tas               = cu_cp_cfg.ngap.amfs.front().supported_tas;
+  ngap_cfg_40s.request_pdu_session_timeout = std::chrono::seconds(40);
+  auto ngap_40s = create_ngap(ngap_cfg_40s, cu_cp_notifier, local_n2_gw, ran_ue_ids, timers, ctrl_worker);
+  cu_cp_notifier.connect_ngap(ngap_40s->get_ngap_ue_context_removal_handler());
+  ASSERT_TRUE(ngap_40s->handle_amf_tnl_connection_request());
+
+  {
+    async_task<ngap_ng_setup_result>         t = ngap_40s->handle_ng_setup_request(1);
+    lazy_task_launcher<ngap_ng_setup_result> t_launcher(t);
+    ngap_40s->handle_message(generate_ng_setup_response());
+    ASSERT_TRUE(t.ready());
+    local_n2_gw.last_ngap_msgs.clear();
+  }
+
+  auto inject_ue_and_init_ctxt = [this, &ngap_40s, &local_n2_gw](rnti_t              rnti,
+                                                                 amf_ue_id_t         amf_id,
+                                                                 bool                iab_ind,
+                                                                 std::optional<bool> iab_auth) {
+    cu_cp_ue_index_t ue_idx = create_ue_without_init_ue_message(rnti);
+    cu_cp_initial_ue_message init_ue = generate_initial_ue_message(ue_idx);
+    init_ue.iab_node_indication      = iab_ind;
+    ngap_40s->handle_initial_ue_message(init_ue);
+
+    ASSERT_FALSE(local_n2_gw.last_ngap_msgs.empty());
+    ASSERT_EQ(local_n2_gw.last_ngap_msgs.back().pdu.init_msg().value.type(),
+              asn1::ngap::ngap_elem_procs_o::init_msg_c::types_opts::init_ue_msg);
+    const ran_ue_id_t ran_id =
+        uint_to_ran_ue_id(local_n2_gw.last_ngap_msgs.back().pdu.init_msg().value.init_ue_msg()->ran_ue_ngap_id);
+    local_n2_gw.last_ngap_msgs.clear();
+
+    ngap_message ics_req = generate_valid_initial_context_setup_request_message(amf_id, ran_id);
+    ASSERT_FALSE(ics_req.pdu.init_msg().value.init_context_setup_request()->pdu_session_res_setup_list_cxt_req_present);
+    if (iab_auth.has_value()) {
+      ics_req.pdu.init_msg().value.init_context_setup_request()->iab_authorized_present = true;
+      ics_req.pdu.init_msg().value.init_context_setup_request()->iab_authorized =
+          *iab_auth ? asn1::ngap::iab_authorized_opts::authorized : asn1::ngap::iab_authorized_opts::not_authorized;
+    }
+    ngap_40s->handle_message(ics_req);
+    local_n2_gw.last_ngap_msgs.clear(); // clear InitialContextSetupResponse
+  };
+
+  // Case A: Authorized IAB-MT (iab_authorized = true) without PDU session setup -> timer disarmed past 45s.
+  inject_ue_and_init_ctxt(to_rnti(0x4701), uint_to_amf_ue_id(101), true, true);
+  for (unsigned ms = 0; ms < 45000; ++ms) {
+    this->tick();
+  }
+  EXPECT_TRUE(local_n2_gw.last_ngap_msgs.empty());
+
+  // Case B: Lab IAB-MT (iab_authorized absent, not explicitly Not Authorized) -> timer disarmed past 45s.
+  inject_ue_and_init_ctxt(to_rnti(0x4702), uint_to_amf_ue_id(102), true, std::nullopt);
+  for (unsigned ms = 0; ms < 45000; ++ms) {
+    this->tick();
+  }
+  EXPECT_TRUE(local_n2_gw.last_ngap_msgs.empty());
+
+  // Case C: Legacy Access UE without PDU session setup -> timer remains armed and fires at 40s.
+  inject_ue_and_init_ctxt(to_rnti(0x4703), uint_to_amf_ue_id(103), false, std::nullopt);
+  for (unsigned ms = 0; ms < 45000; ++ms) {
+    this->tick();
+  }
+  ASSERT_FALSE(local_n2_gw.last_ngap_msgs.empty());
+  EXPECT_EQ(local_n2_gw.last_ngap_msgs.back().pdu.init_msg().value.type(),
+            asn1::ngap::ngap_elem_procs_o::init_msg_c::types_opts::ue_context_release_request);
 }

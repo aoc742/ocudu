@@ -100,6 +100,12 @@ f1ap_cause_t ocudu::ngap_to_f1ap_cause(ngap_cause_t ngap_cause)
         return f1ap_cause_radio_network_t::normal_release;
       case cause_nas_t::unspecified:
         return f1ap_cause_radio_network_t::unspecified;
+      case cause_nas_t::ue_not_in_plmn_serving_area:
+        return f1ap_cause_radio_network_t::unspecified;
+      case cause_nas_t::mobile_iab_not_authorized:
+        return f1ap_cause_radio_network_t::unspecified;
+      case cause_nas_t::iab_not_authorized:
+        return f1ap_cause_radio_network_t::unspecified;
       default:
         report_fatal_error("Cannot convert cause to F1AP type: {}", ngap_cause);
     }
@@ -206,6 +212,12 @@ e1ap_cause_t ocudu::ngap_to_e1ap_cause(ngap_cause_t ngap_cause)
       case cause_nas_t::deregister:
         return e1ap_cause_radio_network_t::normal_release;
       case cause_nas_t::unspecified:
+        return e1ap_cause_radio_network_t::unspecified;
+      case cause_nas_t::ue_not_in_plmn_serving_area:
+        return e1ap_cause_radio_network_t::unspecified;
+      case cause_nas_t::mobile_iab_not_authorized:
+        return e1ap_cause_radio_network_t::unspecified;
+      case cause_nas_t::iab_not_authorized:
         return e1ap_cause_radio_network_t::unspecified;
       default:
         report_fatal_error("Cannot convert cause to E1AP type: {}", ngap_cause);

@@ -45,6 +45,8 @@ struct ngap_ue_context {
 
   bool                                                       release_requested                     = false;
   bool                                                       release_scheduled                     = false;
+  bool                                                       is_iab_node                           = false;
+  bool                                                       is_mobile_iab_node                    = false;
   std::optional<cu_cp_core_network_assist_info_for_inactive> core_network_assist_info_for_inactive = std::nullopt;
   /// Last Redirection for Voice EPS Fallback from the AMF (TS 38.413 section 9.3.1.116).
   std::optional<cu_cp_redirection_voice_fallback> redirection_voice_fallback;

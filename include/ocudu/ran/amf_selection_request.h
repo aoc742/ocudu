@@ -33,6 +33,9 @@ struct amf_selection_request {
   /// AMFs that rejected the UE because of an overload when the UE sent the RRC Setup Request. If absent, the AMF
   /// selection decides it.
   std::optional<std::vector<cu_cp_amf_index_t>> overload_rejecting_amfs;
+  /// IAB / Mobile-IAB node indications from RRCSetupComplete (TS 38.331 section 6.2.2).
+  bool iab_node_indication        = false;
+  bool mobile_iab_node_indication = false;
 };
 
 } // namespace ocudu::ocucp
