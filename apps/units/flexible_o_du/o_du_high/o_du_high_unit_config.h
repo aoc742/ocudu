@@ -11,11 +11,16 @@
 
 namespace ocudu {
 
+namespace odu {
+class du_iab_ipc_client;
+} // namespace odu
+
 /// O-DU high unit configuration.
 struct o_du_high_unit_config {
-  du_high_parsed_config du_high_cfg;
-  o_du_high_e2_config   e2_cfg;
-  fapi_unit_config      fapi_cfg;
+  du_high_parsed_config   du_high_cfg;
+  o_du_high_e2_config     e2_cfg;
+  fapi_unit_config        fapi_cfg;
+  odu::du_iab_ipc_client* iab_ipc_client = nullptr;
 };
 
 } // namespace ocudu

@@ -1765,7 +1765,7 @@ struct du_high_unit_rlc_config {
 struct du_high_unit_iab_config {
   /// DU IAB role: {"access_du", "donor_du", "iab_du", "miab_du"}.
   std::string du_role = "access_du";
-  /// 10-bit BAP address for this DU (1..1023).
+  /// 10-bit BAP address for this DU (1..1023, or 0 for dynamic MT_READY assignment on iab_du/miab_du).
   uint16_t bap_address = 0x001;
   /// Linux TUN interface name for Donor-DU IP<->BAP adaptation.
   std::string bap_tun_ifname = "ocudubap0";
@@ -1773,6 +1773,20 @@ struct du_high_unit_iab_config {
   std::string bap_tun_ip_cidr = "10.53.3.1/24";
   /// Dotted IPv4 prefix for IAB TNL address pool allocation.
   std::string iab_tnl_ipv4_pool_prefix = "10.53.3.";
+  /// Unix domain socket path for colocated IAB-MT <-> IAB-DU IPC control channel.
+  std::string ipc_uds_path = "/run/iab-ipc/iab_ctrl.sock";
+  /// Timeout waiting for colocated IAB-MT MT_READY message in milliseconds.
+  unsigned ipc_wait_timeout_ms = 120000;
+  /// 10-bit Donor-DU BAP address (populated dynamically from MT_READY if 0).
+  uint16_t donor_bap_address = 0;
+  /// 10-bit serving parent DU BAP address (populated dynamically from MT_READY if 0).
+  uint16_t parent_bap_address = 0;
+  /// 10-bit default UL BAP path ID (populated dynamically from MT_READY).
+  uint16_t default_ul_path_id = 0;
+  /// 16-bit default UL BH-RLC channel ID (populated dynamically from MT_READY).
+  uint16_t default_ul_bh_rlc_ch = 1;
+  /// POSIX SHM segment name supplied by IAB-MT MT_READY.
+  std::string shm_name;
 };
 
 /// DU high configuration.

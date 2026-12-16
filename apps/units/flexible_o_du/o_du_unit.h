@@ -23,6 +23,7 @@ class remote_server_metrics_gateway;
 namespace odu {
 class f1u_du_gateway;
 class f1c_connection_client;
+class du_iab_ipc_client;
 } // namespace odu
 
 class e2_connection_client;
@@ -57,6 +58,7 @@ struct o_du_unit_dependencies {
   ocudulog::basic_logger&                      fapi_logger;
   ocudulog::basic_logger&                      du_logger;
   app_services::remote_server_metrics_gateway* remote_metrics_gateway = nullptr;
+  odu::du_iab_ipc_client*                      iab_ipc_client         = nullptr;
 };
 
 } // namespace ocudu

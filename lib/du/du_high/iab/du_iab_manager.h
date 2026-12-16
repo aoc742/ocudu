@@ -6,10 +6,13 @@
 #pragma once
 
 #include "du_bap_tun_bridge.h"
+#include "du_iab_ipc_client.h"
+#include "ocudu/adt/span.h"
 #include "ocudu/bap/bap_entity.h"
 #include "ocudu/du/du_high/du_high_configuration.h"
 #include "ocudu/f1ap/common/f1ap_iab_types.h"
 #include "ocudu/ocudulog/logger.h"
+#include <atomic>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -43,7 +46,13 @@ public:
   /// Installs (or replaces) the TUN I/O backend and starts the bridge (used by Donor-DU or unit tests).
   bool install_tun_io(std::unique_ptr<du_bap_tun_io> io);
 
-  /// Stops and detaches the TUN bridge from the BAP entity before UE/BAP teardown.
+  /// Installs (or clears) the colocated IAB-MT <-> IAB-DU IPC client and hooks RX/BH-RLF callbacks.
+  bool install_ipc_client(du_iab_ipc_client* client);
+
+  /// Applies UL-BH-Non-UP-Traffic-Mapping entries received in F1SetupResponse.
+  void apply_ul_bh_non_up_traffic_map(span<const f1ap_ul_bh_non_up_traffic_map_item> mappings);
+
+  /// Stops and detaches the TUN bridge and IPC callbacks from the BAP entity before UE/BAP teardown.
   void stop();
 
   /// F1AP Proc 34: IAB TNL Address Allocation.
@@ -104,6 +113,8 @@ private:
   std::vector<f1ap_up_tnl_address_update_item>    recorded_ul_up_tnl_addr_updates;
 
   std::unique_ptr<du_bap_tun_bridge> tun_bridge;
+  du_iab_ipc_client*                 ipc_client = nullptr;
+  std::shared_ptr<std::atomic<bool>> ipc_alive;
 };
 
 } // namespace odu

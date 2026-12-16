@@ -2774,6 +2774,47 @@ static bool validate_du_iab_unit_config(const du_high_unit_iab_config& config)
     return true;
   }
 
+  if (config.du_role == "iab_du" || config.du_role == "miab_du") {
+    if (config.bap_address > 1023U) {
+      fmt::print("Invalid iab.bap_address={}. Expected value in [0..1023].\n", config.bap_address);
+      return false;
+    }
+    if (config.donor_bap_address > 1023U || config.parent_bap_address > 1023U || config.default_ul_path_id > 1023U) {
+      fmt::print("Invalid 10-bit BAP route parameter in iab config.\n");
+      return false;
+    }
+    if (config.ipc_uds_path.empty() || config.ipc_uds_path.size() >= 108U) {
+      fmt::print("Invalid iab.ipc_uds_path='{}'. Must be non-empty and shorter than 108 bytes.\n",
+                 config.ipc_uds_path);
+      return false;
+    }
+    if (!config.bap_tun_ip_cidr.empty() && config.bap_tun_ip_cidr != "auto") {
+      const auto slash = config.bap_tun_ip_cidr.find('/');
+      if (slash == std::string::npos || slash == 0 || slash + 1 >= config.bap_tun_ip_cidr.size()) {
+        fmt::print("Invalid iab.bap_tun_ip_cidr='{}'. Expected IPv4/CIDR format or empty/auto.\n",
+                   config.bap_tun_ip_cidr);
+        return false;
+      }
+      const std::string ip_part  = config.bap_tun_ip_cidr.substr(0, slash);
+      const std::string len_part = config.bap_tun_ip_cidr.substr(slash + 1);
+      struct in_addr    addr{};
+      if (::inet_pton(AF_INET, ip_part.c_str(), &addr) != 1) {
+        fmt::print("Invalid IPv4 address in iab.bap_tun_ip_cidr='{}'.\n", config.bap_tun_ip_cidr);
+        return false;
+      }
+      unsigned    prefix_len = 0;
+      const char* len_begin  = len_part.data();
+      const char* len_end    = len_part.data() + len_part.size();
+      auto [ptr, ec]         = std::from_chars(len_begin, len_end, prefix_len, 10);
+      if (ec != std::errc{} || ptr != len_end || prefix_len < 1U || prefix_len > 32U) {
+        fmt::print("Invalid CIDR prefix length in iab.bap_tun_ip_cidr='{}'. Expected [1..32].\n",
+                   config.bap_tun_ip_cidr);
+        return false;
+      }
+    }
+    return true;
+  }
+
   if (config.bap_address < 1U || config.bap_address > 1023U) {
     fmt::print("Invalid iab.bap_address={}. Expected value in [1..1023].\n", config.bap_address);
     return false;

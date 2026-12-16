@@ -40,7 +40,14 @@ protected:
     bh_high.qos->qos.priority = qos_prio_level_t{2};
     bh_high.qos->arp_priority = arp_prio_level_t{1};
 
-    ue_req.cfg.bh_lc_config_list = {bh_low, bh_high};
+    bh_logical_channel_config bh_lcg1{};
+    bh_lcg1.lcid     = ext_lcid_t{321};
+    bh_lcg1.lc_group = ext_lcg_id_t{1};
+    bh_lcg1.qos.emplace();
+    bh_lcg1.qos->qos.priority = qos_prio_level_t{5};
+    bh_lcg1.qos->arp_priority = arp_prio_level_t{1};
+
+    ue_req.cfg.bh_lc_config_list = {bh_low, bh_high, bh_lcg1};
     this->add_ue(ue_req);
   }
 
@@ -139,4 +146,30 @@ TEST_F(scheduler_iab_bh_lc_test, schedules_ul_grant_on_iab_ext_lcg_bsr_and_zeroe
     }
   }
   EXPECT_EQ(grants_after_zero, 0U);
+}
+
+TEST_F(scheduler_iab_bh_lc_test, schedules_full_ul_grant_on_standard_short_bsr_for_bh_ext_lcg)
+{
+  this->auto_uci = true;
+  this->auto_crc = true;
+
+  // Report standard Short BSR for LCG=1 configured only as an IAB BH-RLC extended LCG (ext_lcg_id_t{1}).
+  ul_bsr_indication_message sbsr_msg{};
+  sbsr_msg.cell_index = to_du_cell_index(0);
+  sbsr_msg.ue_index   = to_du_ue_index(0);
+  sbsr_msg.crnti      = to_rnti(0x4601);
+  sbsr_msg.type       = bsr_format::SHORT_BSR;
+  sbsr_msg.reported_lcgs.push_back(ul_bsr_lcg_report{uint_to_lcg_id(1), 5000});
+  sched->handle_ul_bsr_indication(sbsr_msg);
+
+  unsigned max_pusch_tb_bytes = 0;
+  for (unsigned slot_cnt = 0; slot_cnt < 100 and max_pusch_tb_bytes <= 512U; ++slot_cnt) {
+    this->run_slot();
+    for (const auto& pusch : last_sched_result(to_du_cell_index(0))->ul.puschs) {
+      if (pusch.pusch_cfg.rnti == to_rnti(0x4601)) {
+        max_pusch_tb_bytes = std::max(max_pusch_tb_bytes, pusch.pusch_cfg.tb_size_bytes.value());
+      }
+    }
+  }
+  EXPECT_GT(max_pusch_tb_bytes, 512U) << "Short BSR on BH ext_lcg=1 must schedule a full dynamic UL grant";
 }

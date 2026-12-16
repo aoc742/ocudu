@@ -1172,11 +1172,29 @@ void logical_channel_system::handle_bsr_indication(soa::row_id ue_row_id, const 
     // update buf_st, as the actual UE BSR (buf_st) could be much bigger than the max (unbounded) S-BSR reported
     // value.
     auto it = ue_ch.lcgs.find(lcg_report.lcg_id);
-    if (it == ue_ch.lcgs.end()) {
-      // LCG-ID not configured, ignore. Should we log this?
+    if (it != ue_ch.lcgs.end()) {
+      soa::row_id   lcg_rid = it->second;
+      units::bytes& buf_st  = lc_mapper.ul_buf_st(lcg_rid);
+
+      if (msg.type == bsr_format::LONG_BSR or msg.type == bsr_format::LONG_TRUNC_BSR or
+          lcg_report.nof_bytes <= max_short_bsr or buf_st.value() <= max_short_bsr) {
+        auto prev_buf_st = buf_st.value();
+        buf_st           = units::bytes{std::min(lcg_report.nof_bytes, max_buffer_status)};
+        if (unsigned* sched_bytes_accum = lc_mapper.ul_sched_bytes_accum(lcg_rid); sched_bytes_accum != nullptr) {
+          *sched_bytes_accum = 0;
+        }
+        on_single_lcg_buf_st_update(u, it->first, lc_mapper.ul_slice_id(lcg_rid), buf_st.value(), prev_buf_st);
+      }
       continue;
     }
-    soa::row_id   lcg_rid = it->second;
+
+    // Standard Short/Long BSR can also report LCG-IDs 0..7 configured as IAB BH-RLC extended LCGs.
+    auto ext_it = ue_ch.ext_lcgs.find(ext_lcg_id_t{static_cast<uint8_t>(lcg_report.lcg_id)});
+    if (ext_it == ue_ch.ext_lcgs.end()) {
+      // LCG-ID not configured, ignore.
+      continue;
+    }
+    soa::row_id   lcg_rid = ext_it->second;
     units::bytes& buf_st  = lc_mapper.ul_buf_st(lcg_rid);
 
     if (msg.type == bsr_format::LONG_BSR or msg.type == bsr_format::LONG_TRUNC_BSR or
@@ -1186,7 +1204,7 @@ void logical_channel_system::handle_bsr_indication(soa::row_id ue_row_id, const 
       if (unsigned* sched_bytes_accum = lc_mapper.ul_sched_bytes_accum(lcg_rid); sched_bytes_accum != nullptr) {
         *sched_bytes_accum = 0;
       }
-      on_single_lcg_buf_st_update(u, it->first, lc_mapper.ul_slice_id(lcg_rid), buf_st.value(), prev_buf_st);
+      on_single_ext_lcg_buf_st_update(u, ext_it->first, lc_mapper.ul_slice_id(lcg_rid), buf_st.value(), prev_buf_st);
     }
   }
   if (srb_lcg_reported) {
@@ -1735,6 +1753,14 @@ double ue_logical_channel_repository::average_ul_bit_rate(lcg_id_t lcgid) const
   return 0.0;
 }
 
+double ue_logical_channel_repository::average_ul_bit_rate(ext_lcg_id_t lcgid) const
+{
+  if (auto rid = parent->lc_mapper.find_row_id(ue_index, lcgid); rid.has_value()) {
+    return parent->lc_mapper.avg_ul_bits_per_slot(*rid) * get_ue_row().at<ue_config_context>().slots_per_msec * 1000;
+  }
+  return 0.0;
+}
+
 void ue_logical_channel_repository::handle_dl_buffer_status_indication(lcid_t     lcid,
                                                                        unsigned   buffer_status,
                                                                        slot_point hol_toa)
@@ -1818,23 +1844,22 @@ void ue_logical_channel_repository::handle_ul_grant(units::bytes grant_size)
   reset_sr_indication();
 
   // Update estimates of logical channel bit rates.
-  auto& lcgs = get_ue_row().at<ue_ul_channel_context>().lcgs;
-  for (auto it = lcgs.begin(); it != lcgs.end() and grant_size.value() > 0; ++it) {
-    const soa::row_id lcg_rid = it->second;
+  auto& ul_ch          = get_ue_row().at<ue_ul_channel_context>();
+  auto  update_lcg_qos = [this, &grant_size](soa::row_id lcg_rid) {
     if (auto qos_rid = parent->lc_mapper.ul_qos_row(lcg_rid); not qos_rid.has_value()) {
       // This LCG is not being tracked for QoS.
-      continue;
+      return;
     }
     units::bytes& buf_st = parent->lc_mapper.ul_buf_st(lcg_rid);
     if (buf_st.value() == 0) {
       // This LCG has no data to send.
-      continue;
+      return;
     }
     unsigned* accum_bytes = parent->lc_mapper.ul_sched_bytes_accum(lcg_rid);
     ocudu_sanity_check(accum_bytes != nullptr, "QoS tracking not properly initialized for LCG");
     if (buf_st.value() <= *accum_bytes) {
       // There is no new data to send in this LCG.
-      continue;
+      return;
     }
 
     // Update scheduled bytes for this LCG.
@@ -1842,6 +1867,12 @@ void ue_logical_channel_repository::handle_ul_grant(units::bytes grant_size)
     *parent->lc_mapper.last_ul_sched_bytes(lcg_rid) += bytes_sched;
     *accum_bytes += bytes_sched;
     grant_size -= units::bytes{bytes_sched};
+  };
+  for (auto it = ul_ch.lcgs.begin(); it != ul_ch.lcgs.end() and grant_size.value() > 0; ++it) {
+    update_lcg_qos(it->second);
+  }
+  for (auto it = ul_ch.ext_lcgs.begin(); it != ul_ch.ext_lcgs.end() and grant_size.value() > 0; ++it) {
+    update_lcg_qos(it->second);
   }
 }
 

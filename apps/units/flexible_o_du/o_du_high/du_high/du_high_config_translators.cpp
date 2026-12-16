@@ -1662,6 +1662,13 @@ static odu::du_iab_config generate_du_iab_config(const du_high_unit_iab_config& 
   out.bap_tun_ifname           = cfg.bap_tun_ifname;
   out.bap_tun_ip_cidr          = cfg.bap_tun_ip_cidr;
   out.iab_tnl_ipv4_pool_prefix = cfg.iab_tnl_ipv4_pool_prefix;
+  out.ipc_uds_path             = cfg.ipc_uds_path;
+  out.ipc_wait_timeout_ms      = cfg.ipc_wait_timeout_ms;
+  out.donor_bap_address        = cfg.donor_bap_address;
+  out.parent_bap_address       = cfg.parent_bap_address;
+  out.default_ul_path_id       = cfg.default_ul_path_id;
+  out.default_ul_bh_rlc_ch     = cfg.default_ul_bh_rlc_ch;
+  out.shm_name                 = cfg.shm_name;
   return out;
 }
 

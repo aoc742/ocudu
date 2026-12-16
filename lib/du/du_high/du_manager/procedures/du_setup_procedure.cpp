@@ -285,8 +285,11 @@ async_task<f1_setup_result> du_setup_procedure::start_f1_setup_request()
   req.rrc_version      = ctxt.params.ran.rrc_version;
   req.response_timeout = ctxt.params.f1ap.f1_setup_response_timeout;
 
-  if (ctxt.params.ran.iab.role == du_iab_role::donor_du) {
-    req.bap_address = static_cast<uint16_t>(ctxt.params.ran.iab.bap_address & 0x3ffU);
+  if (ctxt.params.ran.iab.role == du_iab_role::donor_du || ctxt.params.ran.iab.role == du_iab_role::iab_du ||
+      ctxt.params.ran.iab.role == du_iab_role::miab_du) {
+    if (ctxt.params.ran.iab.bap_address != 0) {
+      req.bap_address = static_cast<uint16_t>(ctxt.params.ran.iab.bap_address & 0x3ffU);
+    }
     if (not ctxt.params.ran.iab.bap_tun_ip_cidr.empty()) {
       const auto        slash   = ctxt.params.ran.iab.bap_tun_ip_cidr.find('/');
       const std::string ip_only = (slash == std::string::npos)
@@ -294,7 +297,21 @@ async_task<f1_setup_result> du_setup_procedure::start_f1_setup_request()
                                       : ctxt.params.ran.iab.bap_tun_ip_cidr.substr(0, slash);
       if (not ip_only.empty()) {
         f1ap_transport_up_layer_address_info tnl_info{};
-        tnl_info.ipsec_tnl_address = transport_layer_address::create_from_string(ip_only);
+        const transport_layer_address        tnl_ip = transport_layer_address::create_from_string(ip_only);
+        tnl_info.ipsec_tnl_address                  = tnl_ip;
+        if (ctxt.params.ran.iab.role == du_iab_role::iab_du || ctxt.params.ran.iab.role == du_iab_role::miab_du) {
+          transport_layer_address f1u_tla = tnl_ip;
+          if (const expected<std::string> f1u_bind =
+                  ctxt.params.f1u.f1u_gw.get_du_bind_address(ctxt.params.ran.gnb_du_id);
+              f1u_bind.has_value() && !f1u_bind->empty() && *f1u_bind != "0.0.0.0" && *f1u_bind != "auto" &&
+              *f1u_bind != "127.0.0.1" && *f1u_bind != ip_only) {
+            const transport_layer_address candidate = transport_layer_address::create_from_string(*f1u_bind);
+            if (!candidate.empty()) {
+              f1u_tla = candidate;
+            }
+          }
+          tnl_info.gtp_tnl_addresses.push_back(std::move(f1u_tla));
+        }
         req.tnl_addr_info_to_add.push_back(std::move(tnl_info));
       }
     }
@@ -377,6 +394,9 @@ async_task<void> du_setup_procedure::handle_f1_setup_response(const f1_setup_res
   // Success case.
   if (resp.value().bap_address.has_value()) {
     ctxt.ue_mng.set_bap_address(*resp.value().bap_address);
+  }
+  if (not resp.value().ul_bh_non_up_traffic_map.empty()) {
+    ctxt.ue_mng.apply_ul_bh_non_up_traffic_map(resp.value().ul_bh_non_up_traffic_map);
   }
 
   // Activate respective cells.

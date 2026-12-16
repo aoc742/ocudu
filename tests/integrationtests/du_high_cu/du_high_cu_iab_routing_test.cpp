@@ -6,6 +6,8 @@
 #include "du_high_cu_test_simulator.h"
 #include "lib/cu_cp/cu_cp_impl.h"
 #include "lib/f1ap/asn1_helpers.h"
+#include "ocudu/asn1/e1ap/common.h"
+#include "ocudu/asn1/e1ap/e1ap_pdu_contents.h"
 #include "tests/test_doubles/e1ap/e1ap_cu_cp_test_messages.h"
 #include "tests/test_doubles/f1ap/f1ap_test_message_validators.h"
 #include "tests/test_doubles/f1ap/f1ap_test_messages.h"
@@ -1111,5 +1113,55 @@ TEST(du_high_cu_iab_routing_test, access_du_zero_regression_no_bap_in_f1_setup)
   EXPECT_FALSE(f1_setup_resp->bap_address_present);
 
   EXPECT_TRUE(sim.add_ue(0, to_rnti(0x4601)));
+  cu_up_stub.reset();
+}
+
+TEST(du_high_cu_iab_routing_test, child_du_binding_triggers_e1ap_proc24_to_connected_cu_up)
+{
+  thread_safe_ngap_sink         ngap_sink;
+  du_high_cu_test_simulator     sim(make_iab_donor_sim_config());
+  du_high_cu_iab_routing_helper helper(sim, ngap_sink);
+  auto                          cu_up_stub = helper.connect_cu_up();
+  ASSERT_NE(cu_up_stub, nullptr);
+  sim.start_dus();
+
+  ASSERT_TRUE(helper.run_until_bounded([&]() {
+    auto rec = helper.find_node(0x001U);
+    return rec.has_value() && rec->du_index.has_value();
+  }));
+
+  ASSERT_NO_FATAL_FAILURE(helper.attach_iab_mt_on_real_donor_du(
+      to_rnti(0x4601), uint_to_amf_ue_id(301), /*is_mobile_iab=*/false, 0x002U, ipv4_u32(10, 53, 3, 10)));
+
+  const child_cell_desc cell_2{
+      nr_cell_identity::create(gnb_id_t{411, 22}, 2U).value(),
+      2,
+      plmn_identity::test_value(),
+      7};
+  auto du_2 = helper.connect_child_du(int_to_gnb_du_id(2), "iab-du-1", 0x002U, ipv4_u32(10, 53, 3, 10), cell_2);
+
+  e1ap_message e1_msg;
+  const bool   got_proc24 = helper.run_until_bounded([&]() {
+    if (!cu_up_stub->try_pop_rx_pdu(e1_msg)) {
+      return false;
+    }
+    return e1_msg.pdu.type().value == asn1::e1ap::e1ap_pdu_c::types_opts::init_msg &&
+           e1_msg.pdu.init_msg().proc_code == ASN1_E1AP_ID_I_AB_UP_TNL_ADDRESS_UPD;
+  });
+  ASSERT_TRUE(got_proc24);
+
+  e1ap_message e1_ack;
+  e1_ack.pdu.set_successful_outcome().load_info_obj(ASN1_E1AP_ID_I_AB_UP_TNL_ADDRESS_UPD);
+  auto& ack           = e1_ack.pdu.successful_outcome().value.iab_up_tnl_address_upd_ack();
+  ack->transaction_id = e1_msg.pdu.init_msg().value.iab_up_tnl_address_upd()->transaction_id;
+  cu_up_stub->push_tx_pdu(e1_ack);
+
+  ASSERT_TRUE(helper.run_until_bounded([&]() {
+    helper.ack_all_pending_child_proc32(*du_2);
+    auto plan = helper.get_committed_plan(0x001U);
+    return plan.has_value() && !plan->bh_routing_info.empty();
+  }));
+
+  du_2.reset();
   cu_up_stub.reset();
 }

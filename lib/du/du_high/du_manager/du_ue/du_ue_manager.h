@@ -11,8 +11,13 @@
 #include "du_ue_manager_repository.h"
 #include "ocudu/adt/slotted_array.h"
 #include "ocudu/du/du_high/du_manager/du_manager.h"
+#include "ocudu/adt/span.h"
 #include "ocudu/du/du_high/du_manager/du_manager_params.h"
+#include "ocudu/f1ap/common/f1ap_iab_types.h"
 #include "ocudu/support/async/fifo_async_task_scheduler.h"
+#include <atomic>
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -84,13 +89,32 @@ public:
 
   /// Updates the DU's local 10-bit BAP address (assigned via F1 Setup / gNB-CU Config Update).
   void     set_bap_address(uint16_t bap_address);
-  uint16_t get_bap_address() const { return local_bap_address; }
+  uint16_t get_bap_address() const { return local_bap_address.load(std::memory_order_acquire); }
 
   /// Registers or clears the Donor-DU TUN bridge (for UL SDU delivery and coordinated shutdown).
   void register_bap_tun_bridge(du_bap_tun_bridge* bridge);
 
   /// Stops the Donor-DU TUN bridge and BAP TX dispatcher before UE/BAP teardown (idempotent).
   void stop_bap_tun_bridge();
+
+  /// Returns configured IPC client and DU manager executor for IAB IPC wiring.
+  du_iab_ipc_client* get_iab_ipc_client() const { return cfg.iab_ipc_client; }
+  task_executor&     get_du_mng_exec() const { return cfg.services.du_mng_exec; }
+
+  /// Registers/clears the active IPC client and optional test UL transit sink.
+  using ul_ipc_transit_sink_t = std::function<bool(uint16_t            prior_hop,
+                                                   uint16_t            next_hop,
+                                                   uint16_t            ingress_ch,
+                                                   uint16_t            egress_ch,
+                                                   uint16_t            flags,
+                                                   span<const uint8_t> pdu)>;
+  void register_iab_ipc_client(du_iab_ipc_client* client);
+  void register_ul_ipc_transit_sink(ul_ipc_transit_sink_t sink);
+
+  /// Registers/clears and dispatches F1SetupResponse UL-BH-Non-UP-Traffic-Mapping items.
+  using ul_bh_non_up_map_handler_t = std::function<void(span<const f1ap_ul_bh_non_up_traffic_map_item>)>;
+  void register_ul_bh_non_up_traffic_map_handler(ul_bh_non_up_map_handler_t handler);
+  void apply_ul_bh_non_up_traffic_map(span<const f1ap_ul_bh_non_up_traffic_map_item> mappings);
 
   /// Binds or unbinds a child/peer BAP address + BH RLC channel ID to a DU UE index for TX dispatch.
   void bind_bh_peer(bap_address_t peer_addr, bh_rlc_channel_id_t ch_id, du_ue_index_t ue_index);
@@ -125,6 +149,9 @@ private:
   void                                 sync_ue_bh_peers(du_ue_index_t ue_index);
   std::optional<bh_tx_dispatch_target> resolve_bh_tx_target(bap_address_t       next_hop,
                                                             bh_rlc_channel_id_t egress_ch) const;
+  bool                                 forward_ul_ipc_transit(bap_address_t       next_hop,
+                                                                bh_rlc_channel_id_t egress_ch,
+                                                                const byte_buffer&  pdu) const;
 
   expected<du_ue*, std::string> add_ue(const du_ue_context& ue_ctx, ue_ran_resource_configurator ue_ran_res) override;
   void                          update_crnti(du_ue_index_t ue_index, rnti_t crnti) override;
@@ -145,8 +172,12 @@ private:
   // Single BAP entity and notifiers declared before ue_db so ~du_ue_manager() destroys all UE BH-RLC bearers
   // and adapters before destroying bap_ent and bap_notifiers.
   struct du_bap_notifiers;
-  uint16_t                          local_bap_address = 1;
+  std::atomic<uint16_t>             local_bap_address{1};
   du_bap_tun_bridge*                tun_bridge        = nullptr;
+  std::atomic<du_iab_ipc_client*>   ipc_client{nullptr};
+  mutable std::mutex                ipc_hook_mutex;
+  ul_ipc_transit_sink_t             ul_ipc_transit_sink;
+  ul_bh_non_up_map_handler_t        ul_bh_non_up_map_handler;
   mutable std::mutex                peer_map_mutex;
   std::vector<bh_peer_binding>      bh_peer_bindings;
   std::unique_ptr<du_bap_notifiers> bap_notifiers;

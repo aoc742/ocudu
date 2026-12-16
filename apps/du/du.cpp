@@ -30,7 +30,9 @@
 #include "du_appconfig_translators.h"
 #include "du_appconfig_validators.h"
 #include "du_appconfig_yaml_writer.h"
+#include "lib/du/du_high/iab/du_iab_ipc_client.h"
 #include "ocudu/adt/format.h"
+#include <arpa/inet.h>
 #include "ocudu/adt/scope_exit.h"
 #include "ocudu/du/du_high/du_high_clock_controller.h"
 #include "ocudu/du/du_operation_controller.h"
@@ -322,6 +324,65 @@ int main(int argc, char** argv)
   // retried.
   o_du_app_unit->get_o_du_high_unit_config().du_high_cfg.config.retry_f1c_connection = du_cfg.f1ap_cfg.retry_connection;
 
+  // Colocated IAB-DU / mIAB-DU dynamic MT_READY pre-bind handshake before creating F1-C / F1-U gateways.
+  std::unique_ptr<odu::du_iab_ipc_client> iab_ipc_client;
+  auto& du_high_cfg = o_du_app_unit->get_o_du_high_unit_config().du_high_cfg.config;
+  if (du_high_cfg.iab.du_role == "iab_du" || du_high_cfg.iab.du_role == "miab_du") {
+    iab_ipc_client = std::make_unique<odu::du_iab_ipc_client>(du_high_cfg.iab.ipc_uds_path, gnb_logger);
+    iab_ipc_mt_ready_t mt_ready{};
+    const auto         wait_timeout = std::chrono::milliseconds(du_high_cfg.iab.ipc_wait_timeout_ms);
+    if (!iab_ipc_client->connect_and_wait_mt_ready(
+            wait_timeout, []() { return is_app_running.load(); }, mt_ready)) {
+      if (!is_app_running.load()) {
+        return 0;
+      }
+      report_error("Failed waiting for colocated IAB-MT MT_READY on UDS '{}'\n", du_high_cfg.iab.ipc_uds_path);
+    }
+    if (mt_ready.has_ipv4 == 0 || mt_ready.f1c_ipv4_be == 0) {
+      report_error("IAB-MT MT_READY missing valid IPv4 address for dynamic F1 bind\n");
+    }
+
+    char f1c_ip_buf[INET_ADDRSTRLEN] = {};
+    if (::inet_ntop(AF_INET, &mt_ready.f1c_ipv4_be, f1c_ip_buf, sizeof(f1c_ip_buf)) == nullptr) {
+      report_error("Failed to format MT_READY F1-C IPv4 address\n");
+    }
+    const uint32_t f1u_be                    = mt_ready.f1u_ipv4_be != 0 ? mt_ready.f1u_ipv4_be : mt_ready.f1c_ipv4_be;
+    char           f1u_ip_buf[INET_ADDRSTRLEN] = {};
+    if (::inet_ntop(AF_INET, &f1u_be, f1u_ip_buf, sizeof(f1u_ip_buf)) == nullptr) {
+      report_error("Failed to format MT_READY F1-U IPv4 address\n");
+    }
+
+    const std::string f1c_ip(f1c_ip_buf);
+    const std::string f1u_ip(f1u_ip_buf);
+
+    du_cfg.f1ap_cfg.bind_addresses = {f1c_ip};
+    if (du_cfg.f1u_cfg.f1u_sockets.f1u_socket_cfg.empty()) {
+      du_cfg.f1u_cfg.f1u_sockets.f1u_socket_cfg.emplace_back();
+    }
+    for (auto& sock_cfg : du_cfg.f1u_cfg.f1u_sockets.f1u_socket_cfg) {
+      sock_cfg.bind_addr = f1u_ip;
+    }
+
+    du_high_cfg.iab.bap_address          = mt_ready.bap_address;
+    du_high_cfg.iab.bap_tun_ip_cidr      = f1c_ip + "/24";
+    du_high_cfg.iab.donor_bap_address    = mt_ready.donor_bap_address;
+    du_high_cfg.iab.parent_bap_address   = mt_ready.parent_bap_address;
+    du_high_cfg.iab.default_ul_path_id   = mt_ready.default_ul_path_id;
+    du_high_cfg.iab.default_ul_bh_rlc_ch = mt_ready.default_ul_bh_rlc_ch;
+    du_high_cfg.iab.shm_name             = mt_ready.shm_name;
+    o_du_app_unit->get_o_du_high_unit_config().iab_ipc_client = iab_ipc_client.get();
+
+    if (!iab_ipc_client->send_du_ready(static_cast<uint64_t>(du_high_cfg.gnb_du_id), mt_ready.bap_address, 0)) {
+      report_error("Failed to send DU_READY over IAB IPC\n");
+    }
+    gnb_logger.info("IAB-DU dynamic bind ready: f1c={}, f1u={}, bap=0x{:03x}, donor=0x{:03x}, parent=0x{:03x}",
+                    f1c_ip,
+                    f1u_ip,
+                    mt_ready.bap_address,
+                    mt_ready.donor_bap_address,
+                    mt_ready.parent_bap_address);
+  }
+
   // Instantiate F1-C client gateway.
   // In test mode, bypass the SCTP connection and use a stub CU-CP that auto-responds to F1AP procedures.
   std::unique_ptr<odu::f1c_connection_client> f1c_gw;
@@ -479,6 +540,10 @@ int main(int argc, char** argv)
 
   // Stop DU activity
   du_inst.get_operation_controller().stop();
+
+  if (iab_ipc_client) {
+    iab_ipc_client->stop();
+  }
 
   metrics_mngr.stop();
 

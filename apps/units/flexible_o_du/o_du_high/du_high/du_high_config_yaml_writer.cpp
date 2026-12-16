@@ -1252,6 +1252,8 @@ static YAML::Node build_du_high_iab_section(const du_high_unit_iab_config& confi
   node["bap_tun_ifname"]           = config.bap_tun_ifname;
   node["bap_tun_ip_cidr"]          = config.bap_tun_ip_cidr;
   node["iab_tnl_ipv4_pool_prefix"] = config.iab_tnl_ipv4_pool_prefix;
+  node["ipc_uds_path"]             = config.ipc_uds_path;
+  node["ipc_wait_timeout_ms"]      = config.ipc_wait_timeout_ms;
   return node;
 }
 

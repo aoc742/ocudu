@@ -5,6 +5,7 @@
 
 #include "du_ue_manager.h"
 #include "../../iab/du_bap_tun_bridge.h"
+#include "../../iab/du_iab_ipc_client.h"
 #include "../procedures/du_ue_reset_procedure.h"
 #include "../procedures/du_ue_ric_configuration_procedure.h"
 #include "../procedures/ue_configuration_procedure.h"
@@ -15,7 +16,9 @@
 #include "ocudu/support/async/async_no_op_task.h"
 #include "ocudu/support/async/coroutine.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cstring>
 
 using namespace ocudu;
 using namespace odu;
@@ -58,6 +61,7 @@ struct du_ue_manager::du_bap_notifiers {
       std::optional<du_ue_manager::bh_tx_dispatch_target> target =
           ue_mng.resolve_bh_tx_target(next_hop, egress_ch);
       if (!target.has_value() || !is_du_ue_index_valid(target->ue_idx) || target->slot == nullptr) {
+        (void)ue_mng.forward_ul_ipc_transit(next_hop, egress_ch, pdu);
         return;
       }
       const du_ue_index_t ue_idx = target->ue_idx;
@@ -93,7 +97,8 @@ du_ue_manager::du_ue_manager(du_manager_params&              cfg_,
   cell_mng(cell_mng_),
   metrics(metrics_),
   logger(ocudulog::fetch_basic_logger("DU-MNG")),
-  f1u_teid_pool(cfg.f1u.f1u_teid_allocator)
+  f1u_teid_pool(cfg.f1u.f1u_teid_allocator),
+  ipc_client(cfg.iab_ipc_client)
 {
   // Initialize a control loop for all UE indexes.
   const size_t max_number_of_pending_procedures = 16U;
@@ -380,10 +385,11 @@ void du_ue_manager::update_crnti(du_ue_index_t ue_index, rnti_t crnti)
 
 void du_ue_manager::set_bap_address(uint16_t bap_address)
 {
-  local_bap_address = static_cast<uint16_t>(bap_address & 0x3ffU);
+  const uint16_t masked = static_cast<uint16_t>(bap_address & 0x3ffU);
+  local_bap_address.store(masked, std::memory_order_release);
   if (bap_ent != nullptr) {
     bap_entity_config_t cfg_upd = bap_ent->config();
-    cfg_upd.local_bap_address   = bap_address_t{local_bap_address};
+    cfg_upd.local_bap_address   = bap_address_t{masked};
     bap_ent->configure(cfg_upd);
   }
 }
@@ -396,7 +402,7 @@ bap_entity* du_ue_manager::get_bap_entity()
       bap_notifiers->rx.connect(tun_bridge);
     }
     bap_entity_config_t bap_cfg{};
-    bap_cfg.local_bap_address = bap_address_t{local_bap_address};
+    bap_cfg.local_bap_address = bap_address_t{local_bap_address.load(std::memory_order_acquire)};
     bap_cfg.role = (cfg.ran.iab.role == du_iab_role::donor_du) ? bap_node_role_t::donor_du : bap_node_role_t::iab_du;
     bap_ent      = std::make_unique<bap_entity>(bap_cfg, bap_notifiers->rx, bap_notifiers->tx);
   }
@@ -417,9 +423,92 @@ void du_ue_manager::stop_bap_tun_bridge()
     bap_notifiers->rx.disconnect();
     bap_notifiers->tx.stop();
   }
+  ipc_client.store(nullptr, std::memory_order_release);
+  {
+    std::lock_guard<std::mutex> lock(ipc_hook_mutex);
+    ul_ipc_transit_sink      = {};
+    ul_bh_non_up_map_handler = {};
+  }
   if (tun_bridge != nullptr) {
     tun_bridge->stop();
   }
+}
+
+void du_ue_manager::register_iab_ipc_client(du_iab_ipc_client* client)
+{
+  ipc_client.store(client, std::memory_order_release);
+}
+
+void du_ue_manager::register_ul_ipc_transit_sink(ul_ipc_transit_sink_t sink)
+{
+  std::lock_guard<std::mutex> lock(ipc_hook_mutex);
+  ul_ipc_transit_sink = std::move(sink);
+}
+
+void du_ue_manager::register_ul_bh_non_up_traffic_map_handler(ul_bh_non_up_map_handler_t handler)
+{
+  std::lock_guard<std::mutex> lock(ipc_hook_mutex);
+  ul_bh_non_up_map_handler = std::move(handler);
+}
+
+void du_ue_manager::apply_ul_bh_non_up_traffic_map(span<const f1ap_ul_bh_non_up_traffic_map_item> mappings)
+{
+  ul_bh_non_up_map_handler_t handler;
+  {
+    std::lock_guard<std::mutex> lock(ipc_hook_mutex);
+    handler = ul_bh_non_up_map_handler;
+  }
+  if (handler) {
+    handler(mappings);
+  }
+}
+
+bool du_ue_manager::forward_ul_ipc_transit(bap_address_t       next_hop,
+                                           bh_rlc_channel_id_t egress_ch,
+                                           const byte_buffer&  pdu) const
+{
+  if (cfg.ran.iab.role != du_iab_role::iab_du && cfg.ran.iab.role != du_iab_role::miab_du) {
+    return false;
+  }
+  if (pdu.empty() || pdu.length() > IAB_IPC_MAX_PDU_BYTES) {
+    return false;
+  }
+
+  du_iab_ipc_client*    client = ipc_client.load(std::memory_order_acquire);
+  ul_ipc_transit_sink_t sink;
+  if (client == nullptr) {
+    std::lock_guard<std::mutex> lock(ipc_hook_mutex);
+    sink = ul_ipc_transit_sink;
+    if (!sink) {
+      return false;
+    }
+  }
+
+  std::array<uint8_t, IAB_IPC_MAX_PDU_BYTES> linear_pdu{};
+  size_t                                     offset = 0;
+  for (span<const uint8_t> seg : pdu.segments()) {
+    if (offset + seg.size() > linear_pdu.size()) {
+      return false;
+    }
+    std::memcpy(linear_pdu.data() + offset, seg.data(), seg.size());
+    offset += seg.size();
+  }
+
+  const uint16_t local_bap = local_bap_address.load(std::memory_order_acquire);
+  if (client != nullptr) {
+    return client->push_du_to_mt(local_bap,
+                                 next_hop.value(),
+                                 0,
+                                 egress_ch.value(),
+                                 IAB_SHM_FLAG_PRE_ROUTED,
+                                 span<const uint8_t>(linear_pdu.data(), offset));
+  }
+  return sink(local_bap,
+              next_hop.value(),
+              0,
+              egress_ch.value(),
+              IAB_SHM_FLAG_PRE_ROUTED,
+              span<const uint8_t>(linear_pdu.data(), offset));
 }
 
 void du_ue_manager::bind_bh_peer(bap_address_t peer_addr, bh_rlc_channel_id_t ch_id, du_ue_index_t ue_index)

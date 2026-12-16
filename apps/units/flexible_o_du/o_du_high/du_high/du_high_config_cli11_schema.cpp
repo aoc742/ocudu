@@ -3170,9 +3170,9 @@ static void configure_cli11_du_iab_args(CLI::App& app, du_high_unit_iab_config& 
   add_option(app, "--du_role", iab_params.du_role, "DU IAB role {access_du, donor_du, iab_du, miab_du}")
       ->capture_default_str()
       ->check(CLI::IsMember({"access_du", "donor_du", "iab_du", "miab_du"}));
-  add_option(app, "--bap_address", iab_params.bap_address, "10-bit BAP address for this DU (1..1023)")
+  add_option(app, "--bap_address", iab_params.bap_address, "10-bit BAP address for this DU (1..1023, 0=auto)")
       ->capture_default_str()
-      ->range(1, 1023);
+      ->range(0, 1023);
   add_option(app,
              "--bap_tun_ifname",
              iab_params.bap_tun_ifname,
@@ -3187,6 +3187,27 @@ static void configure_cli11_du_iab_args(CLI::App& app, du_high_unit_iab_config& 
              "--iab_tnl_ipv4_pool_prefix",
              iab_params.iab_tnl_ipv4_pool_prefix,
              "Dotted IPv4 prefix for IAB TNL address pool allocation")
+      ->capture_default_str();
+  add_option(app,
+             "--ipc_uds_path",
+             iab_params.ipc_uds_path,
+             "Unix domain socket path for colocated IAB-MT <-> IAB-DU IPC control channel")
+      ->capture_default_str();
+  add_option(app,
+             "--ipc_wait_timeout_ms",
+             iab_params.ipc_wait_timeout_ms,
+             "Timeout waiting for IAB-MT MT_READY over IPC in milliseconds")
+      ->capture_default_str();
+  add_option(app, "--donor_bap_address", iab_params.donor_bap_address, "10-bit Donor-DU BAP address")
+      ->capture_default_str()
+      ->range(0, 1023);
+  add_option(app, "--parent_bap_address", iab_params.parent_bap_address, "10-bit serving parent DU BAP address")
+      ->capture_default_str()
+      ->range(0, 1023);
+  add_option(app, "--default_ul_path_id", iab_params.default_ul_path_id, "10-bit default UL BAP path ID")
+      ->capture_default_str()
+      ->range(0, 1023);
+  add_option(app, "--default_ul_bh_rlc_ch", iab_params.default_ul_bh_rlc_ch, "16-bit default UL BH-RLC channel ID")
       ->capture_default_str();
 }
 

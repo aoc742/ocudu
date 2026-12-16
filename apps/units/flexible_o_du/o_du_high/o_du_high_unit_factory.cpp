@@ -179,6 +179,7 @@ static o_du_high_metrics build_o_du_high_metrics(const o_du_high_unit_config&   
 static odu::o_du_high_dependencies build_o_du_high_dependencies(const o_du_high_unit_dependencies& dependencies,
                                                                 odu::du_metrics_notifier*          du_notifier,
                                                                 rlc_metrics_notifier*              rlc_notifier,
+                                                                odu::du_iab_ipc_client*            iab_ipc_client,
                                                                 bool                               is_e2_enabled)
 {
   return odu::o_du_high_dependencies{
@@ -195,7 +196,8 @@ static odu::o_du_high_dependencies build_o_du_high_dependencies(const o_du_high_
                                                       .rlc_p                   = &dependencies.rlc_p,
                                                       .f1_setup_notifier       = nullptr,
                                                       .ntn_doppler_handler     = dependencies.ntn_doppler_handler,
-                                                      .phy_cell_op_controllers = {}},
+                                                      .phy_cell_op_controllers = {},
+                                                      .iab_ipc_client          = iab_ipc_client},
       .e2_client          = is_e2_enabled ? &dependencies.e2_client_handler : nullptr,
       .e2_du_metric_iface = is_e2_enabled ? &dependencies.e2_metric_connectors.get_e2_metrics_interface(0) : nullptr};
 }
@@ -283,13 +285,19 @@ o_du_high_unit ocudu::make_o_du_high_unit(const o_du_high_unit_config&       o_d
   // Create the DU high metrics.
   o_du_high_metrics metrics = build_o_du_high_metrics(o_du_high_unit_cfg, dependencies);
 
+  odu::du_iab_ipc_client* ipc_client =
+      dependencies.iab_ipc_client != nullptr ? dependencies.iab_ipc_client : o_du_high_unit_cfg.iab_ipc_client;
+
   // Create the O-DU high.
   std::unique_ptr<odu::o_du_high> o_du_hi = odu::make_o_du_high(
       odu::o_du_high_config{.du_hi              = std::move(du_hi_cfg),
                             .e2ap_cfg           = create_e2ap_config(o_du_high_unit_cfg),
                             .is_rt_mode_enabled = o_du_high_unit_cfg.fapi_cfg.is_rt_mode_enabled},
-      build_o_du_high_dependencies(
-          dependencies, metrics.du_notifier, metrics.rlc_notifier, o_du_high_unit_cfg.e2_cfg.base_cfg.enable_unit_e2));
+      build_o_du_high_dependencies(dependencies,
+                                   metrics.du_notifier,
+                                   metrics.rlc_notifier,
+                                   ipc_client,
+                                   o_du_high_unit_cfg.e2_cfg.base_cfg.enable_unit_e2));
   report_error_if_not(o_du_hi, "Invalid O-DU high");
 
   // Build the application unit commands.

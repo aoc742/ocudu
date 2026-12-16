@@ -1045,6 +1045,9 @@ public:
   /// \brief Average UL bit rate, in bps, for a given LCG-ID.
   double average_ul_bit_rate(lcg_id_t lcgid) const;
 
+  /// \brief Average UL bit rate, in bps, for a given extended LCG-ID.
+  double average_ul_bit_rate(ext_lcg_id_t lcgid) const;
+
   /// \brief Returns the HOL time-of-arrival for a given LCID.
   slot_point hol_toa(lcid_t lcid) const
   {

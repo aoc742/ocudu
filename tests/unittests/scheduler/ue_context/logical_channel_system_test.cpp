@@ -1301,3 +1301,77 @@ TEST_F(ul_harq_mode_logical_channel_system_test, a_restriction_after_an_unrestri
   ASSERT_TRUE(ue_lchs.select_ul_grant(drb_slice).restrictions.harq_mode.has_value());
   EXPECT_EQ(*ue_lchs.select_ul_grant(drb_slice).restrictions.harq_mode, ul_harq_mode::mode_b);
 }
+
+TEST(iab_ext_lcg_bsr_logical_channel_system_test, standard_short_and_long_bsr_update_bh_ext_lcg)
+{
+  logical_channel_system      lch_sys;
+  logical_channel_config_pool pool;
+
+  std::vector<logical_channel_config> legacy_lcs{
+      config_helpers::create_default_logical_channel_config(LCID_SRB1),
+  };
+  bh_logical_channel_config bh_lc{};
+  bh_lc.lcid     = ext_lcid_t{320};
+  bh_lc.lc_group = ext_lcg_id_t{1};
+  bh_lc.qos.emplace();
+  bh_lc.qos->qos.priority            = qos_prio_level_t{5};
+  bh_lc.qos->arp_priority            = arp_prio_level_t{1};
+  bh_lc.qos->gbr_qos_info.emplace();
+  bh_lc.qos->gbr_qos_info->gbr_dl    = 1000000;
+  bh_lc.qos->gbr_qos_info->max_br_dl = 2000000;
+  bh_lc.qos->gbr_qos_info->gbr_ul    = 1000000;
+  bh_lc.qos->gbr_qos_info->max_br_ul = 2000000;
+  bh_lc.qos->qos.average_window_ms   = 100;
+
+  auto cfg_ptr = pool.create(legacy_lcs, std::array<bh_logical_channel_config, 1>{bh_lc});
+  auto ue_lchs = lch_sys.create_ue(to_du_ue_index(0), subcarrier_spacing::kHz30, cfg_ptr);
+
+  const ran_slice_id_t bh_slice = ran_slice_id_t{1};
+  ue_lchs.set_lcg_ran_slice(uint_to_lcg_id(0), SRB_RAN_SLICE_ID);
+  ue_lchs.set_lcg_ran_slice(ext_lcg_id_t{1}, bh_slice);
+
+  EXPECT_FALSE(ue_lchs.is_configured(uint_to_lcg_id(1)));
+  EXPECT_EQ(ue_lchs.ul_pending_bytes(), 0U);
+  EXPECT_FALSE(ue_lchs.has_pending_ul_bytes(bh_slice));
+
+  // Standard Short BSR reporting legacy LCG=1 must update BH ext_lcg=1.
+  ue_lchs.handle_bsr_indication(make_sbsr(uint_to_lcg_id(1), 5000));
+  EXPECT_GT(ue_lchs.pending_bytes(ext_lcg_id_t{1}), 5000U);
+  EXPECT_EQ(ue_lchs.ul_pending_bytes(), ue_lchs.pending_bytes(ext_lcg_id_t{1}));
+  EXPECT_EQ(ue_lchs.ul_pending_bytes(bh_slice), ue_lchs.pending_bytes(ext_lcg_id_t{1}));
+  EXPECT_TRUE(ue_lchs.has_ul_pending_bytes());
+  EXPECT_TRUE(ue_lchs.has_pending_ul_bytes(bh_slice));
+  EXPECT_EQ(lch_sys.get_ues_with_ul_pending_data(bh_slice).count(), 1U);
+
+  // handle_ul_grant updates QoS accounting (last_ul_sched_bytes & ul_sched_bytes_accum) for GBR ext_lcg.
+  // With buf_st=5000: grant(1500) accounts 1500 bytes (accum=1500). On slot_indication, fast-start avg = 1500B/slot.
+  ue_lchs.handle_ul_grant(units::bytes{1500});
+  lch_sys.slot_indication();
+  const double rate_after_first = ue_lchs.average_ul_bit_rate(ext_lcg_id_t{1});
+  EXPECT_DOUBLE_EQ(rate_after_first, 1500.0 * 8.0 * 2.0 * 1000.0);
+
+  // Subsequent grants without a fresh BSR are capped at remaining buf_st - ul_sched_bytes_accum (5000 - 1500 = 3500),
+  // and a third grant sees accum == buf_st so adds 0 extra bytes.
+  ue_lchs.handle_ul_grant(units::bytes{4000});
+  ue_lchs.handle_ul_grant(units::bytes{1000});
+  lch_sys.slot_indication();
+  const double rate_after_clamped = ue_lchs.average_ul_bit_rate(ext_lcg_id_t{1});
+  EXPECT_GT(rate_after_clamped, rate_after_first);
+  // exp_average_fast_start uses step-2 weight 1/2: avg = 0.5 * 1500 + 0.5 * 3500 = 2500B -> 40 Mbps (not 52 Mbps).
+  EXPECT_DOUBLE_EQ(rate_after_clamped, 2500.0 * 8.0 * 2.0 * 1000.0);
+
+  // Standard Long BSR updating LCG=1 to 180000 (> max_short_bsr) resets ul_sched_bytes_accum to 0, then 0 clears it.
+  ue_lchs.handle_bsr_indication(make_lbsr(uint_to_lcg_id(1), 180000));
+  EXPECT_GT(ue_lchs.pending_bytes(ext_lcg_id_t{1}), 180000U);
+  EXPECT_EQ(ue_lchs.ul_pending_bytes(bh_slice), ue_lchs.pending_bytes(ext_lcg_id_t{1}));
+
+  ue_lchs.handle_ul_grant(units::bytes{2000});
+  lch_sys.slot_indication();
+  EXPECT_NE(ue_lchs.average_ul_bit_rate(ext_lcg_id_t{1}), rate_after_clamped);
+
+  ue_lchs.handle_bsr_indication(make_lbsr(uint_to_lcg_id(1), 0));
+  EXPECT_EQ(ue_lchs.pending_bytes(ext_lcg_id_t{1}), 0U);
+  EXPECT_EQ(ue_lchs.ul_pending_bytes(), 0U);
+  EXPECT_EQ(ue_lchs.ul_pending_bytes(bh_slice), 0U);
+  EXPECT_FALSE(ue_lchs.has_pending_ul_bytes(bh_slice));
+}

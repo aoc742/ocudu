@@ -132,7 +132,8 @@ du_high_impl::du_high_impl(const du_high_configuration& config_, const du_high_d
                          cfg.metrics.enable_du_proc},
                         cfg.test_cfg,
                         {cfg.ntn, dependencies.ntn_doppler_handler},
-                        cfg.ran.iab.iab_tnl_ipv4_pool_prefix});
+                        cfg.ran.iab.iab_tnl_ipv4_pool_prefix,
+                        dependencies.iab_ipc_client});
 
   // Connect Layer<->DU manager adapters.
   adapters->connect(*du_mng, *mac);

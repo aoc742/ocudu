@@ -42,15 +42,24 @@ class f1u_du_gateway;
 class du_metrics_notifier;
 
 /// IAB role of this DU instance (TS 38.401 / TS 38.473).
+class du_iab_ipc_client;
+
 enum class du_iab_role : uint8_t { access_du = 0, donor_du, iab_du, miab_du };
 
 /// DU-level IAB BAP adaptation and backhaul TNL configuration.
 struct du_iab_config {
   du_iab_role role                     = du_iab_role::access_du;
-  uint16_t    bap_address              = 0x001; // Used when role == donor_du
+  uint16_t    bap_address              = 0x001; // Used when role == donor_du / iab_du / miab_du
   std::string bap_tun_ifname           = "ocudubap0";
   std::string bap_tun_ip_cidr          = "10.53.3.1/24";
   std::string iab_tnl_ipv4_pool_prefix = "10.53.3.";
+  std::string ipc_uds_path             = "/run/iab-ipc/iab_ctrl.sock";
+  unsigned    ipc_wait_timeout_ms      = 120000;
+  uint16_t    donor_bap_address        = 0;
+  uint16_t    parent_bap_address       = 0;
+  uint16_t    default_ul_path_id       = 0;
+  uint16_t    default_ul_bh_rlc_ch     = 1;
+  std::string shm_name;
 };
 
 /// RAN-specific parameters of the DU-high.
@@ -139,6 +148,8 @@ struct du_high_dependencies {
   /// the controller of cell index i to the MAC as mac_cell_creation_request.phy_cell_op_controller, so MAC cell
   /// start/stop drives the PHY. The DU aborts its setup when a cell has no controller.
   std::vector<phy_cell_operation_controller*> phy_cell_op_controllers;
+  /// Optional IAB-MT <-> IAB-DU IPC client (non-owning; must outlive DU-high when set).
+  du_iab_ipc_client* iab_ipc_client = nullptr;
 };
 
 } // namespace odu

@@ -57,6 +57,21 @@ bap_ip_addr_t to_bap_ip_addr(const f1ap_iab_tnl_address& tnl)
   return {};
 }
 
+bap_non_up_traffic_type_t to_bap_non_up_traffic_type(f1ap_non_up_traffic_type type)
+{
+  switch (type) {
+    case f1ap_non_up_traffic_type::ue_associated:
+      return bap_non_up_traffic_type_t::f1ap_ue_associated;
+    case f1ap_non_up_traffic_type::non_ue_associated:
+      return bap_non_up_traffic_type_t::f1ap_non_ue_associated;
+    case f1ap_non_up_traffic_type::non_f1:
+      return bap_non_up_traffic_type_t::non_f1;
+    case f1ap_non_up_traffic_type::bap_ctrl_pdu:
+      return bap_non_up_traffic_type_t::all;
+  }
+  return bap_non_up_traffic_type_t::all;
+}
+
 } // namespace
 
 du_iab_manager::du_iab_manager(const du_iab_config&    cfg_,
@@ -67,7 +82,8 @@ du_iab_manager::du_iab_manager(const du_iab_config&    cfg_,
   cfg(cfg_),
   ue_mng(ue_mng_),
   logger(logger_),
-  ipv4_pool_prefix(!pool_prefix_override.empty() ? std::move(pool_prefix_override) : cfg.iab_tnl_ipv4_pool_prefix)
+  ipv4_pool_prefix(!pool_prefix_override.empty() ? std::move(pool_prefix_override) : cfg.iab_tnl_ipv4_pool_prefix),
+  ipc_alive(std::make_shared<std::atomic<bool>>(true))
 {
   ue_mng.set_bap_address(cfg.bap_address);
   if (bap_entity* bap = ue_mng.get_bap_entity(); bap != nullptr) {
@@ -75,7 +91,27 @@ du_iab_manager::du_iab_manager(const du_iab_config&    cfg_,
     bap_cfg.local_bap_address   = bap_address_t{static_cast<uint16_t>(cfg.bap_address & 0x3ffU)};
     bap_cfg.role = (cfg.role == du_iab_role::donor_du) ? bap_node_role_t::donor_du : bap_node_role_t::iab_du;
     bap->configure(bap_cfg);
+
+    if ((cfg.role == du_iab_role::iab_du || cfg.role == du_iab_role::miab_du) && cfg.donor_bap_address != 0 &&
+        cfg.parent_bap_address != 0) {
+      const bap_routing_id_t default_rid{bap_address_t{cfg.donor_bap_address}, bap_path_id_t{cfg.default_ul_path_id}};
+      const bap_address_t       default_nh{cfg.parent_bap_address};
+      const bh_rlc_channel_id_t default_ch{cfg.default_ul_bh_rlc_ch != 0 ? cfg.default_ul_bh_rlc_ch : uint16_t{1}};
+      if (default_rid.is_valid() && is_valid_bap_address(default_nh)) {
+        bap_cfg.default_ul_routing_id = default_rid;
+        bap_cfg.default_ul_next_hop   = default_nh;
+        bap_cfg.default_ul_bh_rlc_ch  = default_ch;
+        bap->configure(bap_cfg);
+        if (bap->add_or_update_route(default_rid, default_nh)) {
+          routes_by_id[route_key{default_rid.bap_address.value(), default_rid.path_id.value()}] = default_nh.value();
+        }
+        bap->set_default_ul(default_rid, default_nh, default_ch);
+      }
+    }
   }
+
+  ue_mng.register_ul_bh_non_up_traffic_map_handler(
+      [this](span<const f1ap_ul_bh_non_up_traffic_map_item> mappings) { apply_ul_bh_non_up_traffic_map(mappings); });
 
   if (cfg.role == du_iab_role::donor_du) {
     // Always reserve .1 (ocudubap0 local address) and the configured TUN host octet from the TNL pool.
@@ -92,6 +128,10 @@ du_iab_manager::du_iab_manager(const du_iab_config&    cfg_,
       if (io != nullptr) {
         (void)install_tun_io(std::move(io));
       }
+    }
+  } else if (cfg.role == du_iab_role::iab_du || cfg.role == du_iab_role::miab_du) {
+    if (du_iab_ipc_client* client = ue_mng.get_iab_ipc_client(); client != nullptr) {
+      (void)install_ipc_client(client);
     }
   }
 }
@@ -123,8 +163,136 @@ bool du_iab_manager::install_tun_io(std::unique_ptr<du_bap_tun_io> io)
   return tun_bridge->start();
 }
 
+bool du_iab_manager::install_ipc_client(du_iab_ipc_client* client)
+{
+  if (ipc_client != nullptr) {
+    ipc_client->set_rx_pdu_callback({});
+    ipc_client->set_bh_rlf_callback({});
+    ipc_client = nullptr;
+  }
+
+  ipc_client = client;
+  ue_mng.register_iab_ipc_client(client);
+
+  if (client == nullptr) {
+    return true;
+  }
+
+  bap_entity* bap = ue_mng.get_bap_entity();
+  if (bap == nullptr) {
+    return false;
+  }
+
+  ipc_alive->store(true, std::memory_order_release);
+  auto alive_token = ipc_alive;
+
+  client->set_rx_pdu_callback([this, alive_token](uint16_t            prior_hop_bap,
+                                                  uint16_t            ingress_ch,
+                                                  uint16_t            next_hop_bap,
+                                                  uint16_t            egress_ch,
+                                                  uint16_t            flags,
+                                                  span<const uint8_t> pdu) {
+    (void)next_hop_bap;
+    (void)egress_ch;
+    (void)flags;
+    if (!alive_token->load(std::memory_order_acquire)) {
+      return;
+    }
+    expected<byte_buffer> bb = byte_buffer::create(pdu);
+    if (!bb.has_value()) {
+      logger.warning("IAB IPC: failed to allocate byte_buffer for RX PDU (len={})", pdu.size());
+      return;
+    }
+    if (!ue_mng.get_du_mng_exec().execute([this, alive_token, prior_hop_bap, ingress_ch, pkt = std::move(bb.value())]() mutable {
+          if (!alive_token->load(std::memory_order_acquire)) {
+            return;
+          }
+          if (bap_entity* ent = ue_mng.get_bap_entity(); ent != nullptr) {
+            ent->handle_rx_pdu(bap_address_t{prior_hop_bap}, bh_rlc_channel_id_t{ingress_ch}, std::move(pkt));
+          }
+        })) {
+      logger.warning("IAB IPC: dropped MT->DU BAP RX PDU because DU manager executor queue is full");
+    }
+  });
+
+  client->set_bh_rlf_callback([this, alive_token](const iab_ipc_bh_rlf_event_t& ev) {
+    if (!alive_token->load(std::memory_order_acquire)) {
+      return;
+    }
+    if (!ue_mng.get_du_mng_exec().execute([this, alive_token, ev]() {
+          if (!alive_token->load(std::memory_order_acquire)) {
+            return;
+          }
+          bap_entity* ent = ue_mng.get_bap_entity();
+          if (ent == nullptr) {
+            return;
+          }
+          const bap_address_t parent{ev.parent_bap_address};
+          if (!is_valid_bap_address(parent)) {
+            return;
+          }
+          if (ev.state == IAB_IPC_BH_RLF_DETECTED) {
+            ent->trigger_bh_rlf(parent);
+          } else {
+            ent->trigger_bh_rlf_recovery(parent);
+          }
+        })) {
+      logger.warning("IAB IPC: failed to dispatch BH RLF event because DU manager executor queue is full");
+    }
+  });
+
+  return true;
+}
+
+void du_iab_manager::apply_ul_bh_non_up_traffic_map(span<const f1ap_ul_bh_non_up_traffic_map_item> mappings)
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  bap_entity*                 bap = ue_mng.get_bap_entity();
+  if (bap == nullptr) {
+    return;
+  }
+
+  for (const auto& item : mappings) {
+    if (!item.bh_info.bap_routing_id.has_value() || item.bh_info.egress_bh_rlc_ch_list.empty()) {
+      continue;
+    }
+    const bap_routing_id_t rid{bap_address_t{item.bh_info.bap_routing_id->bap_address},
+                               bap_path_id_t{item.bh_info.bap_routing_id->bap_path_id}};
+    const bap_address_t       nh{item.bh_info.egress_bh_rlc_ch_list.front().next_hop_bap_address};
+    const bh_rlc_channel_id_t ch{item.bh_info.egress_bh_rlc_ch_list.front().bh_rlc_ch_id};
+    if (!rid.is_valid() || !is_valid_bap_address(nh)) {
+      continue;
+    }
+    if (bap->add_or_update_route(rid, nh)) {
+      routes_by_id[route_key{rid.bap_address.value(), rid.path_id.value()}] = nh.value();
+    }
+    (void)bap->add_or_update_non_up_mapping(to_bap_non_up_traffic_type(item.non_up_traffic_type),
+                                            bap_non_up_map_target_t{rid, nh, ch});
+    if (cfg.role != du_iab_role::donor_du &&
+        (item.non_up_traffic_type == f1ap_non_up_traffic_type::non_ue_associated ||
+         item.non_up_traffic_type == f1ap_non_up_traffic_type::non_f1)) {
+      bap_entity_config_t bap_cfg   = bap->config();
+      bap_cfg.default_ul_routing_id = rid;
+      bap_cfg.default_ul_next_hop   = nh;
+      bap_cfg.default_ul_bh_rlc_ch  = ch;
+      bap->configure(bap_cfg);
+      bap->set_default_ul(rid, nh, ch);
+    }
+  }
+}
+
 void du_iab_manager::stop()
 {
+  if (ipc_alive != nullptr) {
+    ipc_alive->store(false, std::memory_order_release);
+  }
+  if (ipc_client != nullptr) {
+    ipc_client->set_rx_pdu_callback({});
+    ipc_client->set_bh_rlf_callback({});
+    ipc_client = nullptr;
+  }
+  ue_mng.register_iab_ipc_client(nullptr);
+  ue_mng.register_ul_bh_non_up_traffic_map_handler({});
   ue_mng.register_bap_tun_bridge(nullptr);
   if (tun_bridge != nullptr) {
     tun_bridge->stop();
