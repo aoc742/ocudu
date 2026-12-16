@@ -80,6 +80,16 @@ inline std::optional<uint8_t> get_transaction_id(const asn1::f1ap::init_msg_s& o
       return out.value.error_ind()->transaction_id;
     case init_types::init_ul_rrc_msg_transfer:
       return out.value.init_ul_rrc_msg_transfer()->transaction_id;
+    case init_types::bap_map_cfg:
+      return out.value.bap_map_cfg()->transaction_id;
+    case init_types::iab_tnl_address_request:
+      return out.value.iab_tnl_address_request()->transaction_id;
+    case init_types::iab_up_cfg_upd_request:
+      return out.value.iab_up_cfg_upd_request()->transaction_id;
+    case init_types::miabf1_setup_trigger:
+      return out.value.miabf1_setup_trigger()->transaction_id;
+    case init_types::miabf1_setup_outcome_notif:
+      return out.value.miabf1_setup_outcome_notif()->transaction_id;
       // TODO: Remaining cases.
     default:
       break;
@@ -113,6 +123,12 @@ inline std::optional<uint8_t> get_transaction_id(const asn1::f1ap::successful_ou
       return out.value.trp_info_resp()->transaction_id;
     case success_types::positioning_meas_resp:
       return out.value.positioning_meas_resp()->transaction_id;
+    case success_types::bap_map_cfg_ack:
+      return out.value.bap_map_cfg_ack()->transaction_id;
+    case success_types::iab_tnl_address_resp:
+      return out.value.iab_tnl_address_resp()->transaction_id;
+    case success_types::iab_up_cfg_upd_resp:
+      return out.value.iab_up_cfg_upd_resp()->transaction_id;
       // TODO: Remaining cases.
     default:
       break;
@@ -137,6 +153,12 @@ inline std::optional<uint8_t> get_transaction_id(const asn1::f1ap::unsuccessful_
       return out.value.trp_info_fail()->transaction_id;
     case f1ap_elem_procs_o::unsuccessful_outcome_c::types_opts::positioning_meas_fail:
       return out.value.positioning_meas_fail()->transaction_id;
+    case f1ap_elem_procs_o::unsuccessful_outcome_c::types_opts::bap_map_cfg_fail:
+      return out.value.bap_map_cfg_fail()->transaction_id;
+    case f1ap_elem_procs_o::unsuccessful_outcome_c::types_opts::iab_tnl_address_fail:
+      return out.value.iab_tnl_address_fail()->transaction_id;
+    case f1ap_elem_procs_o::unsuccessful_outcome_c::types_opts::iab_up_cfg_upd_fail:
+      return out.value.iab_up_cfg_upd_fail()->transaction_id;
       // TODO: Remaining cases.
     default:
       break;

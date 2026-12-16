@@ -105,6 +105,13 @@ ocudu::ocucp::create_du_setup_request(const asn1::f1ap::f1_setup_request_s& asn1
   // Fill GNB DU RRC version.
   request.gnb_du_rrc_version = asn1_request->gnb_du_rrc_version.latest_rrc_version.to_number();
 
+  if (asn1_request->bap_address_present) {
+    request.bap_address = static_cast<uint16_t>(asn1_request->bap_address.to_number());
+  }
+  if (asn1_request->transport_layer_address_info_present) {
+    request.tnl_addr_info_to_add = asn1_to_transport_layer_address_info(asn1_request->transport_layer_address_info);
+  }
+
   return request;
 }
 
@@ -144,6 +151,19 @@ static f1ap_message create_f1_setup_response(const asn1::f1ap::f1_setup_request_
 
       resp->cells_to_be_activ_list.push_back(resp_cell);
     }
+  }
+
+  if (cu_response.bap_address.has_value()) {
+    resp->bap_address_present = true;
+    resp->bap_address.from_number(*cu_response.bap_address, 10);
+  }
+  if (not cu_response.tnl_addr_info_to_add.empty()) {
+    resp->transport_layer_address_info_present = true;
+    resp->transport_layer_address_info         = transport_layer_address_info_to_asn1(cu_response.tnl_addr_info_to_add);
+  }
+  if (not cu_response.ul_bh_non_up_traffic_map.empty()) {
+    resp->ul_bh_non_up_traffic_map_present = true;
+    resp->ul_bh_non_up_traffic_map         = ul_bh_non_up_traffic_map_to_asn1(cu_response.ul_bh_non_up_traffic_map);
   }
 
   return f1ap_msg;

@@ -22,7 +22,8 @@ static constexpr std::chrono::milliseconds rrc_container_delivery_timeout{120};
 static bool requires_ue_ran_config_update(const ue_context_setup_request_s& msg)
 {
   return msg->srbs_to_be_setup_list_present or msg->drbs_to_be_setup_list_present or
-         msg->scell_to_be_setup_list_present;
+         msg->scell_to_be_setup_list_present or msg->bh_chs_to_be_setup_list_present or
+         msg->cfg_bap_address_present;
 }
 
 static expected<default_success_t, asn1::f1ap::cause_c>
@@ -333,6 +334,16 @@ async_task<f1ap_ue_context_update_response> f1ap_du_ue_context_setup_procedure::
     }
   }
 
+  // > Pass BH RLC channels to setup & configured BAP address.
+  if (msg->bh_chs_to_be_setup_list_present) {
+    for (const auto& bh_ch : msg->bh_chs_to_be_setup_list) {
+      du_request.bh_chs_to_setup.push_back(make_bh_ch_to_setup(bh_ch.value().bh_chs_to_be_setup_item()));
+    }
+  }
+  if (msg->cfg_bap_address_present) {
+    du_request.cfg_bap_address = static_cast<uint16_t>(msg->cfg_bap_address.to_number());
+  }
+
   return ue->du_handler.request_ue_context_update(du_request);
 }
 
@@ -393,6 +404,13 @@ void f1ap_du_ue_context_setup_procedure::send_ue_context_setup_response()
     resp->serving_cell_mo_encoded_in_cgc_list =
         make_serving_cell_mo_encoded_in_cgc_list(du_ue_cfg_response.serving_cell_mo_encoded_in_cgc_list);
   }
+
+  // > BH Channels Setup List & Failed List.
+  resp->bh_chs_setup_list         = make_bh_chs_setup_list(du_ue_cfg_response.bh_chs_setup);
+  resp->bh_chs_setup_list_present = resp->bh_chs_setup_list.size() > 0;
+  resp->bh_chs_failed_to_be_setup_list =
+      make_bh_chs_failed_to_be_setup_list(du_ue_cfg_response.failed_bh_ch_setups);
+  resp->bh_chs_failed_to_be_setup_list_present = resp->bh_chs_failed_to_be_setup_list.size() > 0;
 
   // > RequestedTargetCellGlobalID IE.
   // If the request contained a ConditionalInterDUMobilityInformation IE, include the SpCell ID of this cell as the

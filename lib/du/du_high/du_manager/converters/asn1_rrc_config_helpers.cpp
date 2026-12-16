@@ -4018,3 +4018,83 @@ void odu::calculate_meas_gap_config_diff(meas_gap_cfg_s&                       o
     out.gap_ue.reset();
   }
 }
+
+void odu::populate_cell_group_config_iab(asn1::rrc_nr::cell_group_cfg_s&      out,
+                                         std::optional<uint16_t>              bap_address,
+                                         span<const bh_rlc_bearer_rrc_config> added_mod,
+                                         span<const uint16_t>                 released)
+{
+  if (bap_address.has_value()) {
+    out.bap_address_r16_present = true;
+    out.bap_address_r16.from_number(*bap_address, 10);
+  }
+  if (not added_mod.empty()) {
+    out.bh_rlc_ch_to_add_mod_list_r16.set_present();
+    auto& list = *out.bh_rlc_ch_to_add_mod_list_r16;
+    for (const auto& entry : added_mod) {
+      bh_rlc_ch_cfg_r16_s item;
+      item.bh_rlc_ch_id_r16.from_number(entry.bh_rlc_ch_id, 16);
+      item.bh_lc_ch_id_r16_present = true;
+      item.bh_lc_ch_id_r16.set_bh_lc_ch_id_ext_r16() = static_cast<uint32_t>(entry.elcid.value());
+      if (entry.rlc_cfg != nullptr) {
+        item.rlc_cfg_r16_present = true;
+        switch (entry.rlc_cfg->mode) {
+          case rlc_mode::am: {
+            auto& am                          = item.rlc_cfg_r16.set_am();
+            am.ul_am_rlc.sn_field_len_present = true;
+            asn1::number_to_enum(am.ul_am_rlc.sn_field_len, to_number(entry.rlc_cfg->am.tx.sn_field_length));
+            asn1::number_to_enum(am.ul_am_rlc.t_poll_retx, entry.rlc_cfg->am.tx.t_poll_retx);
+            asn1::number_to_enum(am.ul_am_rlc.poll_pdu, entry.rlc_cfg->am.tx.poll_pdu);
+            asn1::number_to_enum(am.ul_am_rlc.poll_byte, entry.rlc_cfg->am.tx.poll_byte);
+            asn1::number_to_enum(am.ul_am_rlc.max_retx_thres, entry.rlc_cfg->am.tx.max_retx_thresh);
+
+            am.dl_am_rlc.sn_field_len_present = true;
+            asn1::number_to_enum(am.dl_am_rlc.sn_field_len, to_number(entry.rlc_cfg->am.rx.sn_field_length));
+            asn1::number_to_enum(am.dl_am_rlc.t_reassembly, entry.rlc_cfg->am.rx.t_reassembly);
+            asn1::number_to_enum(am.dl_am_rlc.t_status_prohibit, entry.rlc_cfg->am.rx.t_status_prohibit);
+          } break;
+          case rlc_mode::um_bidir: {
+            auto& um                          = item.rlc_cfg_r16.set_um_bi_dir();
+            um.ul_um_rlc.sn_field_len_present = true;
+            asn1::number_to_enum(um.ul_um_rlc.sn_field_len, to_number(entry.rlc_cfg->um.tx.sn_field_length));
+            um.dl_um_rlc.sn_field_len_present = true;
+            asn1::number_to_enum(um.dl_um_rlc.sn_field_len, to_number(entry.rlc_cfg->um.rx.sn_field_length));
+            asn1::number_to_enum(um.dl_um_rlc.t_reassembly, entry.rlc_cfg->um.rx.t_reassembly);
+          } break;
+          case rlc_mode::um_unidir_dl: {
+            auto& um                          = item.rlc_cfg_r16.set_um_uni_dir_dl();
+            um.dl_um_rlc.sn_field_len_present = true;
+            asn1::number_to_enum(um.dl_um_rlc.sn_field_len, to_number(entry.rlc_cfg->um.rx.sn_field_length));
+            asn1::number_to_enum(um.dl_um_rlc.t_reassembly, entry.rlc_cfg->um.rx.t_reassembly);
+          } break;
+          case rlc_mode::um_unidir_ul: {
+            auto& um                          = item.rlc_cfg_r16.set_um_uni_dir_ul();
+            um.ul_um_rlc.sn_field_len_present = true;
+            asn1::number_to_enum(um.ul_um_rlc.sn_field_len, to_number(entry.rlc_cfg->um.tx.sn_field_length));
+          } break;
+          default:
+            break;
+        }
+      }
+      item.mac_lc_ch_cfg_r16_present                                      = true;
+      item.mac_lc_ch_cfg_r16.ul_specific_params_present                   = true;
+      item.mac_lc_ch_cfg_r16.ul_specific_params.prio                      = entry.priority;
+      item.mac_lc_ch_cfg_r16.ul_specific_params.prioritised_bit_rate.value =
+          lc_ch_cfg_s::ul_specific_params_s_::prioritised_bit_rate_opts::infinity;
+      item.mac_lc_ch_cfg_r16.ul_specific_params.bucket_size_dur.value =
+          lc_ch_cfg_s::ul_specific_params_s_::bucket_size_dur_opts::ms100;
+      item.mac_lc_ch_cfg_r16.ul_specific_params.lc_ch_group_present = true;
+      item.mac_lc_ch_cfg_r16.ul_specific_params.lc_ch_group         = 0;
+      list.push_back(item);
+    }
+  }
+  if (not released.empty()) {
+    out.bh_rlc_ch_to_release_list_r16.set_present();
+    auto& rel_list = *out.bh_rlc_ch_to_release_list_r16;
+    for (uint16_t bh_ch_id : released) {
+      asn1::fixed_bitstring<16> bs;
+      bs.from_number(bh_ch_id, 16);
+      rel_list.push_back(bs);
+    }
+  }
+}

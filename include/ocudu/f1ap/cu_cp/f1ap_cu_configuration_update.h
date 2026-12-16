@@ -5,8 +5,10 @@
 
 #pragma once
 
+#include "ocudu/f1ap/common/f1ap_iab_types.h"
 #include "ocudu/f1ap/common/interface_management.h"
 #include "ocudu/ran/cause/f1ap_cause.h"
+#include <optional>
 #include <vector>
 
 namespace ocudu {
@@ -19,6 +21,10 @@ struct f1ap_gnb_cu_configuration_update {
   std::vector<f1ap_cell_to_bar>        cells_to_be_barred_list;
 
   std::string gnb_cu_name;
+
+  std::optional<uint16_t>                             bap_address;
+  std::vector<f1ap_transport_up_layer_address_info>   tnl_addr_info_to_add;
+  std::vector<f1ap_ul_bh_non_up_traffic_map_item>     ul_bh_non_up_traffic_map;
 
   // TODO: Add missing optional fields.
 };

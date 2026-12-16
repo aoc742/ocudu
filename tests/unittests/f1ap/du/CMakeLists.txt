@@ -30,6 +30,7 @@ set(SOURCES f1ap_du_setup_procedure_test.cpp
             f1ap_du_paging_test.cpp
             f1ap_du_write_replace_warning_test.cpp
             f1ap_du_ref_time_info_report_test.cpp
+            f1ap_du_iab_test.cpp
 )
 
 add_executable(f1ap_du_test ${SOURCES})

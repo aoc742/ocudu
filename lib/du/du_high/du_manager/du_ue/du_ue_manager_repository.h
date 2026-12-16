@@ -6,6 +6,7 @@
 #pragma once
 
 #include "du_ue.h"
+#include "ocudu/bap/bap_entity.h"
 #include "ocudu/gtpu/gtpu_teid_pool.h"
 
 namespace ocudu {
@@ -39,6 +40,9 @@ public:
 
   /// \brief Access to the TEID pool that can be used to allocate/deallocate unique TEIDs for F1-U bearers.
   virtual gtpu_teid_pool& get_f1u_teid_pool() = 0;
+
+  /// \brief Access lazy BAP entity used when wiring Stage-1 BH-RLC bearers.
+  virtual bap_entity* get_bap_entity() { return nullptr; }
 
   /// \brief Schedule task for a given UE.
   virtual void schedule_async_task(du_ue_index_t ue_index, async_task<void> task) = 0;

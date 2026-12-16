@@ -5,12 +5,14 @@
 
 #pragma once
 
+#include "ocudu/f1ap/common/f1ap_iab_types.h"
 #include "ocudu/ran/cause/f1ap_cause.h"
 #include "ocudu/ran/cu_cp_cell_configuration.h"
 #include "ocudu/ran/gnb_du_id.h"
 #include "ocudu/ran/nr_cgi.h"
 #include "ocudu/ran/pci.h"
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -18,10 +20,12 @@
 namespace ocudu::ocucp {
 
 struct du_setup_request {
-  gnb_du_id_t                             gnb_du_id;
-  std::string                             gnb_du_name;
-  std::vector<cu_cp_du_served_cells_item> gnb_du_served_cells_list;
-  uint8_t                                 gnb_du_rrc_version;
+  gnb_du_id_t                                       gnb_du_id;
+  std::string                                       gnb_du_name;
+  std::vector<cu_cp_du_served_cells_item>           gnb_du_served_cells_list;
+  uint8_t                                           gnb_du_rrc_version;
+  std::optional<uint16_t>                           bap_address;
+  std::vector<f1ap_transport_up_layer_address_info> tnl_addr_info_to_add;
   // TODO: Add optional fields
 };
 
@@ -33,9 +37,12 @@ struct f1ap_cells_to_be_activ_list_item {
 /// Result of a DU setup request operation.
 struct du_setup_result {
   struct accepted {
-    std::string                                   gnb_cu_name;
-    std::vector<f1ap_cells_to_be_activ_list_item> cells_to_be_activ_list;
-    uint8_t                                       gnb_cu_rrc_version;
+    std::string                                       gnb_cu_name;
+    std::vector<f1ap_cells_to_be_activ_list_item>     cells_to_be_activ_list;
+    uint8_t                                           gnb_cu_rrc_version;
+    std::optional<uint16_t>                           bap_address;
+    std::vector<f1ap_transport_up_layer_address_info> tnl_addr_info_to_add;
+    std::vector<f1ap_ul_bh_non_up_traffic_map_item>   ul_bh_non_up_traffic_map;
   };
   struct rejected {
     f1ap_cause_t cause;

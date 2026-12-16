@@ -60,10 +60,31 @@ gnbcu_config_update_request gnb_cu_configuration_update_procedure::request_du_up
       auto& asn1_cell = item->cells_to_be_barred_item();
       auto  cgi       = cgi_from_asn1(asn1_cell.nr_cgi);
       if (cgi.has_value()) {
-        du_req.cells_to_bar.push_back(
-            {cgi.value(), asn1_cell.cell_barred.value == asn1::f1ap::cell_barred_opts::barred});
+        f1ap_cell_to_bar cell_bar;
+        cell_bar.cgi    = cgi.value();
+        cell_bar.barred = asn1_cell.cell_barred.value == asn1::f1ap::cell_barred_opts::barred;
+        if (asn1_cell.ie_exts_present) {
+          if (asn1_cell.ie_exts.iab_barred_present) {
+            cell_bar.iab_barred = asn1_cell.ie_exts.iab_barred.value == asn1::f1ap::iab_barred_opts::barred;
+          }
+          if (asn1_cell.ie_exts.mobile_iab_barred_present) {
+            cell_bar.mobile_iab_barred =
+                asn1_cell.ie_exts.mobile_iab_barred.value == asn1::f1ap::mobile_iab_barred_opts::barred;
+          }
+        }
+        du_req.cells_to_bar.push_back(cell_bar);
       }
     }
+  }
+
+  if (request->bap_address_present) {
+    du_req.bap_address = static_cast<uint16_t>(request->bap_address.to_number());
+  }
+  if (request->transport_layer_address_info_present) {
+    du_req.tnl_addr_info_to_add = asn1_to_transport_layer_address_info(request->transport_layer_address_info);
+  }
+  if (request->ul_bh_non_up_traffic_map_present) {
+    du_req.ul_bh_non_up_traffic_map = asn1_to_ul_bh_non_up_traffic_map(request->ul_bh_non_up_traffic_map);
   }
 
   return du_req;

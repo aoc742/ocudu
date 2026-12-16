@@ -11,6 +11,7 @@ namespace ocudu {
 namespace odu {
 
 struct du_cell_config;
+struct du_ue;
 struct du_ue_context;
 struct du_ue_resource_config;
 
@@ -33,6 +34,11 @@ sched_cell_configuration_request_message make_sched_cell_config_req(du_cell_inde
 /// Create scheduler UE Configuration Request based on DU UE configuration context.
 sched_ue_config_request create_scheduler_ue_config_request(const du_ue_context&         ue_ctx,
                                                            const du_ue_resource_config& ue_res_cfg);
+
+/// Append IAB Backhaul RLC Logical Channels from DU UE state into scheduler UE configuration request.
+void append_scheduler_bh_lc_configs(sched_ue_config_request& sched_cfg,
+                                     const du_ue&             ue,
+                                     bool                     include_empty_list_on_release = false);
 
 } // namespace odu
 } // namespace ocudu

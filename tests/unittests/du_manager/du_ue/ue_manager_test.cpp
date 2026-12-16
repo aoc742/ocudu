@@ -530,3 +530,67 @@ TEST_F(du_ue_manager_rlf_tester, when_rlf_is_triggered_but_ue_removal_starts_the
   tick_until_rlf_timeout();
   ASSERT_FALSE(f1ap_dummy.last_ue_release_req.has_value());
 }
+
+TEST_F(du_ue_manager_tester, when_bap_address_set_and_bh_rlc_configured_then_bap_tx_dispatches_and_stops_cleanly)
+{
+  ue_mng.set_bap_address(0x005);
+  EXPECT_EQ(ue_mng.get_bap_address(), 0x005U);
+  bap_entity* bap = ue_mng.get_bap_entity();
+  ASSERT_NE(bap, nullptr);
+  EXPECT_EQ(bap->config().local_bap_address, bap_address_t{0x005});
+
+  // Create UE via UL CCCH + MAC completion.
+  push_ul_ccch_message(create_ul_ccch_message(to_rnti(0x4605)));
+  ASSERT_TRUE(mac_dummy.last_ue_create_msg.has_value());
+  mac_completes_ue_creation(true);
+  const du_ue_index_t ue_idx = get_last_ue_index();
+  du_ue*              ue     = ue_mng.find_ue(ue_idx);
+  ASSERT_NE(ue, nullptr);
+
+  // Configure UE BH-RLC channel 1 -> peer BAP 0x002 and BAP route/traffic mapping.
+  f1ap_ue_context_update_request req{};
+  req.ue_index        = ue_idx;
+  req.cfg_bap_address = 0x002;
+  f1ap_bh_ch_to_setup bh_ch;
+  bh_ch.bh_rlc_ch_id = 1;
+  bh_ch.mode         = rlc_mode::am;
+  bh_ch.bap_layer_bh_rlc_map_to_add.push_back(
+      {.mapping_info_idx = 0, .next_hop_bap_address = 0x002, .egress_bh_rlc_ch_id = 1});
+  req.bh_chs_to_setup.push_back(bh_ch);
+
+  async_task<f1ap_ue_context_update_response>         upd_t = ue_mng.handle_ue_config_request(req);
+  lazy_task_launcher<f1ap_ue_context_update_response> launcher(upd_t);
+  worker.run_pending_tasks();
+  ASSERT_TRUE(mac_dummy.last_ue_reconf_msg.has_value());
+  mac_dummy.wait_ue_reconf.result.result = true;
+  mac_dummy.wait_ue_reconf.ready_ev.set();
+  worker.run_pending_tasks();
+  ASSERT_TRUE(launcher.ready());
+  ASSERT_TRUE(launcher.result.value().result);
+
+  ASSERT_TRUE(bap->routing_table().add_or_update_route(bap_routing_id_t{bap_address_t{0x002}, bap_path_id_t{1}},
+                                                       bap_address_t{0x002}));
+  bap->traffic_map().set_default_ul(
+      bap_routing_id_t{bap_address_t{0x002}, bap_path_id_t{1}}, bap_address_t{0x002}, bh_rlc_channel_id_t{1});
+
+  // Transmit an IPv4 SDU via BAP and verify real dispatcher forwards it to UE BH-RLC (pullable via MAC TX builder).
+  std::vector<uint8_t> pkt(20, 0);
+  pkt[0] = 0x45;
+  pkt[3] = 20;
+  pkt[8] = 64;
+  pkt[9] = 17;
+  ASSERT_EQ(bap->handle_tx_sdu(byte_buffer::create(pkt).value()), bap_tx_status_t::ok);
+  worker.run_pending_tasks();
+
+  du_ue_bh_rlc_ch* bh_bearer = ue->bearers.find_bh_rlc_ch(bh_rlc_channel_id_t{1});
+  ASSERT_NE(bh_bearer, nullptr);
+  std::vector<uint8_t> mac_sdu_buf(128);
+  EXPECT_GT(bh_bearer->connector.mac_tx_sdu_notifier.on_new_tx_sdu(mac_sdu_buf), 0U);
+
+  // Stop DU UE Manager and verify BH-RLC bearer is stopped cleanly before ~du_ue_manager() destroys BAP.
+  async_task<void>         stop_t = ue_mng.stop();
+  lazy_task_launcher<void> stop_launcher(stop_t);
+  worker.run_pending_tasks();
+  ASSERT_TRUE(stop_launcher.ready());
+  EXPECT_TRUE(bh_bearer->stopped);
+}

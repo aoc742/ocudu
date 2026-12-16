@@ -319,6 +319,18 @@ static void fill_asn1_ue_context_setup_request(asn1::f1ap::ue_context_setup_requ
     asn1_request->drbs_to_be_setup_list         = make_drb_to_setup_list(request.drbs_to_be_setup_list);
   }
 
+  // bh chs to be setup list
+  if (!request.bh_chs_to_be_setup_list.empty()) {
+    asn1_request->bh_chs_to_be_setup_list_present = true;
+    asn1_request->bh_chs_to_be_setup_list         = make_bh_chs_to_be_setup_list(request.bh_chs_to_be_setup_list);
+  }
+
+  // configured BAP address
+  if (request.cfg_bap_address.has_value()) {
+    asn1_request->cfg_bap_address_present = true;
+    asn1_request->cfg_bap_address.from_number(*request.cfg_bap_address, 10);
+  }
+
   // inactivity monitoring request
   if (request.inactivity_monitoring_request.has_value()) {
     asn1_request->inactivity_monitoring_request_present = true;
@@ -521,6 +533,21 @@ static void fill_f1ap_ue_context_setup_response(f1ap_ue_context_setup_response& 
     auto cgi = cgi_from_asn1(asn1_response->requested_target_cell_global_id);
     if (cgi.has_value()) {
       response.requested_target_cell_id = cgi.value();
+    }
+  }
+
+  // bh chs setup list
+  if (asn1_response->bh_chs_setup_list_present) {
+    for (const auto& item : asn1_response->bh_chs_setup_list) {
+      response.bh_chs_setup_list.push_back(make_bh_ch_setupmod(item.value().bh_chs_setup_item()));
+    }
+  }
+
+  // bh chs failed to be setup list
+  if (asn1_response->bh_chs_failed_to_be_setup_list_present) {
+    for (const auto& item : asn1_response->bh_chs_failed_to_be_setup_list) {
+      response.bh_chs_failed_to_be_setup_list.push_back(
+          make_bh_ch_failed_to_setupmod(item.value().bh_chs_failed_to_be_setup_item()));
     }
   }
 }

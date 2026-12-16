@@ -128,6 +128,7 @@ struct du_manager_params {
   metrics_config_params metrics;
   du_test_mode_config   test_cfg;
   ntn_config_params     ntn;
+  std::string           iab_tnl_ipv4_pool_prefix = "10.53.3.";
 };
 
 } // namespace odu

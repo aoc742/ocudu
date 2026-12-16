@@ -66,5 +66,20 @@ void calculate_meas_gap_config_diff(asn1::rrc_nr::meas_gap_cfg_s&         out,
                                     const std::optional<meas_gap_config>& src,
                                     const std::optional<meas_gap_config>& dest);
 
+/// BH RLC channel parameters needed to populate RRC CellGroupConfig ext2.
+struct bh_rlc_bearer_rrc_config {
+  uint16_t           bh_rlc_ch_id = 0;
+  ext_lcid_t         elcid        = INVALID_EXT_LCID;
+  const rlc_config*  rlc_cfg      = nullptr;
+  uint8_t            priority     = 1;
+};
+
+/// Populates Rel-16 IAB extensions (bap-Address-r16, bh-RLC-ChannelToAddModList-r16, bh-RLC-ChannelToReleaseList-r16)
+/// inside ASN.1 CellGroupConfig.
+void populate_cell_group_config_iab(asn1::rrc_nr::cell_group_cfg_s&   out,
+                                    std::optional<uint16_t>           bap_address,
+                                    span<const bh_rlc_bearer_rrc_config> added_mod,
+                                    span<const uint16_t>              released);
+
 } // namespace odu
 } // namespace ocudu

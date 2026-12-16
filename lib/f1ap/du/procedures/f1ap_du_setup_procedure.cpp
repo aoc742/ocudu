@@ -86,6 +86,15 @@ void f1ap_du_setup_procedure::send_f1_setup_request()
     f1ap_cell.gnb_du_sys_info.sib1_msg = cell_cfg.du_sys_info.packed_sib1.copy();
   }
 
+  if (request.bap_address.has_value()) {
+    setup_req->bap_address_present = true;
+    setup_req->bap_address.from_number(*request.bap_address, 10);
+  }
+  if (not request.tnl_addr_info_to_add.empty()) {
+    setup_req->transport_layer_address_info_present = true;
+    setup_req->transport_layer_address_info = transport_layer_address_info_to_asn1(request.tnl_addr_info_to_add);
+  }
+
   // Capture packed request bytes for later use.
   {
     byte_buffer   packed{byte_buffer::fallback_allocation_tag{}};
@@ -202,6 +211,15 @@ f1_setup_result f1ap_du_setup_procedure::create_f1_setup_result()
       nr_cell_global_id_t cgi          = cgi_from_asn1(asn1_cell.nr_cgi).value();
       success.cells_to_activate[i].cgi = cgi;
     }
+  }
+  if (asn1_success.bap_address_present) {
+    success.bap_address = static_cast<uint16_t>(asn1_success.bap_address.to_number());
+  }
+  if (asn1_success.transport_layer_address_info_present) {
+    success.tnl_addr_info_to_add = asn1_to_transport_layer_address_info(asn1_success.transport_layer_address_info);
+  }
+  if (asn1_success.ul_bh_non_up_traffic_map_present) {
+    success.ul_bh_non_up_traffic_map = asn1_to_ul_bh_non_up_traffic_map(asn1_success.ul_bh_non_up_traffic_map);
   }
 
   logger.info("{}: Procedure completed successfully.", name());

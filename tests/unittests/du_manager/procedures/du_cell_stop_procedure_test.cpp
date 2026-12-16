@@ -5,6 +5,8 @@
 
 #include "../du_manager_test_helpers.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/asn1/rrc_nr/bcch_dl_sch_msg.h"
+#include "ocudu/asn1/rrc_nr/sys_info.h"
 #include "ocudu/du/du_cell_config_helpers.h"
 #include "ocudu/du/du_high/du_manager/du_manager_factory.h"
 #include "ocudu/support/async/eager_async_task.h"
@@ -396,4 +398,127 @@ TEST_F(du_cell_lock_test, when_cu_activates_a_cell_that_is_already_active_then_t
   ASSERT_TRUE(act_launcher.result.value().cells_failed_to_activate.empty())
       << "an active cell must not fail to activate";
   ASSERT_EQ(dependencies.mac.mac_cell.start_count, nof_starts) << "the active cell must not be restarted";
+}
+
+TEST(du_iab_procedure_test, when_cu_sends_iab_barring_then_sib1_drops_iab_support_and_mac_reconfigures)
+{
+  du_cell_config iab_cell        = config_helpers::make_default_du_cell_config();
+  iab_cell.iab.iab_support       = true;
+  iab_cell.iab.mobile_iab_support = true;
+  std::vector<du_cell_config> cell_cfgs{iab_cell};
+  du_manager_test_bench       deps(cell_cfgs);
+  std::unique_ptr<du_manager> du_mng = create_du_manager(deps.params);
+
+  deps.f1ap.wait_f1_setup.result.value().cells_to_activate.resize(1);
+  deps.f1ap.wait_f1_setup.result.value().cells_to_activate[0].cgi = cell_cfgs[0].nr_cgi;
+  deps.f1ap.wait_f1_setup.ready_ev.set();
+  deps.f1ap.wait_f1_removal.ready_ev.set();
+  deps.mac.mac_cell.wait_start.ready_ev.set();
+  deps.mac.mac_cell.wait_stop.ready_ev.set();
+  du_mng->get_controller().start();
+  deps.mac.mac_cell.last_cell_recfg_req.reset();
+
+  gnbcu_config_update_request bar_req;
+  f1ap_cell_to_bar            cell_bar{};
+  cell_bar.cgi               = cell_cfgs[0].nr_cgi;
+  cell_bar.barred            = false;
+  cell_bar.iab_barred        = true;
+  cell_bar.mobile_iab_barred = true;
+  bar_req.cells_to_bar.push_back(cell_bar);
+
+  async_task<gnbcu_config_update_response>         t = du_mng->get_f1ap_event_handler().handle_cu_context_update_request(bar_req);
+  lazy_task_launcher<gnbcu_config_update_response> launcher(t);
+  for (unsigned i = 0; i != 50 and not launcher.ready(); ++i) {
+    deps.worker.run_pending_tasks();
+    deps.timers.tick();
+    std::this_thread::sleep_for(std::chrono::milliseconds{1});
+  }
+  ASSERT_TRUE(launcher.ready());
+  ASSERT_TRUE(deps.mac.mac_cell.last_cell_recfg_req.has_value());
+  ASSERT_TRUE(deps.mac.mac_cell.last_cell_recfg_req->new_sys_info.has_value());
+
+  asn1::rrc_nr::bcch_dl_sch_msg_s bcch;
+  asn1::cbit_ref                  bref(deps.mac.mac_cell.last_cell_recfg_req->new_sys_info->sib1);
+  ASSERT_EQ(asn1::unpack(bcch, bref), asn1::OCUDUASN_SUCCESS);
+  ASSERT_EQ(bcch.msg.type().value, asn1::rrc_nr::bcch_dl_sch_msg_type_c::types_opts::c1);
+  ASSERT_EQ(bcch.msg.c1().type().value, asn1::rrc_nr::bcch_dl_sch_msg_type_c::c1_c_::types_opts::sib_type1);
+  const auto& sib1 = bcch.msg.c1().sib_type1();
+  ASSERT_GT(sib1.cell_access_related_info.plmn_id_info_list.size(), 0U);
+  EXPECT_FALSE(sib1.cell_access_related_info.plmn_id_info_list[0].iab_support_r16_present);
+  EXPECT_FALSE(sib1.cell_access_related_info.plmn_id_info_list[0].mobile_iab_support_r18_present);
+
+  task_worker       stop_worker{"stop_w", 16};
+  std::atomic<bool> done{false};
+  stop_worker.push_task_blocking([&]() {
+    du_mng->get_controller().stop();
+    done = true;
+  });
+  while (not done) {
+    deps.worker.run_pending_tasks();
+    std::this_thread::sleep_for(std::chrono::milliseconds{1});
+  }
+  stop_worker.wait_pending_tasks();
+  stop_worker.stop();
+}
+
+TEST_F(du_cell_lock_test, when_iab_tnl_address_allocation_runs_then_pool_removals_exceptions_ipv6_and_exhaustion_work)
+{
+  auto run_tnl_alloc = [&](const f1ap_iab_tnl_address_request& req) {
+    async_task<f1ap_iab_tnl_address_response>         t = du_mng->get_f1ap_event_handler().handle_iab_tnl_address_allocation(req);
+    lazy_task_launcher<f1ap_iab_tnl_address_response> launcher(t);
+    for (unsigned i = 0; i != 50 and not launcher.ready(); ++i) {
+      dependencies.worker.run_pending_tasks();
+    }
+    EXPECT_TRUE(launcher.ready());
+    return launcher.get();
+  };
+
+  // 1. IPv4-only request allocates from configured 10.53.3.x pool starting at .10.
+  {
+    f1ap_iab_tnl_address_request req;
+    req.ipv4_addresses_requested = f1ap_iab_tnl_addresses_requested{.f1_c = 2};
+    const auto resp              = run_tnl_alloc(req);
+    ASSERT_TRUE(resp.success);
+    ASSERT_EQ(resp.allocated_tnl_addresses.size(), 2U);
+    EXPECT_EQ(resp.allocated_tnl_addresses[0].type, f1ap_iab_tnl_address::addr_type::ipv4);
+    EXPECT_EQ(resp.allocated_tnl_addresses[0].ipv4_addr, (std::array<uint8_t, 4>{10, 53, 3, 10}));
+    EXPECT_EQ(resp.allocated_tnl_addresses[1].ipv4_addr, (std::array<uint8_t, 4>{10, 53, 3, 11}));
+  }
+
+  // 2. IPv6-only request must NOT emit IPv4 addresses.
+  {
+    f1ap_iab_tnl_address_request req;
+    req.ipv6_addresses_requested = f1ap_iab_tnl_addresses_requested{.f1_u = 1};
+    req.ipv6_prefixes_requested  = f1ap_iab_tnl_addresses_requested{.non_f1 = 1};
+    const auto resp              = run_tnl_alloc(req);
+    ASSERT_TRUE(resp.success);
+    ASSERT_EQ(resp.allocated_tnl_addresses.size(), 2U);
+    EXPECT_EQ(resp.allocated_tnl_addresses[0].type, f1ap_iab_tnl_address::addr_type::ipv6);
+    EXPECT_EQ(resp.allocated_tnl_addresses[1].type, f1ap_iab_tnl_address::addr_type::ipv6_prefix);
+  }
+
+  // 3. Remove .10 and mark .12 as exception: next IPv4 allocation must skip .12 cleanly.
+  {
+    f1ap_iab_tnl_address_request req;
+    req.tnl_addresses_to_remove.push_back(
+        f1ap_iab_tnl_address{.type = f1ap_iab_tnl_address::addr_type::ipv4, .ipv4_addr = {10, 53, 3, 10}});
+    req.tnl_addresses_exception.push_back(
+        f1ap_iab_tnl_address{.type = f1ap_iab_tnl_address::addr_type::ipv4, .ipv4_addr = {10, 53, 3, 12}});
+    req.ipv4_addresses_requested = f1ap_iab_tnl_addresses_requested{.all_traffic = 1};
+    const auto resp              = run_tnl_alloc(req);
+    ASSERT_TRUE(resp.success);
+    ASSERT_EQ(resp.allocated_tnl_addresses.size(), 1U);
+    EXPECT_EQ(resp.allocated_tnl_addresses[0].ipv4_addr, (std::array<uint8_t, 4>{10, 53, 3, 13}));
+  }
+
+  // 4. Exhaust remaining 238 addresses in [10..249] and verify non-collision + exhaustion failure.
+  {
+    f1ap_iab_tnl_address_request fill_req;
+    fill_req.ipv4_addresses_requested = f1ap_iab_tnl_addresses_requested{.all_traffic = 238};
+    EXPECT_TRUE(run_tnl_alloc(fill_req).success);
+
+    f1ap_iab_tnl_address_request overflow_req;
+    overflow_req.ipv4_addresses_requested = f1ap_iab_tnl_addresses_requested{.all_traffic = 1};
+    EXPECT_FALSE(run_tnl_alloc(overflow_req).success);
+  }
 }

@@ -1099,3 +1099,1059 @@ std::vector<odu::srs_carrier> ocudu::from_asn1(const asn1::f1ap::srs_configurati
 
   return out;
 }
+
+// ============================================================================
+// Rel-18 IAB F1AP Helpers
+// ============================================================================
+
+asn1::f1ap::iab_tnl_address_c ocudu::iab_tnl_address_to_asn1(const f1ap_iab_tnl_address& addr)
+{
+  iab_tnl_address_c out;
+  switch (addr.type) {
+    case f1ap_iab_tnl_address::addr_type::ipv4: {
+      auto& bs = out.set_ip_v4_address();
+      bs.resize(32);
+      std::reverse_copy(addr.ipv4_addr.begin(), addr.ipv4_addr.end(), bs.data());
+    } break;
+    case f1ap_iab_tnl_address::addr_type::ipv6: {
+      auto& bs = out.set_ip_v6_address();
+      bs.resize(128);
+      std::reverse_copy(addr.ipv6_addr.begin(), addr.ipv6_addr.end(), bs.data());
+    } break;
+    case f1ap_iab_tnl_address::addr_type::ipv6_prefix: {
+      auto& bs = out.set_ip_v6_prefix();
+      bs.resize(64);
+      std::reverse_copy(addr.ipv6_prefix.begin(), addr.ipv6_prefix.end(), bs.data());
+    } break;
+  }
+  return out;
+}
+
+f1ap_iab_tnl_address ocudu::asn1_to_iab_tnl_address(const asn1::f1ap::iab_tnl_address_c& asn1_addr)
+{
+  f1ap_iab_tnl_address out;
+  switch (asn1_addr.type().value) {
+    case iab_tnl_address_c::types_opts::ip_v4_address: {
+      out.type      = f1ap_iab_tnl_address::addr_type::ipv4;
+      const auto& b = asn1_addr.ip_v4_address();
+      if (b.nof_octets() == out.ipv4_addr.size()) {
+        std::reverse_copy(b.data(), b.data() + out.ipv4_addr.size(), out.ipv4_addr.begin());
+      }
+    } break;
+    case iab_tnl_address_c::types_opts::ip_v6_address: {
+      out.type      = f1ap_iab_tnl_address::addr_type::ipv6;
+      const auto& b = asn1_addr.ip_v6_address();
+      if (b.nof_octets() == out.ipv6_addr.size()) {
+        std::reverse_copy(b.data(), b.data() + out.ipv6_addr.size(), out.ipv6_addr.begin());
+      }
+    } break;
+    case iab_tnl_address_c::types_opts::ip_v6_prefix: {
+      out.type      = f1ap_iab_tnl_address::addr_type::ipv6_prefix;
+      const auto& b = asn1_addr.ip_v6_prefix();
+      if (b.nof_octets() == out.ipv6_prefix.size()) {
+        std::reverse_copy(b.data(), b.data() + out.ipv6_prefix.size(), out.ipv6_prefix.begin());
+      }
+    } break;
+    default:
+      break;
+  }
+  return out;
+}
+
+asn1::f1ap::iab_tnl_address_usage_e ocudu::iab_tnl_address_usage_to_asn1(f1ap_iab_tnl_address_usage usage)
+{
+  switch (usage) {
+    case f1ap_iab_tnl_address_usage::f1_c:
+      return iab_tnl_address_usage_opts::f1_c;
+    case f1ap_iab_tnl_address_usage::f1_u:
+      return iab_tnl_address_usage_opts::f1_u;
+    case f1ap_iab_tnl_address_usage::non_f1:
+      return iab_tnl_address_usage_opts::non_f1;
+  }
+  return iab_tnl_address_usage_opts::f1_c;
+}
+
+f1ap_iab_tnl_address_usage ocudu::asn1_to_iab_tnl_address_usage(const asn1::f1ap::iab_tnl_address_usage_e& usage)
+{
+  switch (usage.value) {
+    case iab_tnl_address_usage_opts::f1_c:
+      return f1ap_iab_tnl_address_usage::f1_c;
+    case iab_tnl_address_usage_opts::f1_u:
+      return f1ap_iab_tnl_address_usage::f1_u;
+    case iab_tnl_address_usage_opts::non_f1:
+      return f1ap_iab_tnl_address_usage::non_f1;
+    default:
+      return f1ap_iab_tnl_address_usage::f1_c;
+  }
+}
+
+asn1::f1ap::iab_tnl_addresses_requested_s
+ocudu::iab_tnl_addresses_requested_to_asn1(const f1ap_iab_tnl_addresses_requested& req)
+{
+  iab_tnl_addresses_requested_s out;
+  if (req.all_traffic.has_value()) {
+    out.tnl_addresses_or_prefixes_requested_all_traffic_present = true;
+    out.tnl_addresses_or_prefixes_requested_all_traffic         = *req.all_traffic;
+  }
+  if (req.f1_c.has_value()) {
+    out.tnl_addresses_or_prefixes_requested_f1_c_present = true;
+    out.tnl_addresses_or_prefixes_requested_f1_c         = *req.f1_c;
+  }
+  if (req.f1_u.has_value()) {
+    out.tnl_addresses_or_prefixes_requested_f1_u_present = true;
+    out.tnl_addresses_or_prefixes_requested_f1_u         = *req.f1_u;
+  }
+  if (req.non_f1.has_value()) {
+    out.tnl_addresses_or_prefixes_requested_no_nf1_present = true;
+    out.tnl_addresses_or_prefixes_requested_no_nf1         = *req.non_f1;
+  }
+  return out;
+}
+
+f1ap_iab_tnl_addresses_requested
+ocudu::asn1_to_iab_tnl_addresses_requested(const asn1::f1ap::iab_tnl_addresses_requested_s& asn1_req)
+{
+  f1ap_iab_tnl_addresses_requested out;
+  if (asn1_req.tnl_addresses_or_prefixes_requested_all_traffic_present) {
+    out.all_traffic = asn1_req.tnl_addresses_or_prefixes_requested_all_traffic;
+  }
+  if (asn1_req.tnl_addresses_or_prefixes_requested_f1_c_present) {
+    out.f1_c = asn1_req.tnl_addresses_or_prefixes_requested_f1_c;
+  }
+  if (asn1_req.tnl_addresses_or_prefixes_requested_f1_u_present) {
+    out.f1_u = asn1_req.tnl_addresses_or_prefixes_requested_f1_u;
+  }
+  if (asn1_req.tnl_addresses_or_prefixes_requested_no_nf1_present) {
+    out.non_f1 = asn1_req.tnl_addresses_or_prefixes_requested_no_nf1;
+  }
+  return out;
+}
+
+asn1::f1ap::bh_info_s ocudu::bh_info_to_asn1(const f1ap_bh_info& info)
+{
+  bh_info_s out;
+  if (info.bap_routing_id.has_value()) {
+    out.ba_prouting_id_present = true;
+    out.ba_prouting_id.bap_address.from_number(info.bap_routing_id->bap_address, 10);
+    out.ba_prouting_id.bap_path_id.from_number(info.bap_routing_id->bap_path_id, 10);
+  }
+  for (const auto& ch : info.egress_bh_rlc_ch_list) {
+    egress_bh_rlc_ch_item_s item;
+    item.next_hop_bap_address.from_number(ch.next_hop_bap_address, 10);
+    item.bh_rlc_ch_id.from_number(ch.bh_rlc_ch_id, 16);
+    out.egress_bh_rlc_ch_list.push_back(item);
+  }
+  if (info.non_f1_terminating_topology_ind) {
+    out.ie_exts_present                                = true;
+    out.ie_exts.non_f1terminating_topology_ind_present = true;
+    out.ie_exts.non_f1terminating_topology_ind.value   = non_f1terminating_topology_ind_opts::true_value;
+  }
+  return out;
+}
+
+f1ap_bh_info ocudu::asn1_to_bh_info(const asn1::f1ap::bh_info_s& asn1_info)
+{
+  f1ap_bh_info out;
+  if (asn1_info.ba_prouting_id_present) {
+    out.bap_routing_id = f1ap_bap_routing_id{static_cast<uint16_t>(asn1_info.ba_prouting_id.bap_address.to_number()),
+                                             static_cast<uint16_t>(asn1_info.ba_prouting_id.bap_path_id.to_number())};
+  }
+  for (const auto& ch : asn1_info.egress_bh_rlc_ch_list) {
+    out.egress_bh_rlc_ch_list.push_back(f1ap_egress_bh_rlc_ch_item{
+        static_cast<uint16_t>(ch.next_hop_bap_address.to_number()),
+        static_cast<uint16_t>(ch.bh_rlc_ch_id.to_number()),
+    });
+  }
+  if (asn1_info.ie_exts_present and asn1_info.ie_exts.non_f1terminating_topology_ind_present) {
+    out.non_f1_terminating_topology_ind =
+        (asn1_info.ie_exts.non_f1terminating_topology_ind.value == non_f1terminating_topology_ind_opts::true_value);
+  }
+  return out;
+}
+
+asn1::f1ap::transport_layer_address_info_s
+ocudu::transport_layer_address_info_to_asn1(span<const f1ap_transport_up_layer_address_info> add_list,
+                                            span<const f1ap_transport_up_layer_address_info> rem_list)
+{
+  transport_layer_address_info_s out;
+  for (const auto& entry : add_list) {
+    transport_up_layer_address_info_to_add_item_s item;
+    tla_to_asn1_bitstring(item.ip_sec_transport_layer_address, entry.ipsec_tnl_address);
+    for (const auto& gtp_addr : entry.gtp_tnl_addresses) {
+      gtp_tla_item_s gtp_item;
+      tla_to_asn1_bitstring(gtp_item.gtp_transport_layer_address, gtp_addr);
+      item.gtp_transport_layer_address_to_add.push_back(gtp_item);
+    }
+    out.transport_up_layer_address_info_to_add_list.push_back(item);
+  }
+  for (const auto& entry : rem_list) {
+    transport_up_layer_address_info_to_rem_item_s item;
+    tla_to_asn1_bitstring(item.ip_sec_transport_layer_address, entry.ipsec_tnl_address);
+    for (const auto& gtp_addr : entry.gtp_tnl_addresses) {
+      gtp_tla_item_s gtp_item;
+      tla_to_asn1_bitstring(gtp_item.gtp_transport_layer_address, gtp_addr);
+      item.gtp_transport_layer_address_to_rem.push_back(gtp_item);
+    }
+    out.transport_up_layer_address_info_to_rem_list.push_back(item);
+  }
+  return out;
+}
+
+std::vector<f1ap_transport_up_layer_address_info>
+ocudu::asn1_to_transport_layer_address_info(const asn1::f1ap::transport_layer_address_info_s& asn1_info)
+{
+  std::vector<f1ap_transport_up_layer_address_info> out;
+  for (const auto& item : asn1_info.transport_up_layer_address_info_to_add_list) {
+    f1ap_transport_up_layer_address_info entry;
+    entry.ipsec_tnl_address = tla_from_asn1_bitstring(item.ip_sec_transport_layer_address);
+    for (const auto& gtp : item.gtp_transport_layer_address_to_add) {
+      entry.gtp_tnl_addresses.push_back(tla_from_asn1_bitstring(gtp.gtp_transport_layer_address));
+    }
+    out.push_back(std::move(entry));
+  }
+  return out;
+}
+
+asn1::f1ap::ul_bh_non_up_traffic_map_s
+ocudu::ul_bh_non_up_traffic_map_to_asn1(span<const f1ap_ul_bh_non_up_traffic_map_item> items)
+{
+  ul_bh_non_up_traffic_map_s out;
+  for (const auto& entry : items) {
+    ul_bh_non_up_traffic_map_item_s item;
+    switch (entry.non_up_traffic_type) {
+      case f1ap_non_up_traffic_type::ue_associated:
+        item.non_up_traffic_type.value = non_up_traffic_type_opts::ue_associated;
+        break;
+      case f1ap_non_up_traffic_type::non_ue_associated:
+        item.non_up_traffic_type.value = non_up_traffic_type_opts::non_ue_associated;
+        break;
+      case f1ap_non_up_traffic_type::non_f1:
+        item.non_up_traffic_type.value = non_up_traffic_type_opts::non_f1;
+        break;
+      case f1ap_non_up_traffic_type::bap_ctrl_pdu:
+        item.non_up_traffic_type.value = non_up_traffic_type_opts::bap_ctrl_pdu;
+        break;
+    }
+    item.bh_info = bh_info_to_asn1(entry.bh_info);
+    out.ul_bh_non_up_traffic_map_list.push_back(item);
+  }
+  return out;
+}
+
+std::vector<f1ap_ul_bh_non_up_traffic_map_item>
+ocudu::asn1_to_ul_bh_non_up_traffic_map(const asn1::f1ap::ul_bh_non_up_traffic_map_s& asn1_map)
+{
+  std::vector<f1ap_ul_bh_non_up_traffic_map_item> out;
+  for (const auto& item : asn1_map.ul_bh_non_up_traffic_map_list) {
+    f1ap_ul_bh_non_up_traffic_map_item entry;
+    switch (item.non_up_traffic_type.value) {
+      case non_up_traffic_type_opts::ue_associated:
+        entry.non_up_traffic_type = f1ap_non_up_traffic_type::ue_associated;
+        break;
+      case non_up_traffic_type_opts::non_ue_associated:
+        entry.non_up_traffic_type = f1ap_non_up_traffic_type::non_ue_associated;
+        break;
+      case non_up_traffic_type_opts::non_f1:
+        entry.non_up_traffic_type = f1ap_non_up_traffic_type::non_f1;
+        break;
+      case non_up_traffic_type_opts::bap_ctrl_pdu:
+        entry.non_up_traffic_type = f1ap_non_up_traffic_type::bap_ctrl_pdu;
+        break;
+      default:
+        break;
+    }
+    entry.bh_info = asn1_to_bh_info(item.bh_info);
+    out.push_back(std::move(entry));
+  }
+  return out;
+}
+
+asn1::f1ap::global_gnb_id_s ocudu::global_gnb_id_to_asn1(const plmn_identity& plmn, const gnb_id_t& gnb_id)
+{
+  global_gnb_id_s out;
+  out.plmn_id = plmn.to_bytes();
+  out.gnb_id.set_gnb_id().from_number(gnb_id.id, gnb_id.bit_length);
+  return out;
+}
+
+bool ocudu::asn1_to_global_gnb_id(const asn1::f1ap::global_gnb_id_s& asn1_id, plmn_identity& plmn, gnb_id_t& gnb_id)
+{
+  auto parsed_plmn = plmn_identity::from_bytes(asn1_id.plmn_id.to_bytes());
+  if (not parsed_plmn.has_value()) {
+    return false;
+  }
+  if (asn1_id.gnb_id.type() != gnb_id_c::types_opts::gnb_id) {
+    return false;
+  }
+  plmn              = parsed_plmn.value();
+  gnb_id.id         = static_cast<uint32_t>(asn1_id.gnb_id.gnb_id().to_number());
+  gnb_id.bit_length = static_cast<uint8_t>(asn1_id.gnb_id.gnb_id().length());
+  return true;
+}
+
+static qos_flow_level_qos_parameters
+qos_flow_level_qos_params_from_f1ap_asn1(const qos_flow_level_qos_params_s& asn1_qos)
+{
+  qos_flow_level_qos_parameters out{};
+  if (asn1_qos.qos_characteristics.type() == qos_characteristics_c::types_opts::non_dyn_5qi) {
+    const auto& nd     = asn1_qos.qos_characteristics.non_dyn_5qi();
+    out.qos_desc       = non_dyn_5qi_descriptor{};
+    auto&       nondyn = out.qos_desc.get_nondyn_5qi();
+    nondyn.five_qi     = uint_to_five_qi(nd.five_qi);
+    if (nd.qos_prio_level_present) {
+      nondyn.qos_prio_level = qos_prio_level_t{nd.qos_prio_level};
+    }
+    if (nd.averaging_win_present) {
+      nondyn.averaging_win = nd.averaging_win;
+    }
+    if (nd.max_data_burst_volume_present) {
+      nondyn.max_data_burst_volume = nd.max_data_burst_volume;
+    }
+  } else if (asn1_qos.qos_characteristics.type() == qos_characteristics_c::types_opts::dyn_5qi) {
+    const auto& d           = asn1_qos.qos_characteristics.dyn_5qi();
+    out.qos_desc            = dyn_5qi_descriptor{};
+    auto&       dyn         = out.qos_desc.get_dyn_5qi();
+    dyn.qos_prio_level      = qos_prio_level_t{d.qos_prio_level};
+    dyn.packet_delay_budget = d.packet_delay_budget;
+    dyn.per.scalar          = d.packet_error_rate.per_scalar;
+    dyn.per.exponent        = d.packet_error_rate.per_exponent;
+    if (d.five_qi_present) {
+      dyn.five_qi = uint_to_five_qi(d.five_qi);
+    }
+  }
+  out.alloc_retention_prio.prio_level_arp = arp_prio_level_t{asn1_qos.ngran_alloc_retention_prio.prio_level};
+  out.alloc_retention_prio.may_trigger_preemption =
+      asn1_qos.ngran_alloc_retention_prio.pre_emption_cap.value == pre_emption_cap_opts::may_trigger_pre_emption;
+  out.alloc_retention_prio.is_preemptable =
+      asn1_qos.ngran_alloc_retention_prio.pre_emption_vulnerability.value ==
+      pre_emption_vulnerability_opts::pre_emptable;
+  if (asn1_qos.gbr_qos_flow_info_present) {
+    auto& gbr     = out.gbr_qos_info.emplace();
+    gbr.max_br_dl = asn1_qos.gbr_qos_flow_info.max_flow_bit_rate_dl;
+    gbr.max_br_ul = asn1_qos.gbr_qos_flow_info.max_flow_bit_rate_ul;
+    gbr.gbr_dl    = asn1_qos.gbr_qos_flow_info.guaranteed_flow_bit_rate_dl;
+    gbr.gbr_ul    = asn1_qos.gbr_qos_flow_info.guaranteed_flow_bit_rate_ul;
+  }
+  out.reflective_qos_attribute_subject_to = asn1_qos.reflective_qos_attribute_present;
+  return out;
+}
+
+static std::vector<f1ap_bap_layer_bh_rlc_ch_mapping_item>
+asn1_to_bap_layer_bh_rlc_map(const traffic_map_info_c& map_info)
+{
+  std::vector<f1ap_bap_layer_bh_rlc_ch_mapping_item> out;
+  if (map_info.type() != traffic_map_info_c::types_opts::ba_player_bh_rlc_ch_map_info) {
+    return out;
+  }
+  for (const auto& item : map_info.ba_player_bh_rlc_ch_map_info().ba_player_bh_rlc_ch_map_info_to_add) {
+    f1ap_bap_layer_bh_rlc_ch_mapping_item mapped;
+    mapped.mapping_info_idx = static_cast<uint32_t>(item.map_info_idx.to_number());
+    if (item.prior_hop_bap_address_present) {
+      mapped.prior_hop_bap_address = static_cast<uint16_t>(item.prior_hop_bap_address.to_number());
+    }
+    if (item.ingressb_h_rlc_ch_id_present) {
+      mapped.ingress_bh_rlc_ch_id = static_cast<uint16_t>(item.ingressb_h_rlc_ch_id.to_number());
+    }
+    if (item.next_hop_bap_address_present) {
+      mapped.next_hop_bap_address = static_cast<uint16_t>(item.next_hop_bap_address.to_number());
+    }
+    if (item.egressb_h_rlc_ch_id_present) {
+      mapped.egress_bh_rlc_ch_id = static_cast<uint16_t>(item.egressb_h_rlc_ch_id.to_number());
+    }
+    out.push_back(mapped);
+  }
+  return out;
+}
+
+static traffic_map_info_c
+bap_layer_bh_rlc_map_to_asn1(span<const f1ap_bap_layer_bh_rlc_ch_mapping_item> items, span<const uint32_t> rem_list = {})
+{
+  traffic_map_info_c out;
+  auto&              bap_map = out.set_ba_player_bh_rlc_ch_map_info();
+  for (const auto& entry : items) {
+    ba_player_bh_rlc_ch_map_info_item_s item;
+    item.map_info_idx.from_number(entry.mapping_info_idx, 26);
+    if (entry.prior_hop_bap_address.has_value()) {
+      item.prior_hop_bap_address_present = true;
+      item.prior_hop_bap_address.from_number(*entry.prior_hop_bap_address, 10);
+    }
+    if (entry.ingress_bh_rlc_ch_id.has_value()) {
+      item.ingressb_h_rlc_ch_id_present = true;
+      item.ingressb_h_rlc_ch_id.from_number(*entry.ingress_bh_rlc_ch_id, 16);
+    }
+    if (entry.next_hop_bap_address.has_value()) {
+      item.next_hop_bap_address_present = true;
+      item.next_hop_bap_address.from_number(*entry.next_hop_bap_address, 10);
+    }
+    if (entry.egress_bh_rlc_ch_id.has_value()) {
+      item.egressb_h_rlc_ch_id_present = true;
+      item.egressb_h_rlc_ch_id.from_number(*entry.egress_bh_rlc_ch_id, 16);
+    }
+    bap_map.ba_player_bh_rlc_ch_map_info_to_add.push_back(item);
+  }
+  for (uint32_t rem_idx : rem_list) {
+    asn1::fixed_bitstring<26, false, true> bs;
+    bs.from_number(rem_idx, 26);
+    bap_map.ba_player_bh_rlc_ch_map_info_to_rem.push_back(bs);
+  }
+  return out;
+}
+
+template <typename T, typename ASN1Type>
+static void fill_bh_ch_setup_common(T& out, const ASN1Type& in)
+{
+  out.bh_rlc_ch_id = static_cast<uint16_t>(in.bh_rlc_ch_id.to_number());
+  out.mode         = get_rlc_mode(in.rlc_mode);
+  if (in.bh_qos_info.type() == bh_qos_info_c::types_opts::bh_rlc_ch_qos) {
+    out.bh_rlc_ch_qos = qos_flow_level_qos_params_from_f1ap_asn1(in.bh_qos_info.bh_rlc_ch_qos());
+  } else if (in.bh_qos_info.type() == bh_qos_info_c::types_opts::cp_traffic_type) {
+    out.cp_traffic_type = in.bh_qos_info.cp_traffic_type();
+  }
+  if (in.bap_ctrl_pdu_ch_present) {
+    out.bap_ctrl_pdu_ch = (in.bap_ctrl_pdu_ch.value == bap_ctrl_pdu_ch_opts::true_value);
+  }
+  if (in.traffic_map_info_present) {
+    out.bap_layer_bh_rlc_map_to_add = asn1_to_bap_layer_bh_rlc_map(in.traffic_map_info);
+  }
+}
+
+template <typename ASN1Type>
+static void fill_asn1_bh_qos_info(ASN1Type&                                          asn1_qos,
+                                  const std::optional<qos_flow_level_qos_parameters>& qos,
+                                  const std::optional<uint8_t>&                      cp_type)
+{
+  if (cp_type.has_value()) {
+    asn1_qos.set_cp_traffic_type() = *cp_type;
+  } else if (qos.has_value()) {
+    asn1_qos.set_bh_rlc_ch_qos() = qos_flow_level_qos_params_to_f1ap_asn1(*qos);
+  } else {
+    asn1_qos.set_cp_traffic_type() = 0;
+  }
+}
+
+f1ap_bh_ch_to_setup ocudu::make_bh_ch_to_setup(const asn1::f1ap::bh_chs_to_be_setup_item_s& item)
+{
+  f1ap_bh_ch_to_setup out;
+  fill_bh_ch_setup_common(out, item);
+  return out;
+}
+
+f1ap_bh_ch_to_setup ocudu::make_bh_ch_to_setup(const asn1::f1ap::bh_chs_to_be_setup_mod_item_s& item)
+{
+  f1ap_bh_ch_to_setup out;
+  fill_bh_ch_setup_common(out, item);
+  return out;
+}
+
+f1ap_bh_ch_to_modify ocudu::make_bh_ch_to_modify(const asn1::f1ap::bh_chs_to_be_modified_item_s& item)
+{
+  f1ap_bh_ch_to_modify out;
+  out.bh_rlc_ch_id = static_cast<uint16_t>(item.bh_rlc_ch_id.to_number());
+  if (item.rlc_mode_present) {
+    out.mode = get_rlc_mode(item.rlc_mode);
+  }
+  if (item.bh_qos_info.type() == bh_qos_info_c::types_opts::bh_rlc_ch_qos) {
+    out.bh_rlc_ch_qos = qos_flow_level_qos_params_from_f1ap_asn1(item.bh_qos_info.bh_rlc_ch_qos());
+  } else if (item.bh_qos_info.type() == bh_qos_info_c::types_opts::cp_traffic_type) {
+    out.cp_traffic_type = item.bh_qos_info.cp_traffic_type();
+  }
+  if (item.bap_ctrl_pdu_ch_present) {
+    out.bap_ctrl_pdu_ch = (item.bap_ctrl_pdu_ch.value == bap_ctrl_pdu_ch_opts::true_value);
+  }
+  if (item.traffic_map_info_present) {
+    out.bap_layer_bh_rlc_map_to_add = asn1_to_bap_layer_bh_rlc_map(item.traffic_map_info);
+  }
+  return out;
+}
+
+asn1::f1ap::bh_chs_to_be_setup_list_l ocudu::make_bh_chs_to_be_setup_list(span<const f1ap_bh_ch_to_setup> list)
+{
+  bh_chs_to_be_setup_list_l asn1_list(list.size());
+  for (unsigned i = 0; i != list.size(); ++i) {
+    asn1_list[i].load_info_obj(ASN1_F1AP_ID_BH_CHS_TO_BE_SETUP_ITEM);
+    auto& item = asn1_list[i].value().bh_chs_to_be_setup_item();
+    item.bh_rlc_ch_id.from_number(list[i].bh_rlc_ch_id, 16);
+    fill_asn1_bh_qos_info(item.bh_qos_info, list[i].bh_rlc_ch_qos, list[i].cp_traffic_type);
+    item.rlc_mode = rlc_mode_to_f1ap_asn1(list[i].mode);
+    if (list[i].bap_ctrl_pdu_ch) {
+      item.bap_ctrl_pdu_ch_present = true;
+      item.bap_ctrl_pdu_ch.value   = bap_ctrl_pdu_ch_opts::true_value;
+    }
+    if (not list[i].bap_layer_bh_rlc_map_to_add.empty()) {
+      item.traffic_map_info_present = true;
+      item.traffic_map_info         = bap_layer_bh_rlc_map_to_asn1(list[i].bap_layer_bh_rlc_map_to_add);
+    }
+  }
+  return asn1_list;
+}
+
+asn1::f1ap::bh_chs_to_be_setup_mod_list_l ocudu::make_bh_chs_to_be_setup_mod_list(span<const f1ap_bh_ch_to_setup> list)
+{
+  bh_chs_to_be_setup_mod_list_l asn1_list(list.size());
+  for (unsigned i = 0; i != list.size(); ++i) {
+    asn1_list[i].load_info_obj(ASN1_F1AP_ID_BH_CHS_TO_BE_SETUP_MOD_ITEM);
+    auto& item = asn1_list[i].value().bh_chs_to_be_setup_mod_item();
+    item.bh_rlc_ch_id.from_number(list[i].bh_rlc_ch_id, 16);
+    fill_asn1_bh_qos_info(item.bh_qos_info, list[i].bh_rlc_ch_qos, list[i].cp_traffic_type);
+    item.rlc_mode = rlc_mode_to_f1ap_asn1(list[i].mode);
+    if (list[i].bap_ctrl_pdu_ch) {
+      item.bap_ctrl_pdu_ch_present = true;
+      item.bap_ctrl_pdu_ch.value   = bap_ctrl_pdu_ch_opts::true_value;
+    }
+    if (not list[i].bap_layer_bh_rlc_map_to_add.empty()) {
+      item.traffic_map_info_present = true;
+      item.traffic_map_info         = bap_layer_bh_rlc_map_to_asn1(list[i].bap_layer_bh_rlc_map_to_add);
+    }
+  }
+  return asn1_list;
+}
+
+asn1::f1ap::bh_chs_to_be_modified_list_l ocudu::make_bh_chs_to_be_modified_list(span<const f1ap_bh_ch_to_modify> list)
+{
+  bh_chs_to_be_modified_list_l asn1_list(list.size());
+  for (unsigned i = 0; i != list.size(); ++i) {
+    asn1_list[i].load_info_obj(ASN1_F1AP_ID_BH_CHS_TO_BE_MODIFIED_ITEM);
+    auto& item = asn1_list[i].value().bh_chs_to_be_modified_item();
+    item.bh_rlc_ch_id.from_number(list[i].bh_rlc_ch_id, 16);
+    fill_asn1_bh_qos_info(item.bh_qos_info, list[i].bh_rlc_ch_qos, list[i].cp_traffic_type);
+    if (list[i].mode.has_value()) {
+      item.rlc_mode_present = true;
+      item.rlc_mode         = rlc_mode_to_f1ap_asn1(*list[i].mode);
+    }
+    if (list[i].bap_ctrl_pdu_ch.has_value()) {
+      item.bap_ctrl_pdu_ch_present = true;
+      item.bap_ctrl_pdu_ch.value =
+          *list[i].bap_ctrl_pdu_ch ? bap_ctrl_pdu_ch_opts::true_value : bap_ctrl_pdu_ch_opts::nulltype;
+    }
+    if (not list[i].bap_layer_bh_rlc_map_to_add.empty()) {
+      item.traffic_map_info_present = true;
+      item.traffic_map_info         = bap_layer_bh_rlc_map_to_asn1(list[i].bap_layer_bh_rlc_map_to_add);
+    }
+  }
+  return asn1_list;
+}
+
+asn1::f1ap::bh_chs_to_be_released_list_l ocudu::make_bh_chs_to_be_released_list(span<const uint16_t> list)
+{
+  bh_chs_to_be_released_list_l asn1_list(list.size());
+  for (unsigned i = 0; i != list.size(); ++i) {
+    asn1_list[i].load_info_obj(ASN1_F1AP_ID_BH_CHS_TO_BE_RELEASED_ITEM);
+    asn1_list[i].value().bh_chs_to_be_released_item().bh_rlc_ch_id.from_number(list[i], 16);
+  }
+  return asn1_list;
+}
+
+asn1::f1ap::bh_chs_setup_list_l ocudu::make_bh_chs_setup_list(span<const f1ap_bh_ch_setupmod> list)
+{
+  bh_chs_setup_list_l asn1_list(list.size());
+  for (unsigned i = 0; i != list.size(); ++i) {
+    asn1_list[i].load_info_obj(ASN1_F1AP_ID_BH_CHS_SETUP_ITEM);
+    asn1_list[i].value().bh_chs_setup_item().bh_rlc_ch_id.from_number(list[i].bh_rlc_ch_id, 16);
+  }
+  return asn1_list;
+}
+
+asn1::f1ap::bh_chs_setup_mod_list_l ocudu::make_bh_chs_setup_mod_list(span<const f1ap_bh_ch_setupmod> list)
+{
+  bh_chs_setup_mod_list_l asn1_list(list.size());
+  for (unsigned i = 0; i != list.size(); ++i) {
+    asn1_list[i].load_info_obj(ASN1_F1AP_ID_BH_CHS_SETUP_MOD_ITEM);
+    asn1_list[i].value().bh_chs_setup_mod_item().bh_rlc_ch_id.from_number(list[i].bh_rlc_ch_id, 16);
+  }
+  return asn1_list;
+}
+
+asn1::f1ap::bh_chs_modified_list_l ocudu::make_bh_chs_modified_list(span<const f1ap_bh_ch_setupmod> list)
+{
+  bh_chs_modified_list_l asn1_list(list.size());
+  for (unsigned i = 0; i != list.size(); ++i) {
+    asn1_list[i].load_info_obj(ASN1_F1AP_ID_BH_CHS_MODIFIED_ITEM);
+    asn1_list[i].value().bh_chs_modified_item().bh_rlc_ch_id.from_number(list[i].bh_rlc_ch_id, 16);
+  }
+  return asn1_list;
+}
+
+asn1::f1ap::bh_chs_failed_to_be_setup_list_l
+ocudu::make_bh_chs_failed_to_be_setup_list(span<const f1ap_bh_ch_failed_to_setupmod> list)
+{
+  bh_chs_failed_to_be_setup_list_l asn1_list(list.size());
+  for (unsigned i = 0; i != list.size(); ++i) {
+    asn1_list[i].load_info_obj(ASN1_F1AP_ID_BH_CHS_FAILED_TO_BE_SETUP_ITEM);
+    auto& item = asn1_list[i].value().bh_chs_failed_to_be_setup_item();
+    item.bh_rlc_ch_id.from_number(list[i].bh_rlc_ch_id, 16);
+    if (list[i].cause.has_value()) {
+      item.cause_present = true;
+      item.cause         = cause_to_asn1(*list[i].cause);
+    }
+  }
+  return asn1_list;
+}
+
+asn1::f1ap::bh_chs_failed_to_be_setup_mod_list_l
+ocudu::make_bh_chs_failed_to_be_setup_mod_list(span<const f1ap_bh_ch_failed_to_setupmod> list)
+{
+  bh_chs_failed_to_be_setup_mod_list_l asn1_list(list.size());
+  for (unsigned i = 0; i != list.size(); ++i) {
+    asn1_list[i].load_info_obj(ASN1_F1AP_ID_BH_CHS_FAILED_TO_BE_SETUP_MOD_ITEM);
+    auto& item = asn1_list[i].value().bh_chs_failed_to_be_setup_mod_item();
+    item.bh_rlc_ch_id.from_number(list[i].bh_rlc_ch_id, 16);
+    if (list[i].cause.has_value()) {
+      item.cause_present = true;
+      item.cause         = cause_to_asn1(*list[i].cause);
+    }
+  }
+  return asn1_list;
+}
+
+asn1::f1ap::bh_chs_failed_to_be_modified_list_l
+ocudu::make_bh_chs_failed_to_be_modified_list(span<const f1ap_bh_ch_failed_to_setupmod> list)
+{
+  bh_chs_failed_to_be_modified_list_l asn1_list(list.size());
+  for (unsigned i = 0; i != list.size(); ++i) {
+    asn1_list[i].load_info_obj(ASN1_F1AP_ID_BH_CHS_FAILED_TO_BE_MODIFIED_ITEM);
+    auto& item = asn1_list[i].value().bh_chs_failed_to_be_modified_item();
+    item.bh_rlc_ch_id.from_number(list[i].bh_rlc_ch_id, 16);
+    if (list[i].cause.has_value()) {
+      item.cause_present = true;
+      item.cause         = cause_to_asn1(*list[i].cause);
+    }
+  }
+  return asn1_list;
+}
+
+f1ap_bh_ch_setupmod ocudu::make_bh_ch_setupmod(const asn1::f1ap::bh_chs_setup_item_s& item)
+{
+  return {static_cast<uint16_t>(item.bh_rlc_ch_id.to_number())};
+}
+
+f1ap_bh_ch_setupmod ocudu::make_bh_ch_setupmod(const asn1::f1ap::bh_chs_setup_mod_item_s& item)
+{
+  return {static_cast<uint16_t>(item.bh_rlc_ch_id.to_number())};
+}
+
+f1ap_bh_ch_setupmod ocudu::make_bh_ch_setupmod(const asn1::f1ap::bh_chs_modified_item_s& item)
+{
+  return {static_cast<uint16_t>(item.bh_rlc_ch_id.to_number())};
+}
+
+f1ap_bh_ch_failed_to_setupmod
+ocudu::make_bh_ch_failed_to_setupmod(const asn1::f1ap::bh_chs_failed_to_be_setup_item_s& item)
+{
+  f1ap_bh_ch_failed_to_setupmod out{static_cast<uint16_t>(item.bh_rlc_ch_id.to_number()), std::nullopt};
+  if (item.cause_present) {
+    out.cause = asn1_to_cause(item.cause);
+  }
+  return out;
+}
+
+f1ap_bh_ch_failed_to_setupmod
+ocudu::make_bh_ch_failed_to_setupmod(const asn1::f1ap::bh_chs_failed_to_be_setup_mod_item_s& item)
+{
+  f1ap_bh_ch_failed_to_setupmod out{static_cast<uint16_t>(item.bh_rlc_ch_id.to_number()), std::nullopt};
+  if (item.cause_present) {
+    out.cause = asn1_to_cause(item.cause);
+  }
+  return out;
+}
+
+f1ap_bh_ch_failed_to_setupmod
+ocudu::make_bh_ch_failed_to_setupmod(const asn1::f1ap::bh_chs_failed_to_be_modified_item_s& item)
+{
+  f1ap_bh_ch_failed_to_setupmod out{static_cast<uint16_t>(item.bh_rlc_ch_id.to_number()), std::nullopt};
+  if (item.cause_present) {
+    out.cause = asn1_to_cause(item.cause);
+  }
+  return out;
+}
+
+void ocudu::fill_asn1_iab_tnl_address_request(asn1::f1ap::iab_tnl_address_request_ies_container& out,
+                                              const f1ap_iab_tnl_address_request&                in)
+{
+  if (in.ipv4_addresses_requested.has_value()) {
+    out.ia_bv4_addresses_requested_present = true;
+    out.ia_bv4_addresses_requested.ia_bv4_addresses_requested =
+        iab_tnl_addresses_requested_to_asn1(*in.ipv4_addresses_requested);
+  }
+  if (in.ipv6_addresses_requested.has_value()) {
+    out.iab_ip_v6_request_type_present = true;
+    out.iab_ip_v6_request_type.set_ip_v6_address() =
+        iab_tnl_addresses_requested_to_asn1(*in.ipv6_addresses_requested);
+  } else if (in.ipv6_prefixes_requested.has_value()) {
+    out.iab_ip_v6_request_type_present = true;
+    out.iab_ip_v6_request_type.set_ip_v6_prefix() =
+        iab_tnl_addresses_requested_to_asn1(*in.ipv6_prefixes_requested);
+  }
+  if (not in.tnl_addresses_to_remove.empty()) {
+    out.iab_tnl_addresses_to_rem_list_present = true;
+    out.iab_tnl_addresses_to_rem_list.resize(in.tnl_addresses_to_remove.size());
+    for (unsigned i = 0; i != in.tnl_addresses_to_remove.size(); ++i) {
+      out.iab_tnl_addresses_to_rem_list[i].load_info_obj(ASN1_F1AP_ID_IAB_TNL_ADDRESSES_TO_REM_ITEM);
+      out.iab_tnl_addresses_to_rem_list[i].value().iab_tnl_addresses_to_rem_item().iab_tnl_address =
+          iab_tnl_address_to_asn1(in.tnl_addresses_to_remove[i]);
+    }
+  }
+  if (not in.tnl_addresses_exception.empty()) {
+    out.iab_tnl_addresses_exception_present = true;
+    for (const auto& addr : in.tnl_addresses_exception) {
+      iab_tnl_address_item_s item;
+      item.iab_tnl_address = iab_tnl_address_to_asn1(addr);
+      out.iab_tnl_addresses_exception.iab_tnl_address_list.push_back(item);
+    }
+  }
+}
+
+f1ap_iab_tnl_address_request
+ocudu::asn1_to_iab_tnl_address_request(const asn1::f1ap::iab_tnl_address_request_ies_container& in)
+{
+  f1ap_iab_tnl_address_request out;
+  if (in.ia_bv4_addresses_requested_present) {
+    out.ipv4_addresses_requested =
+        asn1_to_iab_tnl_addresses_requested(in.ia_bv4_addresses_requested.ia_bv4_addresses_requested);
+  }
+  if (in.iab_ip_v6_request_type_present) {
+    if (in.iab_ip_v6_request_type.type() == iab_ip_v6_request_type_c::types_opts::ip_v6_address) {
+      out.ipv6_addresses_requested = asn1_to_iab_tnl_addresses_requested(in.iab_ip_v6_request_type.ip_v6_address());
+    } else if (in.iab_ip_v6_request_type.type() == iab_ip_v6_request_type_c::types_opts::ip_v6_prefix) {
+      out.ipv6_prefixes_requested = asn1_to_iab_tnl_addresses_requested(in.iab_ip_v6_request_type.ip_v6_prefix());
+    }
+  }
+  if (in.iab_tnl_addresses_to_rem_list_present) {
+    for (const auto& item : in.iab_tnl_addresses_to_rem_list) {
+      out.tnl_addresses_to_remove.push_back(
+          asn1_to_iab_tnl_address(item.value().iab_tnl_addresses_to_rem_item().iab_tnl_address));
+    }
+  }
+  if (in.iab_tnl_addresses_exception_present) {
+    for (const auto& item : in.iab_tnl_addresses_exception.iab_tnl_address_list) {
+      out.tnl_addresses_exception.push_back(asn1_to_iab_tnl_address(item.iab_tnl_address));
+    }
+  }
+  return out;
+}
+
+void ocudu::fill_asn1_iab_tnl_address_response(asn1::f1ap::iab_tnl_address_resp_ies_container& out,
+                                               const f1ap_iab_tnl_address_response&             in)
+{
+  out.iab_allocated_tnl_address_list.resize(in.allocated_tnl_addresses.size());
+  for (unsigned i = 0; i != in.allocated_tnl_addresses.size(); ++i) {
+    out.iab_allocated_tnl_address_list[i].load_info_obj(ASN1_F1AP_ID_IAB_ALLOCATED_TNL_ADDRESS_ITEM);
+    auto& item           = out.iab_allocated_tnl_address_list[i].value().iab_allocated_tnl_address_item();
+    item.iab_tnl_address = iab_tnl_address_to_asn1(in.allocated_tnl_addresses[i]);
+    if (in.allocated_tnl_addresses[i].usage.has_value()) {
+      item.iab_tnl_address_usage_present = true;
+      item.iab_tnl_address_usage         = iab_tnl_address_usage_to_asn1(*in.allocated_tnl_addresses[i].usage);
+    }
+  }
+}
+
+f1ap_iab_tnl_address_response
+ocudu::asn1_to_iab_tnl_address_response(const asn1::f1ap::iab_tnl_address_resp_ies_container& in)
+{
+  f1ap_iab_tnl_address_response out;
+  out.success = true;
+  for (const auto& container : in.iab_allocated_tnl_address_list) {
+    const auto& item = container.value().iab_allocated_tnl_address_item();
+    auto        addr = asn1_to_iab_tnl_address(item.iab_tnl_address);
+    if (item.iab_tnl_address_usage_present) {
+      addr.usage = asn1_to_iab_tnl_address_usage(item.iab_tnl_address_usage);
+    }
+    out.allocated_tnl_addresses.push_back(addr);
+  }
+  return out;
+}
+
+void ocudu::fill_asn1_bap_map_cfg_request(asn1::f1ap::bap_map_cfg_ies_container&        out,
+                                          const f1ap_bap_mapping_configuration_request& in)
+{
+  if (not in.bh_routing_info_added_list.empty()) {
+    out.bh_routing_info_added_list_present = true;
+    out.bh_routing_info_added_list.resize(in.bh_routing_info_added_list.size());
+    for (unsigned i = 0; i != in.bh_routing_info_added_list.size(); ++i) {
+      out.bh_routing_info_added_list[i].load_info_obj(ASN1_F1AP_ID_BH_ROUTING_INFO_ADDED_LIST_ITEM);
+      auto& item = out.bh_routing_info_added_list[i].value().bh_routing_info_added_list_item();
+      item.bap_routing_id.bap_address.from_number(in.bh_routing_info_added_list[i].routing_id.bap_address, 10);
+      item.bap_routing_id.bap_path_id.from_number(in.bh_routing_info_added_list[i].routing_id.bap_path_id, 10);
+      item.next_hop_bap_address.from_number(in.bh_routing_info_added_list[i].next_hop_bap_address, 10);
+      if (in.bh_routing_info_added_list[i].non_f1_terminating_topology_ind) {
+        item.ie_exts_present                                = true;
+        item.ie_exts.non_f1terminating_topology_ind_present = true;
+        item.ie_exts.non_f1terminating_topology_ind.value   = non_f1terminating_topology_ind_opts::true_value;
+      }
+    }
+  }
+  if (not in.bh_routing_info_removed_list.empty()) {
+    out.bh_routing_info_remd_list_present = true;
+    out.bh_routing_info_remd_list.resize(in.bh_routing_info_removed_list.size());
+    for (unsigned i = 0; i != in.bh_routing_info_removed_list.size(); ++i) {
+      out.bh_routing_info_remd_list[i].load_info_obj(ASN1_F1AP_ID_BH_ROUTING_INFO_REMD_LIST_ITEM);
+      auto& item = out.bh_routing_info_remd_list[i].value().bh_routing_info_remd_list_item();
+      item.bap_routing_id.bap_address.from_number(in.bh_routing_info_removed_list[i].bap_address, 10);
+      item.bap_routing_id.bap_path_id.from_number(in.bh_routing_info_removed_list[i].bap_path_id, 10);
+    }
+  }
+  if (not in.ip_to_l2_traffic_map_to_add.empty() or not in.ip_to_l2_traffic_map_to_rem.empty()) {
+    out.traffic_map_info_present = true;
+    auto& ip2l2                  = out.traffic_map_info.set_ip_tolayer2_traffic_map_info();
+    for (const auto& entry : in.ip_to_l2_traffic_map_to_add) {
+      ip_tolayer2_traffic_map_info_item_s item;
+      item.map_info_idx.from_number(entry.mapping_info_idx, 26);
+      item.ip_hdr_info.dest_iab_tnl_address = iab_tnl_address_to_asn1(entry.dest_iab_tnl_address);
+      if (not entry.dscp_list.empty()) {
+        item.ip_hdr_info.ds_info_list_present = true;
+        for (uint8_t dscp : entry.dscp_list) {
+          asn1::fixed_bitstring<6, false, true> bs;
+          bs.from_number(dscp, 6);
+          item.ip_hdr_info.ds_info_list.push_back(bs);
+        }
+      }
+      if (entry.ipv6_flow_label.has_value()) {
+        item.ip_hdr_info.ip_v6_flow_label_present = true;
+        item.ip_hdr_info.ip_v6_flow_label.from_number(*entry.ipv6_flow_label, 20);
+      }
+      item.bh_info = bh_info_to_asn1(entry.bh_info);
+      ip2l2.ip_tolayer2_traffic_map_info_to_add.push_back(item);
+    }
+    for (uint32_t rem_idx : in.ip_to_l2_traffic_map_to_rem) {
+      asn1::fixed_bitstring<26, false, true> bs;
+      bs.from_number(rem_idx, 26);
+      ip2l2.ip_tolayer2_traffic_map_info_to_rem.push_back(bs);
+    }
+  } else if (not in.bap_layer_bh_rlc_map_to_add.empty() or not in.bap_layer_bh_rlc_map_to_rem.empty()) {
+    out.traffic_map_info_present = true;
+    out.traffic_map_info =
+        bap_layer_bh_rlc_map_to_asn1(in.bap_layer_bh_rlc_map_to_add, in.bap_layer_bh_rlc_map_to_rem);
+  }
+  if (in.buffer_size_thresh.has_value()) {
+    out.buffer_size_thresh_present = true;
+    out.buffer_size_thresh         = *in.buffer_size_thresh;
+  }
+  if (in.rerouting_enable_ind) {
+    out.re_routing_enable_ind_present = true;
+    out.re_routing_enable_ind.value   = re_routing_enable_ind_opts::true_value;
+  }
+}
+
+f1ap_bap_mapping_configuration_request
+ocudu::asn1_to_bap_map_cfg_request(const asn1::f1ap::bap_map_cfg_ies_container& in)
+{
+  f1ap_bap_mapping_configuration_request out;
+  if (in.bh_routing_info_added_list_present) {
+    for (const auto& container : in.bh_routing_info_added_list) {
+      const auto&                     item = container.value().bh_routing_info_added_list_item();
+      f1ap_bh_routing_info_added_item entry;
+      entry.routing_id.bap_address = static_cast<uint16_t>(item.bap_routing_id.bap_address.to_number());
+      entry.routing_id.bap_path_id = static_cast<uint16_t>(item.bap_routing_id.bap_path_id.to_number());
+      entry.next_hop_bap_address   = static_cast<uint16_t>(item.next_hop_bap_address.to_number());
+      if (item.ie_exts_present and item.ie_exts.non_f1terminating_topology_ind_present) {
+        entry.non_f1_terminating_topology_ind =
+            (item.ie_exts.non_f1terminating_topology_ind.value == non_f1terminating_topology_ind_opts::true_value);
+      }
+      out.bh_routing_info_added_list.push_back(entry);
+    }
+  }
+  if (in.bh_routing_info_remd_list_present) {
+    for (const auto& container : in.bh_routing_info_remd_list) {
+      const auto& item = container.value().bh_routing_info_remd_list_item();
+      out.bh_routing_info_removed_list.push_back(
+          {static_cast<uint16_t>(item.bap_routing_id.bap_address.to_number()),
+           static_cast<uint16_t>(item.bap_routing_id.bap_path_id.to_number())});
+    }
+  }
+  if (in.traffic_map_info_present) {
+    if (in.traffic_map_info.type() == traffic_map_info_c::types_opts::ip_tolayer2_traffic_map_info) {
+      const auto& ip2l2 = in.traffic_map_info.ip_tolayer2_traffic_map_info();
+      for (const auto& item : ip2l2.ip_tolayer2_traffic_map_info_to_add) {
+        f1ap_ip_to_layer2_traffic_mapping_item entry;
+        entry.mapping_info_idx     = static_cast<uint32_t>(item.map_info_idx.to_number());
+        entry.dest_iab_tnl_address = asn1_to_iab_tnl_address(item.ip_hdr_info.dest_iab_tnl_address);
+        if (item.ip_hdr_info.ds_info_list_present) {
+          for (const auto& dscp_bs : item.ip_hdr_info.ds_info_list) {
+            entry.dscp_list.push_back(static_cast<uint8_t>(dscp_bs.to_number()));
+          }
+        }
+        if (item.ip_hdr_info.ip_v6_flow_label_present) {
+          entry.ipv6_flow_label = static_cast<uint32_t>(item.ip_hdr_info.ip_v6_flow_label.to_number());
+        }
+        entry.bh_info = asn1_to_bh_info(item.bh_info);
+        out.ip_to_l2_traffic_map_to_add.push_back(std::move(entry));
+      }
+      for (const auto& rem_bs : ip2l2.ip_tolayer2_traffic_map_info_to_rem) {
+        out.ip_to_l2_traffic_map_to_rem.push_back(static_cast<uint32_t>(rem_bs.to_number()));
+      }
+    } else if (in.traffic_map_info.type() == traffic_map_info_c::types_opts::ba_player_bh_rlc_ch_map_info) {
+      out.bap_layer_bh_rlc_map_to_add = asn1_to_bap_layer_bh_rlc_map(in.traffic_map_info);
+      for (const auto& rem_bs :
+           in.traffic_map_info.ba_player_bh_rlc_ch_map_info().ba_player_bh_rlc_ch_map_info_to_rem) {
+        out.bap_layer_bh_rlc_map_to_rem.push_back(static_cast<uint32_t>(rem_bs.to_number()));
+      }
+    }
+  }
+  if (in.buffer_size_thresh_present) {
+    out.buffer_size_thresh = in.buffer_size_thresh;
+  }
+  if (in.re_routing_enable_ind_present) {
+    out.rerouting_enable_ind = (in.re_routing_enable_ind.value == re_routing_enable_ind_opts::true_value);
+  }
+  return out;
+}
+
+void ocudu::fill_asn1_iab_up_cfg_upd_request(asn1::f1ap::iab_up_cfg_upd_request_ies_container& out,
+                                             const f1ap_iab_up_configuration_update_request&   in)
+{
+  if (not in.ul_up_tnl_info_to_update_list.empty()) {
+    out.ul_up_tnl_info_to_upd_list_present = true;
+    out.ul_up_tnl_info_to_upd_list.resize(in.ul_up_tnl_info_to_update_list.size());
+    for (unsigned i = 0; i != in.ul_up_tnl_info_to_update_list.size(); ++i) {
+      out.ul_up_tnl_info_to_upd_list[i].load_info_obj(ASN1_F1AP_ID_UL_UP_TNL_INFO_TO_UPD_LIST_ITEM);
+      auto& item = out.ul_up_tnl_info_to_upd_list[i].value().ul_up_tnl_info_to_upd_list_item();
+      up_transport_layer_info_to_asn1(item.ul_up_tnl_info, in.ul_up_tnl_info_to_update_list[i].ul_up_tnl_info);
+      if (in.ul_up_tnl_info_to_update_list[i].new_ul_up_tnl_info.has_value()) {
+        item.new_ul_up_tnl_info_present = true;
+        up_transport_layer_info_to_asn1(item.new_ul_up_tnl_info,
+                                        *in.ul_up_tnl_info_to_update_list[i].new_ul_up_tnl_info);
+      }
+      item.bh_info = bh_info_to_asn1(in.ul_up_tnl_info_to_update_list[i].bh_info);
+    }
+  }
+  if (not in.ul_up_tnl_address_to_update_list.empty()) {
+    out.ul_up_tnl_address_to_upd_list_present = true;
+    out.ul_up_tnl_address_to_upd_list.resize(in.ul_up_tnl_address_to_update_list.size());
+    for (unsigned i = 0; i != in.ul_up_tnl_address_to_update_list.size(); ++i) {
+      out.ul_up_tnl_address_to_upd_list[i].load_info_obj(ASN1_F1AP_ID_UL_UP_TNL_ADDRESS_TO_UPD_LIST_ITEM);
+      auto& item = out.ul_up_tnl_address_to_upd_list[i].value().ul_up_tnl_address_to_upd_list_item();
+      tla_to_asn1_bitstring(item.old_ip_adress, in.ul_up_tnl_address_to_update_list[i].old_ip_address);
+      tla_to_asn1_bitstring(item.new_ip_adress, in.ul_up_tnl_address_to_update_list[i].new_ip_address);
+    }
+  }
+}
+
+f1ap_iab_up_configuration_update_request
+ocudu::asn1_to_iab_up_cfg_upd_request(const asn1::f1ap::iab_up_cfg_upd_request_ies_container& in)
+{
+  f1ap_iab_up_configuration_update_request out;
+  if (in.ul_up_tnl_info_to_upd_list_present) {
+    for (const auto& container : in.ul_up_tnl_info_to_upd_list) {
+      const auto&                        item = container.value().ul_up_tnl_info_to_upd_list_item();
+      f1ap_ul_up_tnl_info_to_update_item entry;
+      entry.ul_up_tnl_info = asn1_to_up_transport_layer_info(item.ul_up_tnl_info);
+      if (item.new_ul_up_tnl_info_present) {
+        entry.new_ul_up_tnl_info = asn1_to_up_transport_layer_info(item.new_ul_up_tnl_info);
+      }
+      entry.bh_info = asn1_to_bh_info(item.bh_info);
+      out.ul_up_tnl_info_to_update_list.push_back(std::move(entry));
+    }
+  }
+  if (in.ul_up_tnl_address_to_upd_list_present) {
+    for (const auto& container : in.ul_up_tnl_address_to_upd_list) {
+      const auto& item = container.value().ul_up_tnl_address_to_upd_list_item();
+      out.ul_up_tnl_address_to_update_list.push_back(
+          {tla_from_asn1_bitstring(item.old_ip_adress), tla_from_asn1_bitstring(item.new_ip_adress)});
+    }
+  }
+  return out;
+}
+
+void ocudu::fill_asn1_iab_up_cfg_upd_response(asn1::f1ap::iab_up_cfg_upd_resp_ies_container& out,
+                                              const f1ap_iab_up_configuration_update_response& in)
+{
+  if (not in.dl_up_tnl_address_to_update_list.empty()) {
+    out.dl_up_tnl_address_to_upd_list_present = true;
+    out.dl_up_tnl_address_to_upd_list.resize(in.dl_up_tnl_address_to_update_list.size());
+    for (unsigned i = 0; i != in.dl_up_tnl_address_to_update_list.size(); ++i) {
+      out.dl_up_tnl_address_to_upd_list[i].load_info_obj(ASN1_F1AP_ID_DL_UP_TNL_ADDRESS_TO_UPD_LIST_ITEM);
+      auto& item = out.dl_up_tnl_address_to_upd_list[i].value().dl_up_tnl_address_to_upd_list_item();
+      tla_to_asn1_bitstring(item.old_ip_adress, in.dl_up_tnl_address_to_update_list[i].old_ip_address);
+      tla_to_asn1_bitstring(item.new_ip_adress, in.dl_up_tnl_address_to_update_list[i].new_ip_address);
+    }
+  }
+}
+
+f1ap_iab_up_configuration_update_response
+ocudu::asn1_to_iab_up_cfg_upd_response(const asn1::f1ap::iab_up_cfg_upd_resp_ies_container& in)
+{
+  f1ap_iab_up_configuration_update_response out;
+  out.success = true;
+  if (in.dl_up_tnl_address_to_upd_list_present) {
+    for (const auto& container : in.dl_up_tnl_address_to_upd_list) {
+      const auto& item = container.value().dl_up_tnl_address_to_upd_list_item();
+      out.dl_up_tnl_address_to_update_list.push_back(
+          {tla_from_asn1_bitstring(item.old_ip_adress), tla_from_asn1_bitstring(item.new_ip_adress)});
+    }
+  }
+  return out;
+}
+
+void ocudu::fill_asn1_miab_f1_setup_trigger(asn1::f1ap::miabf1_setup_trigger_ies_container& out,
+                                            const f1ap_miab_f1_setup_triggering&            in)
+{
+  out.target_gnb_id = global_gnb_id_to_asn1(in.target_plmn, in.target_gnb_id);
+  if (in.target_gnb_ip_address.has_value()) {
+    out.target_gnb_ip_address_present = true;
+    tla_to_asn1_bitstring(out.target_gnb_ip_address, *in.target_gnb_ip_address);
+  }
+  if (in.target_se_gw_ip_address.has_value()) {
+    out.target_se_gw_ip_address_present = true;
+    tla_to_asn1_bitstring(out.target_se_gw_ip_address, *in.target_se_gw_ip_address);
+  }
+}
+
+f1ap_miab_f1_setup_triggering
+ocudu::asn1_to_miab_f1_setup_trigger(const asn1::f1ap::miabf1_setup_trigger_ies_container& in)
+{
+  f1ap_miab_f1_setup_triggering out;
+  asn1_to_global_gnb_id(in.target_gnb_id, out.target_plmn, out.target_gnb_id);
+  if (in.target_gnb_ip_address_present) {
+    out.target_gnb_ip_address = tla_from_asn1_bitstring(in.target_gnb_ip_address);
+  }
+  if (in.target_se_gw_ip_address_present) {
+    out.target_se_gw_ip_address = tla_from_asn1_bitstring(in.target_se_gw_ip_address);
+  }
+  return out;
+}
+
+void ocudu::fill_asn1_miab_f1_setup_outcome_notif(asn1::f1ap::miabf1_setup_outcome_notif_ies_container& out,
+                                                  const f1ap_miab_f1_setup_outcome_notification&       in)
+{
+  out.f1_setup_outcome.value = in.success ? f1_setup_outcome_opts::success : f1_setup_outcome_opts::fail;
+  if (not in.activated_cells_map_list.empty()) {
+    out.activ_cells_map_list_present = true;
+    out.activ_cells_map_list.resize(in.activated_cells_map_list.size());
+    for (unsigned i = 0; i != in.activated_cells_map_list.size(); ++i) {
+      out.activ_cells_map_list[i].load_info_obj(ASN1_F1AP_ID_ACTIV_CELLS_MAP_LIST_ITEM);
+      auto& item                   = out.activ_cells_map_list[i].value().activ_cells_map_list_item();
+      item.nr_cgi_for_target_lc_du = cgi_to_asn1(in.activated_cells_map_list[i].nr_cgi_for_target_du);
+      item.nr_cgi_for_source_lc_du = cgi_to_asn1(in.activated_cells_map_list[i].nr_cgi_for_source_du);
+    }
+  }
+  if (in.target_f1_terminating_donor_plmn.has_value() and in.target_f1_terminating_donor_gnb_id.has_value()) {
+    out.target_f1_terminating_donor_gnb_id_present = true;
+    out.target_f1_terminating_donor_gnb_id =
+        global_gnb_id_to_asn1(*in.target_f1_terminating_donor_plmn, *in.target_f1_terminating_donor_gnb_id);
+  }
+}
+
+f1ap_miab_f1_setup_outcome_notification
+ocudu::asn1_to_miab_f1_setup_outcome_notif(const asn1::f1ap::miabf1_setup_outcome_notif_ies_container& in)
+{
+  f1ap_miab_f1_setup_outcome_notification out;
+  out.success = (in.f1_setup_outcome.value == f1_setup_outcome_opts::success);
+  if (in.activ_cells_map_list_present) {
+    for (const auto& container : in.activ_cells_map_list) {
+      const auto& item   = container.value().activ_cells_map_list_item();
+      auto        target = cgi_from_asn1(item.nr_cgi_for_target_lc_du);
+      auto        source = cgi_from_asn1(item.nr_cgi_for_source_lc_du);
+      if (target.has_value() and source.has_value()) {
+        out.activated_cells_map_list.push_back({target.value(), source.value()});
+      }
+    }
+  }
+  if (in.target_f1_terminating_donor_gnb_id_present) {
+    plmn_identity plmn = plmn_identity::test_value();
+    gnb_id_t      gnb_id{};
+    if (asn1_to_global_gnb_id(in.target_f1_terminating_donor_gnb_id, plmn, gnb_id)) {
+      out.target_f1_terminating_donor_plmn   = plmn;
+      out.target_f1_terminating_donor_gnb_id = gnb_id;
+    }
+  }
+  return out;
+}

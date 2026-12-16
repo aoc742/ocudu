@@ -245,6 +245,30 @@ public:
 
   void on_ref_time_info_report(const f1ap_time_ref_info& info) override { last_ref_time_info_report = info; }
 
+  f1ap_iab_tnl_address_response on_iab_tnl_address_request(const f1ap_iab_tnl_address_request& req) override
+  {
+    last_iab_tnl_address_request = req;
+    return next_iab_tnl_address_response;
+  }
+
+  f1ap_iab_up_configuration_update_response
+  on_iab_up_configuration_update(const f1ap_iab_up_configuration_update_request& req) override
+  {
+    last_iab_up_cfg_upd_request = req;
+    return next_iab_up_cfg_upd_response;
+  }
+
+  void on_miab_f1_setup_outcome_notification(const f1ap_miab_f1_setup_outcome_notification& notif) override
+  {
+    last_miab_f1_setup_outcome_notif = notif;
+  }
+
+  std::optional<f1ap_iab_tnl_address_request>             last_iab_tnl_address_request;
+  f1ap_iab_tnl_address_response                           next_iab_tnl_address_response{.success = false};
+  std::optional<f1ap_iab_up_configuration_update_request> last_iab_up_cfg_upd_request;
+  f1ap_iab_up_configuration_update_response               next_iab_up_cfg_upd_response{.success = true};
+  std::optional<f1ap_miab_f1_setup_outcome_notification>  last_miab_f1_setup_outcome_notif;
+
   void set_ue_id(uint16_t ue_id_) { ue_id = ue_id_; }
 
   ocucp::du_setup_request last_f1_setup_request_msg;

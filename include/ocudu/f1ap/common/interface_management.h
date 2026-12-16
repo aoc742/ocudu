@@ -35,6 +35,10 @@ struct f1ap_cell_to_bar {
   nr_cell_global_id_t cgi;
   /// New MIB cellBarred state for the cell: true for barred, false for notBarred (TS 38.331).
   bool barred = true;
+  /// Optional SIB1 IAB barring state (TS 38.473 Cells-to-be-Barred-Item IE extension).
+  std::optional<bool> iab_barred;
+  /// Optional SIB1 Mobile-IAB barring state (TS 38.473 Cells-to-be-Barred-Item IE extension).
+  std::optional<bool> mobile_iab_barred;
 };
 
 } // namespace ocudu

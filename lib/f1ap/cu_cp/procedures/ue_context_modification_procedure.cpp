@@ -345,6 +345,39 @@ static void fill_asn1_ue_context_modification_request(asn1::f1ap::ue_context_mod
     asn1_request->full_cfg_present = true;
     asn1::bool_to_enum(asn1_request->full_cfg, request.full_cfg.value());
   }
+
+  // bh chs to be setup mod list
+  if (!request.bh_chs_to_be_setup_mod_list.empty()) {
+    std::vector<f1ap_bh_ch_to_setup> bh_setup_mod = request.bh_chs_to_be_setup_mod_list;
+    if (request.cfg_bap_address.has_value() and bh_setup_mod.front().bap_layer_bh_rlc_map_to_add.empty()) {
+      f1ap_bap_layer_bh_rlc_ch_mapping_item bap_map;
+      bap_map.mapping_info_idx     = 0;
+      bap_map.next_hop_bap_address = *request.cfg_bap_address;
+      bap_map.egress_bh_rlc_ch_id  = bh_setup_mod.front().bh_rlc_ch_id;
+      bh_setup_mod.front().bap_layer_bh_rlc_map_to_add.push_back(bap_map);
+    }
+    asn1_request->bh_chs_to_be_setup_mod_list_present = true;
+    asn1_request->bh_chs_to_be_setup_mod_list         = make_bh_chs_to_be_setup_mod_list(bh_setup_mod);
+  }
+
+  // bh chs to be modified list
+  if (!request.bh_chs_to_be_modified_list.empty()) {
+    asn1_request->bh_chs_to_be_modified_list_present = true;
+    asn1_request->bh_chs_to_be_modified_list         = make_bh_chs_to_be_modified_list(request.bh_chs_to_be_modified_list);
+  }
+
+  // bh chs to be released list
+  if (!request.bh_chs_to_be_released_list.empty()) {
+    asn1_request->bh_chs_to_be_released_list_present = true;
+    asn1_request->bh_chs_to_be_released_list         = make_bh_chs_to_be_released_list(request.bh_chs_to_be_released_list);
+  }
+
+  // IAB conditional RRC message delivery indication
+  if (request.iab_conditional_rrc_msg_delivery_ind) {
+    asn1_request->iab_conditional_rrc_msg_delivery_ind_present = true;
+    asn1_request->iab_conditional_rrc_msg_delivery_ind.value =
+        asn1::f1ap::iab_conditional_rrc_msg_delivery_ind_opts::true_value;
+  }
 }
 
 static void fill_f1ap_ue_context_modification_response(f1ap_ue_context_modification_response&   res,
@@ -454,6 +487,36 @@ static void fill_f1ap_ue_context_modification_response(f1ap_ue_context_modificat
   // Add full configuration
   if (asn1_response->full_cfg_present) {
     res.full_cfg = asn1_response->full_cfg.to_string();
+  }
+
+  // bh chs setup mod list
+  if (asn1_response->bh_chs_setup_mod_list_present) {
+    for (const auto& item : asn1_response->bh_chs_setup_mod_list) {
+      res.bh_chs_setup_mod_list.push_back(make_bh_ch_setupmod(item.value().bh_chs_setup_mod_item()));
+    }
+  }
+
+  // bh chs modified list
+  if (asn1_response->bh_chs_modified_list_present) {
+    for (const auto& item : asn1_response->bh_chs_modified_list) {
+      res.bh_chs_modified_list.push_back(make_bh_ch_setupmod(item.value().bh_chs_modified_item()));
+    }
+  }
+
+  // bh chs failed to be setup mod list
+  if (asn1_response->bh_chs_failed_to_be_setup_mod_list_present) {
+    for (const auto& item : asn1_response->bh_chs_failed_to_be_setup_mod_list) {
+      res.bh_chs_failed_to_be_setup_mod_list.push_back(
+          make_bh_ch_failed_to_setupmod(item.value().bh_chs_failed_to_be_setup_mod_item()));
+    }
+  }
+
+  // bh chs failed to be modified list
+  if (asn1_response->bh_chs_failed_to_be_modified_list_present) {
+    for (const auto& item : asn1_response->bh_chs_failed_to_be_modified_list) {
+      res.bh_chs_failed_to_be_modified_list.push_back(
+          make_bh_ch_failed_to_setupmod(item.value().bh_chs_failed_to_be_modified_item()));
+    }
   }
 }
 

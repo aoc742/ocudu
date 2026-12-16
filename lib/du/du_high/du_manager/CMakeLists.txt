@@ -30,6 +30,7 @@ target_link_libraries(ocudu_du_manager
         ocudu_du_config_validators
         mac_configuration_helpers
         ocudu_rlc
+        ocudu_bap
         ocudu_f1u_du
         ocudu_gtpu
         ocudu_ntn_lib)

@@ -165,6 +165,33 @@ bool f1ap_du_ue_context_modification_procedure::create_du_request(const asn1::f1
                                          item->serving_cell_mo_list_item().ssb_freq});
     }
   }
+
+  // > Pass BH RLC channels to setup/modify/release.
+  if (msg->bh_chs_to_be_setup_mod_list_present) {
+    for (const auto& bh_ch : msg->bh_chs_to_be_setup_mod_list) {
+      auto parsed = make_bh_ch_to_setup(bh_ch.value().bh_chs_to_be_setup_mod_item());
+      if (not du_request.cfg_bap_address.has_value()) {
+        for (const auto& map_item : parsed.bap_layer_bh_rlc_map_to_add) {
+          if (map_item.next_hop_bap_address.has_value()) {
+            du_request.cfg_bap_address = *map_item.next_hop_bap_address;
+            break;
+          }
+        }
+      }
+      du_request.bh_chs_to_setup.push_back(std::move(parsed));
+    }
+  }
+  if (msg->bh_chs_to_be_modified_list_present) {
+    for (const auto& bh_ch : msg->bh_chs_to_be_modified_list) {
+      du_request.bh_chs_to_mod.push_back(make_bh_ch_to_modify(bh_ch.value().bh_chs_to_be_modified_item()));
+    }
+  }
+  if (msg->bh_chs_to_be_released_list_present) {
+    for (const auto& bh_ch : msg->bh_chs_to_be_released_list) {
+      du_request.bh_chs_to_rem.push_back(
+          static_cast<uint16_t>(bh_ch.value().bh_chs_to_be_released_item().bh_rlc_ch_id.to_number()));
+    }
+  }
   return true;
 }
 
@@ -230,6 +257,16 @@ void f1ap_du_ue_context_modification_procedure::send_ue_context_modification_res
     resp->serving_cell_mo_encoded_in_cgc_list =
         make_serving_cell_mo_encoded_in_cgc_list(du_response.serving_cell_mo_encoded_in_cgc_list);
   }
+
+  // > BH Channels SetupMod / Modified / Failed Lists.
+  resp->bh_chs_setup_mod_list                = make_bh_chs_setup_mod_list(du_response.bh_chs_setup);
+  resp->bh_chs_setup_mod_list_present        = resp->bh_chs_setup_mod_list.size() > 0;
+  resp->bh_chs_modified_list                 = make_bh_chs_modified_list(du_response.bh_chs_mod);
+  resp->bh_chs_modified_list_present         = resp->bh_chs_modified_list.size() > 0;
+  resp->bh_chs_failed_to_be_setup_mod_list   = make_bh_chs_failed_to_be_setup_mod_list(du_response.failed_bh_ch_setups);
+  resp->bh_chs_failed_to_be_setup_mod_list_present = resp->bh_chs_failed_to_be_setup_mod_list.size() > 0;
+  resp->bh_chs_failed_to_be_modified_list    = make_bh_chs_failed_to_be_modified_list(du_response.failed_bh_ch_mods);
+  resp->bh_chs_failed_to_be_modified_list_present = resp->bh_chs_failed_to_be_modified_list.size() > 0;
 
   ue.f1ap_msg_notifier.on_new_message(f1ap_msg);
 }

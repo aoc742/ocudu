@@ -172,3 +172,73 @@ TEST(f1ap_asn1_helpers_test, gbr_qos_flow_information_of_gbr_drb_is_converted)
   ASSERT_EQ(gbr_qos_info.max_packet_loss_rate_dl, 20);
   ASSERT_EQ(gbr_qos_info.max_packet_loss_rate_ul, 10);
 }
+
+TEST(f1ap_asn1_helpers_test, iab_tnl_address_roundtrip_ipv4_and_ipv6)
+{
+  f1ap_iab_tnl_address ipv4_in;
+  ipv4_in.type      = f1ap_iab_tnl_address::addr_type::ipv4;
+  ipv4_in.ipv4_addr = {10, 53, 3, 17};
+  ipv4_in.usage     = f1ap_iab_tnl_address_usage::f1_u;
+
+  asn1::f1ap::iab_tnl_address_c asn1_v4  = iab_tnl_address_to_asn1(ipv4_in);
+  f1ap_iab_tnl_address          ipv4_out = asn1_to_iab_tnl_address(asn1_v4);
+  EXPECT_EQ(ipv4_out.type, f1ap_iab_tnl_address::addr_type::ipv4);
+  EXPECT_EQ(ipv4_out.ipv4_addr, ipv4_in.ipv4_addr);
+
+  f1ap_iab_tnl_address ipv6_in;
+  ipv6_in.type      = f1ap_iab_tnl_address::addr_type::ipv6;
+  ipv6_in.ipv6_addr = {0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2};
+  auto                 asn1_v6  = iab_tnl_address_to_asn1(ipv6_in);
+  f1ap_iab_tnl_address ipv6_out = asn1_to_iab_tnl_address(asn1_v6);
+  EXPECT_EQ(ipv6_out.type, f1ap_iab_tnl_address::addr_type::ipv6);
+  EXPECT_EQ(ipv6_out.ipv6_addr, ipv6_in.ipv6_addr);
+}
+
+TEST(f1ap_asn1_helpers_test, non_ue_iab_procedures_and_bh_ch_helpers_roundtrip)
+{
+  // IAB TNL Address Request / Response
+  f1ap_iab_tnl_address_request tnl_req;
+  tnl_req.ipv4_addresses_requested = f1ap_iab_tnl_addresses_requested{.all_traffic = 1, .f1_c = 1, .f1_u = 1};
+  asn1::f1ap::iab_tnl_address_request_ies_container asn1_tnl_req;
+  fill_asn1_iab_tnl_address_request(asn1_tnl_req, tnl_req);
+  f1ap_iab_tnl_address_request tnl_req_out = asn1_to_iab_tnl_address_request(asn1_tnl_req);
+  ASSERT_TRUE(tnl_req_out.ipv4_addresses_requested.has_value());
+  EXPECT_EQ(tnl_req_out.ipv4_addresses_requested->all_traffic, 1);
+  EXPECT_EQ(tnl_req_out.ipv4_addresses_requested->f1_c, 1);
+  EXPECT_EQ(tnl_req_out.ipv4_addresses_requested->f1_u, 1);
+
+  f1ap_iab_tnl_address_response tnl_resp;
+  tnl_resp.success = true;
+  tnl_resp.allocated_tnl_addresses.push_back(
+      f1ap_iab_tnl_address{.type = f1ap_iab_tnl_address::addr_type::ipv4, .ipv4_addr = {10, 53, 3, 10}, .usage = f1ap_iab_tnl_address_usage::f1_c});
+  asn1::f1ap::iab_tnl_address_resp_ies_container asn1_tnl_resp;
+  fill_asn1_iab_tnl_address_response(asn1_tnl_resp, tnl_resp);
+  f1ap_iab_tnl_address_response tnl_resp_out = asn1_to_iab_tnl_address_response(asn1_tnl_resp);
+  ASSERT_EQ(tnl_resp_out.allocated_tnl_addresses.size(), 1U);
+  EXPECT_EQ(tnl_resp_out.allocated_tnl_addresses[0].ipv4_addr, (std::array<uint8_t, 4>{10, 53, 3, 10}));
+  EXPECT_EQ(tnl_resp_out.allocated_tnl_addresses[0].usage, f1ap_iab_tnl_address_usage::f1_c);
+
+  // BAP Mapping Configuration
+  f1ap_bap_mapping_configuration_request bap_req;
+  bap_req.bh_routing_info_added_list.push_back(
+      {.routing_id = {.bap_address = 0x002, .bap_path_id = 0x001}, .next_hop_bap_address = 0x001});
+  bap_req.rerouting_enable_ind = true;
+  asn1::f1ap::bap_map_cfg_ies_container asn1_bap_req;
+  fill_asn1_bap_map_cfg_request(asn1_bap_req, bap_req);
+  auto bap_req_out = asn1_to_bap_map_cfg_request(asn1_bap_req);
+  ASSERT_EQ(bap_req_out.bh_routing_info_added_list.size(), 1U);
+  EXPECT_EQ(bap_req_out.bh_routing_info_added_list[0].routing_id.bap_address, 0x002);
+  EXPECT_EQ(bap_req_out.bh_routing_info_added_list[0].routing_id.bap_path_id, 0x001);
+  EXPECT_EQ(bap_req_out.bh_routing_info_added_list[0].next_hop_bap_address, 0x001);
+  EXPECT_TRUE(bap_req_out.rerouting_enable_ind);
+
+  // BH RLC channel setup/mod list conversion
+  f1ap_bh_ch_to_setup ch_setup;
+  ch_setup.bh_rlc_ch_id = 1;
+  ch_setup.mode         = rlc_mode::am;
+  auto asn1_setup_list  = make_bh_chs_to_be_setup_list(std::vector<f1ap_bh_ch_to_setup>{ch_setup});
+  ASSERT_EQ(asn1_setup_list.size(), 1U);
+  f1ap_bh_ch_to_setup ch_out = make_bh_ch_to_setup(asn1_setup_list[0]->bh_chs_to_be_setup_item());
+  EXPECT_EQ(ch_out.bh_rlc_ch_id, 1);
+  EXPECT_EQ(ch_out.mode, rlc_mode::am);
+}

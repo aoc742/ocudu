@@ -9,6 +9,7 @@
 #include "../converters/scheduler_configuration_helpers.h"
 #include "../du_cell_manager.h"
 #include "../du_manager_context.h"
+#include "../du_ue/du_ue_manager.h"
 #include "../ran_resource_management/du_ran_resource_manager.h"
 #include "ocudu/adt/format.h"
 #include "ocudu/mac/config/mac_config_helpers.h"
@@ -359,6 +360,9 @@ async_task<void> du_setup_procedure::handle_f1_setup_response(const f1_setup_res
   }
 
   // Success case.
+  if (resp.value().bap_address.has_value()) {
+    ctxt.ue_mng.set_bap_address(*resp.value().bap_address);
+  }
 
   // Activate respective cells.
   return launch_async(

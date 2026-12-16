@@ -7,6 +7,7 @@
 
 #include "ocudu/adt/byte_buffer.h"
 #include "ocudu/f1ap/common/f1ap_cho_types.h"
+#include "ocudu/f1ap/common/f1ap_iab_types.h"
 #include "ocudu/f1ap/f1ap_ue_id_types.h"
 #include "ocudu/f1ap/ue_context_management_configs.h"
 #include "ocudu/ran/cause/f1ap_cause.h"
@@ -102,6 +103,8 @@ struct f1ap_ue_context_setup_request {
   std::optional<gnb_cu_ue_f1ap_id_t>                     new_gnb_cu_ue_f1ap_id;
   std::optional<ran_ue_id_t>                             ran_ue_id;
   std::optional<f1ap_conditional_inter_du_mobility_info> conditional_inter_du_mobility_info;
+  std::vector<f1ap_bh_ch_to_setup>                       bh_chs_to_be_setup_list;
+  std::optional<uint16_t>                                cfg_bap_address;
 };
 
 struct f1ap_du_to_cu_rrc_info {
@@ -141,6 +144,8 @@ struct f1ap_ue_context_setup_response {
   std::optional<bool>                              inactivity_monitoring_resp;
   std::vector<f1ap_srbs_setup_mod_item>            srbs_setup_list;
   std::optional<nr_cell_global_id_t>               requested_target_cell_id; // present when CHO was requested
+  std::vector<f1ap_bh_ch_setupmod>                 bh_chs_setup_list;
+  std::vector<f1ap_bh_ch_failed_to_setupmod>       bh_chs_failed_to_be_setup_list;
 
   // UE Context Setup Failure
   std::optional<f1ap_cause_t>              cause;
@@ -194,6 +199,11 @@ struct f1ap_ue_context_modification_request {
   std::optional<uint8_t>                             serving_cell_mo;
   std::optional<bool>                                need_for_gap;
   std::optional<bool>                                full_cfg;
+  std::vector<f1ap_bh_ch_to_setup>                   bh_chs_to_be_setup_mod_list;
+  std::vector<f1ap_bh_ch_to_modify>                  bh_chs_to_be_modified_list;
+  std::vector<uint16_t>                              bh_chs_to_be_released_list;
+  std::optional<uint16_t>                            cfg_bap_address;
+  bool                                               iab_conditional_rrc_msg_delivery_ind = false;
 };
 
 struct f1ap_associated_scell_item {
@@ -218,6 +228,10 @@ struct f1ap_ue_context_modification_response {
   std::vector<f1ap_srbs_setup_mod_item>            srbs_setup_mod_list;
   std::vector<f1ap_srbs_setup_mod_item>            srbs_modified_list;
   std::optional<bool>                              full_cfg;
+  std::vector<f1ap_bh_ch_setupmod>                 bh_chs_setup_mod_list;
+  std::vector<f1ap_bh_ch_setupmod>                 bh_chs_modified_list;
+  std::vector<f1ap_bh_ch_failed_to_setupmod>       bh_chs_failed_to_be_setup_mod_list;
+  std::vector<f1ap_bh_ch_failed_to_setupmod>       bh_chs_failed_to_be_modified_list;
 
   // UE Context Modification Failure
   std::optional<f1ap_cause_t> cause;

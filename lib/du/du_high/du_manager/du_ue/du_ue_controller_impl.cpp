@@ -312,6 +312,12 @@ async_task<void> du_ue_controller_impl::handle_rb_stop_request(bool stop_srbs)
       drb.stop();
     }
 
+    // > Disconnect all IAB BH-RLC channels.
+    for (const auto& bh_pair : bearers.bh_rlc_chs()) {
+      du_ue_bh_rlc_ch& bh_ch = *bh_pair.second;
+      bh_ch.stop();
+    }
+
     // > Disconnect SRBs.
     if (stop_srbs) {
       for (du_ue_srb& srb : bearers.srbs()) {

@@ -192,6 +192,17 @@ static void fill_asn1_gnb_cu_configuration_update(asn1::f1ap::gnb_cu_cfg_upd_s& 
 
       asn1_cell.nr_cgi            = cgi_to_asn1(cell.cgi);
       asn1_cell.cell_barred.value = cell.barred ? cell_barred_opts::barred : cell_barred_opts::not_barred;
+      if (cell.iab_barred.has_value()) {
+        asn1_cell.ie_exts_present            = true;
+        asn1_cell.ie_exts.iab_barred_present = true;
+        asn1_cell.ie_exts.iab_barred.value   = *cell.iab_barred ? iab_barred_opts::barred : iab_barred_opts::not_barred;
+      }
+      if (cell.mobile_iab_barred.has_value()) {
+        asn1_cell.ie_exts_present                   = true;
+        asn1_cell.ie_exts.mobile_iab_barred_present = true;
+        asn1_cell.ie_exts.mobile_iab_barred.value =
+            *cell.mobile_iab_barred ? mobile_iab_barred_opts::barred : mobile_iab_barred_opts::not_barred;
+      }
 
       asn1_cfg_update->cells_to_be_barred_list.push_back(asn1_cell_container);
     }
@@ -201,6 +212,20 @@ static void fill_asn1_gnb_cu_configuration_update(asn1::f1ap::gnb_cu_cfg_upd_s& 
   if (!cfg_update.gnb_cu_name.empty()) {
     asn1_cfg_update->gnb_cu_name_present = true;
     asn1_cfg_update->gnb_cu_name.from_string(cfg_update.gnb_cu_name);
+  }
+
+  if (cfg_update.bap_address.has_value()) {
+    asn1_cfg_update->bap_address_present = true;
+    asn1_cfg_update->bap_address.from_number(*cfg_update.bap_address, 10);
+  }
+  if (!cfg_update.tnl_addr_info_to_add.empty()) {
+    asn1_cfg_update->transport_layer_address_info_present = true;
+    asn1_cfg_update->transport_layer_address_info =
+        transport_layer_address_info_to_asn1(cfg_update.tnl_addr_info_to_add);
+  }
+  if (!cfg_update.ul_bh_non_up_traffic_map.empty()) {
+    asn1_cfg_update->ul_bh_non_up_traffic_map_present = true;
+    asn1_cfg_update->ul_bh_non_up_traffic_map = ul_bh_non_up_traffic_map_to_asn1(cfg_update.ul_bh_non_up_traffic_map);
   }
 }
 

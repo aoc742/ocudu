@@ -711,3 +711,59 @@ TEST_F(ue_config_tester, when_meas_cfg_present_without_drbs_then_procedure_is_no
   ASSERT_TRUE(proc.ready());
   ASSERT_TRUE(proc.get().result);
 }
+
+TEST_F(ue_config_tester, when_bh_rlc_channels_and_bap_address_are_configured_then_cell_group_ext2_and_mac_are_updated)
+{
+  f1ap_ue_context_update_request req = create_f1ap_ue_context_update_request(test_ue->ue_index, {}, {});
+  req.cfg_bap_address                = 0x002;
+  f1ap_bh_ch_to_setup bh_ch;
+  bh_ch.bh_rlc_ch_id = 1;
+  bh_ch.mode         = rlc_mode::am;
+  req.bh_chs_to_setup.push_back(bh_ch);
+
+  start_procedure(req);
+  ASSERT_TRUE(this->mac.last_ue_reconf_msg.has_value());
+  ASSERT_EQ(this->mac.last_ue_reconf_msg->bh_bearers_to_addmod.size(), 1U);
+  EXPECT_GE(this->mac.last_ue_reconf_msg->bh_bearers_to_addmod[0].lcid.value(), 320U);
+  ASSERT_TRUE(this->mac.last_ue_reconf_msg->sched_cfg.bh_lc_config_list.has_value());
+  ASSERT_EQ(this->mac.last_ue_reconf_msg->sched_cfg.bh_lc_config_list->size(), 1U);
+  EXPECT_EQ((*this->mac.last_ue_reconf_msg->sched_cfg.bh_lc_config_list)[0].lcid,
+            this->mac.last_ue_reconf_msg->bh_bearers_to_addmod[0].lcid);
+
+  mac_finishes_ue_config(test_ue->ue_index, true);
+  ASSERT_TRUE(proc.ready());
+  const f1ap_ue_context_update_response res = proc.get();
+  ASSERT_TRUE(res.result);
+  ASSERT_EQ(res.bh_chs_setup.size(), 1U);
+  EXPECT_EQ(res.bh_chs_setup[0].bh_rlc_ch_id, 1U);
+
+  asn1::rrc_nr::cell_group_cfg_s cell_group;
+  asn1::cbit_ref                 bref(res.cell_group_cfg);
+  ASSERT_EQ(asn1::unpack(cell_group, bref), asn1::OCUDUASN_SUCCESS);
+  ASSERT_TRUE(cell_group.bap_address_r16_present);
+  EXPECT_EQ(cell_group.bap_address_r16.to_number(), 0x002U);
+  ASSERT_NE(cell_group.bh_rlc_ch_to_add_mod_list_r16.get(), nullptr);
+  ASSERT_EQ(cell_group.bh_rlc_ch_to_add_mod_list_r16->size(), 1U);
+  EXPECT_EQ((*cell_group.bh_rlc_ch_to_add_mod_list_r16)[0].bh_rlc_ch_id_r16.to_number(), 1U);
+  ASSERT_TRUE((*cell_group.bh_rlc_ch_to_add_mod_list_r16)[0].bh_lc_ch_id_r16_present);
+  EXPECT_GE((*cell_group.bh_rlc_ch_to_add_mod_list_r16)[0].bh_lc_ch_id_r16.bh_lc_ch_id_ext_r16(), 320U);
+
+  // Also test releasing the BH RLC channel.
+  f1ap_ue_context_update_request rel_req = create_f1ap_ue_context_update_request(test_ue->ue_index, {}, {});
+  rel_req.bh_chs_to_rem.push_back(1);
+  start_procedure(rel_req);
+  ASSERT_TRUE(this->mac.last_ue_reconf_msg.has_value());
+  ASSERT_EQ(this->mac.last_ue_reconf_msg->bh_bearers_to_rem.size(), 1U);
+  ASSERT_TRUE(this->mac.last_ue_reconf_msg->sched_cfg.bh_lc_config_list.has_value());
+  EXPECT_TRUE(this->mac.last_ue_reconf_msg->sched_cfg.bh_lc_config_list->empty());
+  mac_finishes_ue_config(test_ue->ue_index, true);
+  ASSERT_TRUE(proc.ready());
+  const f1ap_ue_context_update_response rel_res = proc.get();
+  ASSERT_TRUE(rel_res.result);
+  asn1::rrc_nr::cell_group_cfg_s rel_cg;
+  asn1::cbit_ref                 rel_bref(rel_res.cell_group_cfg);
+  ASSERT_EQ(asn1::unpack(rel_cg, rel_bref), asn1::OCUDUASN_SUCCESS);
+  ASSERT_NE(rel_cg.bh_rlc_ch_to_release_list_r16.get(), nullptr);
+  ASSERT_EQ(rel_cg.bh_rlc_ch_to_release_list_r16->size(), 1U);
+  EXPECT_EQ((*rel_cg.bh_rlc_ch_to_release_list_r16)[0].to_number(), 1U);
+}

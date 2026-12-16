@@ -6,7 +6,9 @@
 #pragma once
 
 #include "ocudu/adt/byte_buffer.h"
+#include "ocudu/f1ap/common/f1ap_iab_types.h"
 #include "ocudu/f1ap/du/f1ap_du_connection_manager.h"
+#include "ocudu/support/async/async_no_op_task.h"
 #include "ocudu/f1ap/du/f1ap_du_metrics_collector.h"
 #include "ocudu/f1ap/du/f1ap_du_time_provider.h"
 #include "ocudu/f1ap/du/f1ap_du_ue_config.h"
@@ -217,6 +219,36 @@ public:
 
   /// \brief Retrieve the time provider used to obtain slot-to-time mappings for reference time reporting.
   virtual f1ap_du_time_provider& get_time_provider() = 0;
+
+  /// \brief Allocate IAB TNL addresses from the DU pool (proc 34, TS 38.473).
+  virtual async_task<f1ap_iab_tnl_address_response>
+  request_iab_tnl_address_allocation(const f1ap_iab_tnl_address_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(f1ap_iab_tnl_address_response{false, {}, f1ap_cause_transport_t::unspecified});
+  }
+
+  /// \brief Apply BAP routing / traffic mapping configuration at the DU (proc 32, TS 38.473).
+  virtual async_task<f1ap_bap_mapping_configuration_response>
+  request_bap_mapping_configuration(const f1ap_bap_mapping_configuration_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(f1ap_bap_mapping_configuration_response{true, std::nullopt});
+  }
+
+  /// \brief Apply IAB UP configuration update at the DU (proc 35, TS 38.473).
+  virtual async_task<f1ap_iab_up_configuration_update_response>
+  request_iab_up_configuration_update(const f1ap_iab_up_configuration_update_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(f1ap_iab_up_configuration_update_response{true, {}, std::nullopt});
+  }
+
+  /// \brief Notify the DU of a Rel-18 mIAB F1 Setup Triggering message (proc 90, TS 38.473).
+  virtual void on_miab_f1_setup_triggering(const f1ap_miab_f1_setup_triggering& msg) { (void)msg; }
+
+  /// \brief Notify the DU of a Rel-18 mIAB F1 Setup Outcome Notification message (proc 91, TS 38.473).
+  virtual void on_miab_f1_setup_outcome_notification(const f1ap_miab_f1_setup_outcome_notification& msg) { (void)msg; }
 };
 
 /// \brief The F1AP uses this interface to notify the DU of paging.

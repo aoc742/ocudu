@@ -29,6 +29,10 @@ void cu_configuration_procedure::operator()(coro_context<async_task<gnbcu_config
 {
   CORO_BEGIN(ctx);
 
+  if (request.bap_address.has_value()) {
+    ue_mng.set_bap_address(*request.bap_address);
+  }
+
   // Bar/unbar cells (TS 38.473 Cells to be Barred List). Applied before any deactivation, so that a bar and a
   // deactivation carried in the same message bar the cell first.
   for (list_index = 0; list_index != request.cells_to_bar.size(); ++list_index) {
@@ -90,5 +94,12 @@ async_task<void> cu_configuration_procedure::bar_cell(const f1ap_cell_to_bar& ce
   if (cell_index == INVALID_DU_CELL_INDEX) {
     return launch_no_op_task();
   }
-  return cell_mng.set_cell_barred(cell_index, cell.barred);
+  return launch_async([this, cell_index, cell](coro_context<async_task<void>>& ctx) {
+    CORO_BEGIN(ctx);
+    CORO_AWAIT(cell_mng.set_cell_barred(cell_index, cell.barred));
+    if (cell.iab_barred.has_value() or cell.mobile_iab_barred.has_value()) {
+      CORO_AWAIT(cell_mng.update_iab_barring(cell_index, cell.iab_barred, cell.mobile_iab_barred));
+    }
+    CORO_RETURN();
+  });
 }

@@ -6,6 +6,7 @@
 #pragma once
 
 #include "ocudu/adt/byte_buffer.h"
+#include "ocudu/f1ap/common/f1ap_iab_types.h"
 #include "ocudu/f1ap/common/interface_management.h"
 #include "ocudu/ran/carrier_configuration.h"
 #include "ocudu/ran/du_types.h"
@@ -16,6 +17,7 @@
 #include "ocudu/ran/s_nssai.h"
 #include "ocudu/ran/subcarrier_spacing.h"
 #include "ocudu/ran/tac.h"
+#include "ocudu/support/async/async_no_op_task.h"
 #include "ocudu/support/async/async_task.h"
 #include <chrono>
 #include <optional>
@@ -70,17 +72,22 @@ struct f1_cell_setup_params {
 
 /// \brief Message that initiates a F1 Setup procedure.
 struct f1_setup_request_message {
-  gnb_du_id_t                       gnb_du_id;
-  std::string                       gnb_du_name;
-  uint8_t                           rrc_version;
-  std::vector<f1_cell_setup_params> served_cells;
+  gnb_du_id_t                                       gnb_du_id;
+  std::string                                       gnb_du_name;
+  uint8_t                                           rrc_version;
+  std::vector<f1_cell_setup_params>                 served_cells;
+  std::optional<uint16_t>                           bap_address;
+  std::vector<f1ap_transport_up_layer_address_info> tnl_addr_info_to_add;
   /// Time to wait for the CU-CP response before the procedure fails.
   std::chrono::milliseconds response_timeout{3000};
 };
 
 /// Outcome of the F1 Setup procedure.
 struct f1_setup_success {
-  std::vector<f1ap_cell_to_activate> cells_to_activate;
+  std::vector<f1ap_cell_to_activate>                cells_to_activate;
+  std::optional<uint16_t>                           bap_address;
+  std::vector<f1ap_transport_up_layer_address_info> tnl_addr_info_to_add;
+  std::vector<f1ap_ul_bh_non_up_traffic_map_item>   ul_bh_non_up_traffic_map;
   /// Packed F1AP PDUs captured during the setup exchange.
   byte_buffer packed_f1_setup_request;
   byte_buffer packed_f1_setup_response;
@@ -118,9 +125,12 @@ struct gnbdu_config_update_response {
 /// gNB-CU initiated Config Update as per TS 38.473, Section 8.2.5.
 /// Request sent by CU to DU via F1AP gNB-CU Configuration Update.
 struct gnbcu_config_update_request {
-  std::vector<f1ap_cell_to_activate> cells_to_activate;
-  std::vector<nr_cell_global_id_t>   cells_to_deactivate;
-  std::vector<f1ap_cell_to_bar>      cells_to_bar;
+  std::vector<f1ap_cell_to_activate>                cells_to_activate;
+  std::vector<nr_cell_global_id_t>                  cells_to_deactivate;
+  std::vector<f1ap_cell_to_bar>                     cells_to_bar;
+  std::optional<uint16_t>                           bap_address;
+  std::vector<f1ap_transport_up_layer_address_info> tnl_addr_info_to_add;
+  std::vector<f1ap_ul_bh_non_up_traffic_map_item>   ul_bh_non_up_traffic_map;
 };
 
 /// Result of gNB-CU initiated Config Update as per TS 38.473, Section 8.2.5.
@@ -159,6 +169,28 @@ public:
 
   /// \brief Query whether the F1-C interface has been setup with the CU-CP.
   virtual bool is_f1_setup() const = 0;
+
+  /// \brief Initiates F1AP IAB TNL Address Allocation from DU side (proc 34, TS 38.473).
+  virtual async_task<f1ap_iab_tnl_address_response>
+  handle_iab_tnl_address_allocation(const f1ap_iab_tnl_address_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(f1ap_iab_tnl_address_response{});
+  }
+
+  /// \brief Initiates F1AP IAB UP Configuration Update from DU side (proc 35, TS 38.473).
+  virtual async_task<f1ap_iab_up_configuration_update_response>
+  handle_iab_up_configuration_update(const f1ap_iab_up_configuration_update_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(f1ap_iab_up_configuration_update_response{});
+  }
+
+  /// \brief Sends Rel-18 mIAB F1 Setup Outcome Notification (proc 91, TS 38.473).
+  virtual void handle_miab_f1_setup_outcome_notification(const f1ap_miab_f1_setup_outcome_notification& msg)
+  {
+    (void)msg;
+  }
 };
 
 /// Notifier used by F1AP to signal to the DU any CU-initiated requests related with the F1AP interface management.

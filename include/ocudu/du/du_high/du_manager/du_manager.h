@@ -7,7 +7,9 @@
 
 #include "ocudu/du/du_high/du_manager/du_configurator.h"
 #include "ocudu/f1ap/du/f1ap_du.h"
+#include "ocudu/f1ap/common/f1ap_iab_types.h"
 #include "ocudu/f1ap/du/f1ap_du_positioning_handler.h"
+#include "ocudu/support/async/async_no_op_task.h"
 #include "ocudu/mac/mac_cell_manager.h"
 #include "ocudu/ran/du_types.h"
 #include "ocudu/support/async/async_task.h"
@@ -110,6 +112,14 @@ public:
 
   /// Retrieve handler of F1AP Write-Replace Warning (PWS) requests.
   virtual du_manager_pws_handler& get_pws_handler() = 0;
+
+  /// Allocate Stage-1 IAB TNL addresses from the DU pool (F1AP proc 34, TS 38.473).
+  virtual async_task<f1ap_iab_tnl_address_response>
+  handle_iab_tnl_address_allocation(const f1ap_iab_tnl_address_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(f1ap_iab_tnl_address_response{false, {}, f1ap_cause_transport_t::unspecified});
+  }
 };
 
 /// Interface to initiate and stop the DU manager activity.

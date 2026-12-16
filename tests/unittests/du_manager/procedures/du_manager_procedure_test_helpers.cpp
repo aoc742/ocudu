@@ -8,11 +8,43 @@
 #include "lib/du/du_high/du_manager/procedures/ue_creation_procedure.h"
 #include "tests/test_doubles/utils/test_rng.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/bap/bap_entity.h"
 #include "ocudu/mac/config/mac_config_helpers.h"
 #include "ocudu/rlc/rlc_srb_config_factory.h"
 
 using namespace ocudu;
 using namespace odu;
+
+namespace {
+class dummy_bap_rx_sdu_notifier : public bap_rx_sdu_notifier
+{
+public:
+  void on_new_sdu(byte_buffer /*sdu*/) override {}
+};
+class dummy_bap_tx_pdu_notifier : public bap_tx_pdu_notifier
+{
+public:
+  void on_new_pdu(bap_address_t /*next_hop*/, bh_rlc_channel_id_t /*egress_ch*/, byte_buffer /*pdu*/) override {}
+};
+} // namespace
+
+struct ue_manager_dummy::bap_holder {
+  dummy_bap_rx_sdu_notifier rx;
+  dummy_bap_tx_pdu_notifier tx;
+  bap_entity                entity;
+  bap_holder() : entity(bap_entity_config_t{.local_bap_address = bap_address_t{1}}, rx, tx) {}
+};
+
+ue_manager_dummy::ue_manager_dummy()  = default;
+ue_manager_dummy::~ue_manager_dummy() = default;
+
+bap_entity* ue_manager_dummy::get_bap_entity()
+{
+  if (stage1_bap == nullptr) {
+    stage1_bap = std::make_unique<bap_holder>();
+  }
+  return &stage1_bap->entity;
+}
 
 ul_ccch_indication_message ocudu::odu::create_test_ul_ccch_message(rnti_t rnti)
 {

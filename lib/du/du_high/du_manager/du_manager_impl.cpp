@@ -23,6 +23,7 @@
 #include "ocudu/support/async/execute_on_blocking.h"
 #include "ocudu/support/executors/execute_until_success.h"
 #include "ocudu/support/synchronization/sync_event.h"
+#include <arpa/inet.h>
 #include <thread>
 
 using namespace ocudu;
@@ -229,4 +230,180 @@ async_task<std::vector<du_cell_index_t>>
 du_manager_impl::handle_write_replace_warning(const write_replace_warning_information& req)
 {
   return launch_async<du_pws_broadcast_procedure>(req, params, cell_mng);
+}
+
+async_task<f1ap_iab_tnl_address_response>
+du_manager_impl::handle_iab_tnl_address_allocation(const f1ap_iab_tnl_address_request& request)
+{
+  std::array<uint8_t, 4> prefix{10, 53, 3, 0};
+  {
+    const std::string probe = params.iab_tnl_ipv4_pool_prefix + "0";
+    struct ::in_addr  in{};
+    if (::inet_pton(AF_INET, probe.c_str(), &in) == 1) {
+      const uint32_t h = ntohl(in.s_addr);
+      prefix[0]        = static_cast<uint8_t>((h >> 24U) & 0xffU);
+      prefix[1]        = static_cast<uint8_t>((h >> 16U) & 0xffU);
+      prefix[2]        = static_cast<uint8_t>((h >> 8U) & 0xffU);
+    }
+  }
+
+  for (const auto& rem : request.tnl_addresses_to_remove) {
+    if (rem.type == f1ap_iab_tnl_address::addr_type::ipv4 and rem.ipv4_addr[0] == prefix[0] and
+        rem.ipv4_addr[1] == prefix[1] and rem.ipv4_addr[2] == prefix[2]) {
+      allocated_iab_tnl_host_octets.erase(rem.ipv4_addr[3]);
+    } else if (rem.type == f1ap_iab_tnl_address::addr_type::ipv6) {
+      allocated_iab_tnl_ipv6_tags.erase(rem.ipv6_addr[15]);
+    } else if (rem.type == f1ap_iab_tnl_address::addr_type::ipv6_prefix) {
+      allocated_iab_tnl_ipv6_prefix_tags.erase(rem.ipv6_prefix[7]);
+    }
+  }
+
+  std::unordered_set<uint8_t> skip_ipv4;
+  std::unordered_set<uint8_t> skip_ipv6;
+  std::unordered_set<uint8_t> skip_ipv6_prefix;
+  for (const auto& exc : request.tnl_addresses_exception) {
+    if (exc.type == f1ap_iab_tnl_address::addr_type::ipv4 and exc.ipv4_addr[0] == prefix[0] and
+        exc.ipv4_addr[1] == prefix[1] and exc.ipv4_addr[2] == prefix[2]) {
+      skip_ipv4.insert(exc.ipv4_addr[3]);
+    } else if (exc.type == f1ap_iab_tnl_address::addr_type::ipv6) {
+      skip_ipv6.insert(exc.ipv6_addr[15]);
+    } else if (exc.type == f1ap_iab_tnl_address::addr_type::ipv6_prefix) {
+      skip_ipv6_prefix.insert(exc.ipv6_prefix[7]);
+    }
+  }
+
+  f1ap_iab_tnl_address_response resp{};
+  resp.success = true;
+  std::vector<uint8_t> newly_v4;
+  std::vector<uint8_t> newly_v6;
+  std::vector<uint8_t> newly_v6_prefix;
+
+  auto rollback = [&]() {
+    for (uint8_t h : newly_v4) {
+      allocated_iab_tnl_host_octets.erase(h);
+    }
+    for (uint8_t t : newly_v6) {
+      allocated_iab_tnl_ipv6_tags.erase(t);
+    }
+    for (uint8_t t : newly_v6_prefix) {
+      allocated_iab_tnl_ipv6_prefix_tags.erase(t);
+    }
+    resp.allocated_tnl_addresses.clear();
+    resp.success = false;
+    resp.cause   = f1ap_cause_transport_t::transport_res_unavailable;
+  };
+
+  auto alloc_ipv4 = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+    for (uint16_t i = 0; i != count; ++i) {
+      std::optional<uint8_t> chosen;
+      for (unsigned attempt = 0; attempt < 240U; ++attempt) {
+        if (next_iab_tnl_host_octet < 10U or next_iab_tnl_host_octet >= 250U) {
+          next_iab_tnl_host_octet = 10U;
+        }
+        const uint8_t cand = next_iab_tnl_host_octet++;
+        if (allocated_iab_tnl_host_octets.count(cand) == 0 and skip_ipv4.count(cand) == 0) {
+          chosen = cand;
+          break;
+        }
+      }
+      if (not chosen.has_value()) {
+        return false;
+      }
+      allocated_iab_tnl_host_octets.insert(*chosen);
+      newly_v4.push_back(*chosen);
+      f1ap_iab_tnl_address addr{};
+      addr.type      = f1ap_iab_tnl_address::addr_type::ipv4;
+      addr.ipv4_addr = {prefix[0], prefix[1], prefix[2], *chosen};
+      addr.usage     = usage;
+      resp.allocated_tnl_addresses.push_back(addr);
+    }
+    return true;
+  };
+
+  auto alloc_ipv6 = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+    for (uint16_t i = 0; i != count; ++i) {
+      std::optional<uint8_t> chosen;
+      for (unsigned attempt = 0; attempt < 240U; ++attempt) {
+        if (next_iab_tnl_ipv6_tag < 10U or next_iab_tnl_ipv6_tag >= 250U) {
+          next_iab_tnl_ipv6_tag = 10U;
+        }
+        const uint8_t cand = next_iab_tnl_ipv6_tag++;
+        if (allocated_iab_tnl_ipv6_tags.count(cand) == 0 and skip_ipv6.count(cand) == 0) {
+          chosen = cand;
+          break;
+        }
+      }
+      if (not chosen.has_value()) {
+        return false;
+      }
+      allocated_iab_tnl_ipv6_tags.insert(*chosen);
+      newly_v6.push_back(*chosen);
+      f1ap_iab_tnl_address addr{};
+      addr.type      = f1ap_iab_tnl_address::addr_type::ipv6;
+      addr.ipv6_addr = {0xfd, 0x00, 0x00, 0x53, 0x00, 0x03, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, *chosen};
+      addr.usage     = usage;
+      resp.allocated_tnl_addresses.push_back(addr);
+    }
+    return true;
+  };
+
+  auto alloc_ipv6_prefix = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+    for (uint16_t i = 0; i != count; ++i) {
+      std::optional<uint8_t> chosen;
+      for (unsigned attempt = 0; attempt < 240U; ++attempt) {
+        if (next_iab_tnl_ipv6_prefix_tag == 0U or next_iab_tnl_ipv6_prefix_tag >= 250U) {
+          next_iab_tnl_ipv6_prefix_tag = 1U;
+        }
+        const uint8_t cand = next_iab_tnl_ipv6_prefix_tag++;
+        if (allocated_iab_tnl_ipv6_prefix_tags.count(cand) == 0 and skip_ipv6_prefix.count(cand) == 0) {
+          chosen = cand;
+          break;
+        }
+      }
+      if (not chosen.has_value()) {
+        return false;
+      }
+      allocated_iab_tnl_ipv6_prefix_tags.insert(*chosen);
+      newly_v6_prefix.push_back(*chosen);
+      f1ap_iab_tnl_address addr{};
+      addr.type        = f1ap_iab_tnl_address::addr_type::ipv6_prefix;
+      addr.ipv6_prefix = {0xfd, 0x00, 0x00, 0x53, 0x00, 0x03, 0x00, *chosen};
+      addr.usage       = usage;
+      resp.allocated_tnl_addresses.push_back(addr);
+    }
+    return true;
+  };
+
+  if (request.ipv4_addresses_requested.has_value()) {
+    const auto& req = *request.ipv4_addresses_requested;
+    if ((req.all_traffic.has_value() and not alloc_ipv4(*req.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) or
+        (req.f1_c.has_value() and not alloc_ipv4(*req.f1_c, f1ap_iab_tnl_address_usage::f1_c)) or
+        (req.f1_u.has_value() and not alloc_ipv4(*req.f1_u, f1ap_iab_tnl_address_usage::f1_u)) or
+        (req.non_f1.has_value() and not alloc_ipv4(*req.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
+      rollback();
+      return launch_no_op_task(std::move(resp));
+    }
+  }
+  if (request.ipv6_addresses_requested.has_value()) {
+    const auto& req = *request.ipv6_addresses_requested;
+    if ((req.all_traffic.has_value() and not alloc_ipv6(*req.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) or
+        (req.f1_c.has_value() and not alloc_ipv6(*req.f1_c, f1ap_iab_tnl_address_usage::f1_c)) or
+        (req.f1_u.has_value() and not alloc_ipv6(*req.f1_u, f1ap_iab_tnl_address_usage::f1_u)) or
+        (req.non_f1.has_value() and not alloc_ipv6(*req.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
+      rollback();
+      return launch_no_op_task(std::move(resp));
+    }
+  }
+  if (request.ipv6_prefixes_requested.has_value()) {
+    const auto& req = *request.ipv6_prefixes_requested;
+    if ((req.all_traffic.has_value() and not alloc_ipv6_prefix(*req.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) or
+        (req.f1_c.has_value() and not alloc_ipv6_prefix(*req.f1_c, f1ap_iab_tnl_address_usage::f1_c)) or
+        (req.f1_u.has_value() and not alloc_ipv6_prefix(*req.f1_u, f1ap_iab_tnl_address_usage::f1_u)) or
+        (req.non_f1.has_value() and not alloc_ipv6_prefix(*req.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
+      rollback();
+      return launch_no_op_task(std::move(resp));
+    }
+  }
+
+  return launch_no_op_task(std::move(resp));
 }

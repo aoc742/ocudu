@@ -292,3 +292,67 @@ void du_ue_manager::update_crnti(du_ue_index_t ue_index, rnti_t crnti)
   // Update UE context with new C-RNTI.
   u.rnti = crnti;
 }
+
+struct du_ue_manager::du_bap_notifiers {
+  explicit du_bap_notifiers(du_ue_manager& ue_mng_) : tx(ue_mng_) {}
+
+  class rx_handler final : public bap_rx_sdu_notifier
+  {
+  public:
+    void on_new_sdu(byte_buffer /*sdu*/) override {}
+  } rx;
+
+  class bap_tx_dispatcher final : public bap_tx_pdu_notifier
+  {
+  public:
+    explicit bap_tx_dispatcher(du_ue_manager& ue_mng_) : ue_mng(ue_mng_) {}
+
+    void on_new_pdu(bap_address_t next_hop, bh_rlc_channel_id_t egress_ch, byte_buffer pdu) override
+    {
+      du_ue_bh_rlc_ch* exact_match   = nullptr;
+      du_ue_bh_rlc_ch* channel_match = nullptr;
+      for (auto& ue : ue_mng.ue_db) {
+        if (auto* ch = ue.bearers.find_bh_rlc_ch(egress_ch)) {
+          if (ch->peer_bap_addr == next_hop) {
+            exact_match = ch;
+            break;
+          }
+          if (channel_match == nullptr and (next_hop == INVALID_BAP_ADDRESS or ch->peer_bap_addr == INVALID_BAP_ADDRESS)) {
+            channel_match = ch;
+          }
+        }
+      }
+      du_ue_bh_rlc_ch* target = (exact_match != nullptr) ? exact_match : channel_match;
+      if (target != nullptr and not target->stopped) {
+        target->connector.bap_tx_pdu_notif.on_new_pdu(next_hop, egress_ch, std::move(pdu));
+      }
+    }
+
+  private:
+    du_ue_manager& ue_mng;
+  } tx;
+};
+
+void du_ue_manager::set_bap_address(uint16_t bap_address)
+{
+  local_bap_address = static_cast<uint16_t>(bap_address & 0x3ffU);
+  if (stage1_bap_entity != nullptr) {
+    bap_entity_config_t cfg_upd    = stage1_bap_entity->config();
+    cfg_upd.local_bap_address      = bap_address_t{local_bap_address};
+    stage1_bap_entity->configure(cfg_upd);
+  }
+}
+
+bap_entity* du_ue_manager::get_bap_entity()
+{
+  if (stage1_bap_entity == nullptr) {
+    stage1_bap_notifiers = std::make_unique<du_bap_notifiers>(*this);
+    bap_entity_config_t bap_cfg{};
+    bap_cfg.local_bap_address = bap_address_t{local_bap_address};
+    stage1_bap_entity =
+        std::make_unique<bap_entity>(bap_cfg, stage1_bap_notifiers->rx, stage1_bap_notifiers->tx);
+  }
+  return stage1_bap_entity.get();
+}
+
+du_ue_manager::~du_ue_manager() = default;

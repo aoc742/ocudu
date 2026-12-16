@@ -10,6 +10,9 @@
 #include "du_ue_bearer_manager.h"
 #include "du_ue_cond_mobility_manager.h"
 #include "ocudu/f1ap/f1ap_ue_id_types.h"
+#include "ocudu/rlc/rlc_config.h"
+#include <map>
+#include <optional>
 #include "ocudu/ran/du_types.h"
 #include "ocudu/ran/rnti.h"
 
@@ -118,6 +121,15 @@ public:
 
   /// \brief Conditional mobility state for this UE.
   du_ue_cond_mobility_manager cond_mobility;
+
+  /// \brief Stage-1 Rel-18 IAB BAP address and BH RLC channel tracking for this UE.
+  struct bh_rlc_state {
+    rlc_config rlc_cfg         = {};
+    ext_lcid_t lcid            = INVALID_EXT_LCID;
+    bool       bap_ctrl_pdu_ch = false;
+  };
+  std::optional<uint16_t>          cfg_bap_address;
+  std::map<uint16_t, bh_rlc_state> bh_rlc_configs;
 };
 
 } // namespace odu

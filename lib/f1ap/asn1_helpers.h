@@ -5,8 +5,10 @@
 
 #pragma once
 
+#include "ocudu/asn1/f1ap/f1ap_pdu_contents.h"
 #include "ocudu/asn1/f1ap/f1ap_pdu_items.h"
 #include "ocudu/f1ap/common/f1ap_cho_types.h"
+#include "ocudu/f1ap/common/f1ap_iab_types.h"
 #include "ocudu/f1ap/du/f1ap_du_positioning_handler.h"
 #include "ocudu/f1ap/ue_context_management_configs.h"
 #include "ocudu/ran/nr_cgi.h"
@@ -129,5 +131,90 @@ asn1::f1ap::trp_info_s trp_info_to_asn1(const odu::du_trp_info& trp);
 
 /// Convert F1AP SRS configuration from ASN.1.
 std::vector<odu::srs_carrier> from_asn1(const asn1::f1ap::srs_configuration_s& asn1cfg);
+
+/// Conversion helpers for Rel-18 IAB F1AP types and procedures.
+asn1::f1ap::iab_tnl_address_c       iab_tnl_address_to_asn1(const f1ap_iab_tnl_address& addr);
+f1ap_iab_tnl_address                asn1_to_iab_tnl_address(const asn1::f1ap::iab_tnl_address_c& asn1_addr);
+asn1::f1ap::iab_tnl_address_usage_e iab_tnl_address_usage_to_asn1(f1ap_iab_tnl_address_usage usage);
+f1ap_iab_tnl_address_usage          asn1_to_iab_tnl_address_usage(const asn1::f1ap::iab_tnl_address_usage_e& usage);
+
+asn1::f1ap::iab_tnl_addresses_requested_s
+iab_tnl_addresses_requested_to_asn1(const f1ap_iab_tnl_addresses_requested& req);
+f1ap_iab_tnl_addresses_requested
+asn1_to_iab_tnl_addresses_requested(const asn1::f1ap::iab_tnl_addresses_requested_s& asn1_req);
+
+asn1::f1ap::bh_info_s bh_info_to_asn1(const f1ap_bh_info& info);
+f1ap_bh_info          asn1_to_bh_info(const asn1::f1ap::bh_info_s& asn1_info);
+
+asn1::f1ap::transport_layer_address_info_s
+transport_layer_address_info_to_asn1(span<const f1ap_transport_up_layer_address_info> add_list,
+                                     span<const f1ap_transport_up_layer_address_info> rem_list = {});
+std::vector<f1ap_transport_up_layer_address_info>
+asn1_to_transport_layer_address_info(const asn1::f1ap::transport_layer_address_info_s& asn1_info);
+
+asn1::f1ap::ul_bh_non_up_traffic_map_s
+ul_bh_non_up_traffic_map_to_asn1(span<const f1ap_ul_bh_non_up_traffic_map_item> items);
+std::vector<f1ap_ul_bh_non_up_traffic_map_item>
+asn1_to_ul_bh_non_up_traffic_map(const asn1::f1ap::ul_bh_non_up_traffic_map_s& asn1_map);
+
+asn1::f1ap::global_gnb_id_s global_gnb_id_to_asn1(const plmn_identity& plmn, const gnb_id_t& gnb_id);
+bool asn1_to_global_gnb_id(const asn1::f1ap::global_gnb_id_s& asn1_id, plmn_identity& plmn, gnb_id_t& gnb_id);
+
+/// BH-RLC channel conversion helpers for UE Context Setup/Modification.
+f1ap_bh_ch_to_setup                        make_bh_ch_to_setup(const asn1::f1ap::bh_chs_to_be_setup_item_s& item);
+f1ap_bh_ch_to_setup                        make_bh_ch_to_setup(const asn1::f1ap::bh_chs_to_be_setup_mod_item_s& item);
+f1ap_bh_ch_to_modify                       make_bh_ch_to_modify(const asn1::f1ap::bh_chs_to_be_modified_item_s& item);
+asn1::f1ap::bh_chs_to_be_setup_list_l      make_bh_chs_to_be_setup_list(span<const f1ap_bh_ch_to_setup> list);
+asn1::f1ap::bh_chs_to_be_setup_mod_list_l  make_bh_chs_to_be_setup_mod_list(span<const f1ap_bh_ch_to_setup> list);
+asn1::f1ap::bh_chs_to_be_modified_list_l   make_bh_chs_to_be_modified_list(span<const f1ap_bh_ch_to_modify> list);
+asn1::f1ap::bh_chs_to_be_released_list_l   make_bh_chs_to_be_released_list(span<const uint16_t> list);
+asn1::f1ap::bh_chs_setup_list_l            make_bh_chs_setup_list(span<const f1ap_bh_ch_setupmod> list);
+asn1::f1ap::bh_chs_setup_mod_list_l        make_bh_chs_setup_mod_list(span<const f1ap_bh_ch_setupmod> list);
+asn1::f1ap::bh_chs_modified_list_l         make_bh_chs_modified_list(span<const f1ap_bh_ch_setupmod> list);
+asn1::f1ap::bh_chs_failed_to_be_setup_list_l
+make_bh_chs_failed_to_be_setup_list(span<const f1ap_bh_ch_failed_to_setupmod> list);
+asn1::f1ap::bh_chs_failed_to_be_setup_mod_list_l
+make_bh_chs_failed_to_be_setup_mod_list(span<const f1ap_bh_ch_failed_to_setupmod> list);
+asn1::f1ap::bh_chs_failed_to_be_modified_list_l
+make_bh_chs_failed_to_be_modified_list(span<const f1ap_bh_ch_failed_to_setupmod> list);
+f1ap_bh_ch_setupmod            make_bh_ch_setupmod(const asn1::f1ap::bh_chs_setup_item_s& item);
+f1ap_bh_ch_setupmod            make_bh_ch_setupmod(const asn1::f1ap::bh_chs_setup_mod_item_s& item);
+f1ap_bh_ch_setupmod            make_bh_ch_setupmod(const asn1::f1ap::bh_chs_modified_item_s& item);
+f1ap_bh_ch_failed_to_setupmod  make_bh_ch_failed_to_setupmod(const asn1::f1ap::bh_chs_failed_to_be_setup_item_s& item);
+f1ap_bh_ch_failed_to_setupmod  make_bh_ch_failed_to_setupmod(const asn1::f1ap::bh_chs_failed_to_be_setup_mod_item_s& item);
+f1ap_bh_ch_failed_to_setupmod  make_bh_ch_failed_to_setupmod(const asn1::f1ap::bh_chs_failed_to_be_modified_item_s& item);
+
+/// Non-UE IAB F1AP procedure ASN.1 converters (procs 32, 34, 35, 90, 91).
+void fill_asn1_iab_tnl_address_request(asn1::f1ap::iab_tnl_address_request_ies_container& out,
+                                       const f1ap_iab_tnl_address_request&                in);
+f1ap_iab_tnl_address_request
+asn1_to_iab_tnl_address_request(const asn1::f1ap::iab_tnl_address_request_ies_container& in);
+void fill_asn1_iab_tnl_address_response(asn1::f1ap::iab_tnl_address_resp_ies_container& out,
+                                        const f1ap_iab_tnl_address_response&             in);
+f1ap_iab_tnl_address_response
+asn1_to_iab_tnl_address_response(const asn1::f1ap::iab_tnl_address_resp_ies_container& in);
+
+void fill_asn1_bap_map_cfg_request(asn1::f1ap::bap_map_cfg_ies_container&        out,
+                                   const f1ap_bap_mapping_configuration_request& in);
+f1ap_bap_mapping_configuration_request
+asn1_to_bap_map_cfg_request(const asn1::f1ap::bap_map_cfg_ies_container& in);
+
+void fill_asn1_iab_up_cfg_upd_request(asn1::f1ap::iab_up_cfg_upd_request_ies_container& out,
+                                      const f1ap_iab_up_configuration_update_request&   in);
+f1ap_iab_up_configuration_update_request
+asn1_to_iab_up_cfg_upd_request(const asn1::f1ap::iab_up_cfg_upd_request_ies_container& in);
+void fill_asn1_iab_up_cfg_upd_response(asn1::f1ap::iab_up_cfg_upd_resp_ies_container& out,
+                                       const f1ap_iab_up_configuration_update_response& in);
+f1ap_iab_up_configuration_update_response
+asn1_to_iab_up_cfg_upd_response(const asn1::f1ap::iab_up_cfg_upd_resp_ies_container& in);
+
+void fill_asn1_miab_f1_setup_trigger(asn1::f1ap::miabf1_setup_trigger_ies_container& out,
+                                     const f1ap_miab_f1_setup_triggering&            in);
+f1ap_miab_f1_setup_triggering
+asn1_to_miab_f1_setup_trigger(const asn1::f1ap::miabf1_setup_trigger_ies_container& in);
+void fill_asn1_miab_f1_setup_outcome_notif(asn1::f1ap::miabf1_setup_outcome_notif_ies_container& out,
+                                           const f1ap_miab_f1_setup_outcome_notification&       in);
+f1ap_miab_f1_setup_outcome_notification
+asn1_to_miab_f1_setup_outcome_notif(const asn1::f1ap::miabf1_setup_outcome_notif_ies_container& in);
 
 } // namespace ocudu

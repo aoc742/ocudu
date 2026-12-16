@@ -17,6 +17,7 @@
 #include "ocudu/du/du_high/du_manager/du_manager_params.h"
 #include "ocudu/ntn/ntn_configuration_manager.h"
 #include "ocudu/rlc/rlc_window_seg_pool_factory.h"
+#include <unordered_set>
 
 namespace ocudu {
 namespace odu {
@@ -88,7 +89,16 @@ public:
 
   ocudu_ntn::ntn_configuration_manager* get_ntn_configuration_manager() override { return ntn_config_manager.get(); }
 
+  async_task<f1ap_iab_tnl_address_response>
+  handle_iab_tnl_address_allocation(const f1ap_iab_tnl_address_request& request) override;
+
 private:
+  std::unordered_set<uint8_t> allocated_iab_tnl_host_octets;
+  uint8_t                     next_iab_tnl_host_octet = 10;
+  std::unordered_set<uint8_t> allocated_iab_tnl_ipv6_tags;
+  uint8_t                     next_iab_tnl_ipv6_tag = 10;
+  std::unordered_set<uint8_t> allocated_iab_tnl_ipv6_prefix_tags;
+  uint8_t                     next_iab_tnl_ipv6_prefix_tag = 1;
   // DU manager configuration that will be visible to all running procedures
   du_manager_params       params;
   ocudulog::basic_logger& logger;

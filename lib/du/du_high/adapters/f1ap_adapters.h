@@ -144,6 +144,12 @@ public:
     return du_mng->get_pws_handler().handle_write_replace_warning(msg);
   }
 
+  async_task<f1ap_iab_tnl_address_response>
+  request_iab_tnl_address_allocation(const f1ap_iab_tnl_address_request& request) override
+  {
+    return du_mng->handle_iab_tnl_address_allocation(request);
+  }
+
 private:
   timer_factory                                                 timers;
   du_manager_f1ap_event_handler*                                du_mng = nullptr;

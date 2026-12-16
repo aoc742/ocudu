@@ -8,7 +8,9 @@
 #include "ocudu/adt/byte_buffer.h"
 #include "ocudu/adt/expected.h"
 #include "ocudu/cu_cp/cu_cp_ue_messages.h"
+#include "ocudu/f1ap/common/f1ap_iab_types.h"
 #include "ocudu/f1ap/common/f1ap_ref_time_info.h"
+#include "ocudu/support/async/async_no_op_task.h"
 #include "ocudu/f1ap/cu_cp/du_setup_notifier.h"
 #include "ocudu/f1ap/cu_cp/f1ap_cu_configuration_update.h"
 #include "ocudu/f1ap/cu_cp/f1ap_cu_ue_context_update.h"
@@ -146,6 +148,31 @@ public:
   /// \brief Indicates reception of an E-CID Measurement Failure Indication from the gNB-DU as per TS 38.473
   /// section 8.13.13.
   virtual void on_e_cid_measurement_failure_indication(const e_cid_measurement_failure_indication_t& ind) = 0;
+
+  /// \brief Handles DU-initiated IAB TNL Address Allocation request (proc 34, TS 38.473 section 8.2.10).
+  virtual f1ap_iab_tnl_address_response on_iab_tnl_address_request(const f1ap_iab_tnl_address_request& req)
+  {
+    f1ap_iab_tnl_address_response resp{};
+    resp.success = false;
+    resp.cause   = f1ap_cause_transport_t::transport_res_unavailable;
+    return resp;
+  }
+
+  /// \brief Handles DU-initiated IAB UP Configuration Update request (proc 35, TS 38.473 section 8.2.12).
+  virtual f1ap_iab_up_configuration_update_response
+  on_iab_up_configuration_update(const f1ap_iab_up_configuration_update_request& req)
+  {
+    (void)req;
+    f1ap_iab_up_configuration_update_response resp{};
+    resp.success = true;
+    return resp;
+  }
+
+  /// \brief Handles DU-initiated mIAB F1 Setup Outcome Notification (proc 91, TS 38.473 Rel-18).
+  virtual void on_miab_f1_setup_outcome_notification(const f1ap_miab_f1_setup_outcome_notification& notif)
+  {
+    (void)notif;
+  }
 };
 
 /// Methods to get statistics of the F1AP.
@@ -185,6 +212,39 @@ public:
 
   /// \brief Sends a Reference Time Information Reporting Control message to the gNB-DU as per TS 38.473 section 8.12.1.
   virtual void handle_ref_time_info_report_ctrl(const f1ap_ref_time_report_ctrl_request& request) = 0;
+
+  /// \brief Initiates the F1AP IAB TNL Address Allocation procedure (proc 34, TS 38.473 section 8.14.1).
+  virtual async_task<f1ap_iab_tnl_address_response>
+  handle_iab_tnl_address_allocation(const f1ap_iab_tnl_address_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(f1ap_iab_tnl_address_response{});
+  }
+
+  /// \brief Initiates the F1AP BAP Mapping Configuration procedure (proc 32, TS 38.473 section 8.14.2).
+  virtual async_task<f1ap_bap_mapping_configuration_response>
+  handle_bap_mapping_configuration(const f1ap_bap_mapping_configuration_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(f1ap_bap_mapping_configuration_response{});
+  }
+
+  /// \brief Initiates the F1AP IAB UP Configuration Update procedure (proc 35, TS 38.473 section 8.14.3).
+  virtual async_task<f1ap_iab_up_configuration_update_response>
+  handle_iab_up_configuration_update(const f1ap_iab_up_configuration_update_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(f1ap_iab_up_configuration_update_response{});
+  }
+
+  /// \brief Sends a Rel-18 mIAB F1 Setup Triggering message (proc 90, TS 38.473).
+  virtual void handle_miab_f1_setup_triggering(const f1ap_miab_f1_setup_triggering& msg) { (void)msg; }
+
+  /// \brief Sends a Rel-18 mIAB F1 Setup Outcome Notification message (proc 91, TS 38.473).
+  virtual void handle_miab_f1_setup_outcome_notification(const f1ap_miab_f1_setup_outcome_notification& msg)
+  {
+    (void)msg;
+  }
 };
 
 /// Handle F1AP Write-Replace Warning procedure as defined in TS 38.473 section 8.9.

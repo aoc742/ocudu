@@ -16,6 +16,49 @@
 using namespace ocudu;
 using namespace odu;
 
+namespace {
+
+rlc_config make_default_bh_rlc_cfg(rlc_mode mode, const std::map<five_qi_t, du_qos_config>& qos_map)
+{
+  for (const auto& [five_qi, qos] : qos_map) {
+    (void)five_qi;
+    if (qos.rlc.mode == mode) {
+      rlc_config cfg = qos.rlc;
+      if (cfg.mode == rlc_mode::am and cfg.am.tx.pdcp_sn_len == pdcp_sn_size::invalid) {
+        cfg.am.tx.pdcp_sn_len = pdcp_sn_size::size12bits;
+      } else if (cfg.mode != rlc_mode::am and cfg.um.tx.pdcp_sn_len == pdcp_sn_size::invalid) {
+        cfg.um.tx.pdcp_sn_len = pdcp_sn_size::size12bits;
+      }
+      return cfg;
+    }
+  }
+  rlc_config cfg{};
+  cfg.mode = mode;
+  if (mode == rlc_mode::am) {
+    cfg.am.tx.sn_field_length   = rlc_am_sn_size::size12bits;
+    cfg.am.tx.pdcp_sn_len       = pdcp_sn_size::size12bits;
+    cfg.am.tx.queue_size        = 256;
+    cfg.am.tx.queue_size_bytes  = 64U * 1024U;
+    cfg.am.rx.sn_field_length   = rlc_am_sn_size::size12bits;
+    cfg.am.tx.max_retx_thresh   = 4;
+    cfg.am.tx.poll_pdu          = 16;
+    cfg.am.tx.poll_byte         = 25000;
+    cfg.am.tx.t_poll_retx       = 45;
+    cfg.am.rx.t_reassembly      = 35;
+    cfg.am.rx.t_status_prohibit = 10;
+  } else {
+    cfg.um.tx.sn_field_length = rlc_um_sn_size::size12bits;
+    cfg.um.tx.pdcp_sn_len     = pdcp_sn_size::size12bits;
+    cfg.um.tx.queue_size      = 256;
+    cfg.um.tx.queue_size_bytes = 64U * 1024U;
+    cfg.um.rx.sn_field_length = rlc_um_sn_size::size12bits;
+    cfg.um.rx.t_reassembly    = 35;
+  }
+  return cfg;
+}
+
+} // namespace
+
 ue_configuration_procedure::ue_configuration_procedure(const f1ap_ue_context_update_request& request_,
                                                        du_ue_manager_repository&             ue_mng_,
                                                        const du_cell_manager&                cell_mng_,
@@ -231,16 +274,86 @@ void ue_configuration_procedure::update_ue_context()
       // TODO: Support existing DRB entity modifications.
     }
   }
+
+  // > Apply Rel-18 Stage-1 IAB BAP address & BH RLC channel setup/modification/release.
+  if (request.cfg_bap_address.has_value()) {
+    ue->cfg_bap_address = *request.cfg_bap_address;
+  }
+
+  for (uint16_t bh_ch_to_rem_id : request.bh_chs_to_rem) {
+    auto removed = ue->bearers.remove_bh_rlc_ch(bh_rlc_channel_id_t{bh_ch_to_rem_id});
+    if (removed != nullptr) {
+      removed->stop();
+      bh_chs_to_rem.push_back(std::move(removed));
+    }
+    ue->bh_rlc_configs.erase(bh_ch_to_rem_id);
+  }
+
+  bap_entity*   bap_ent   = ue_mng.get_bap_entity();
+  bap_address_t peer_addr = ue->cfg_bap_address.has_value() ? bap_address_t{*ue->cfg_bap_address} : bap_address_t{2};
+
+  for (const f1ap_bh_ch_to_setup& bh_req : request.bh_chs_to_setup) {
+    bh_rlc_channel_id_t bh_id{bh_req.bh_rlc_ch_id};
+    if (ue->bh_rlc_configs.count(bh_req.bh_rlc_ch_id) > 0) {
+      failed_bh_ch_setups.push_back({bh_req.bh_rlc_ch_id, f1ap_cause_radio_network_t::unspecified});
+      continue;
+    }
+    std::optional<ext_lcid_t> elcid = ue->bearers.allocate_bh_elcid();
+    if (not elcid.has_value()) {
+      failed_bh_ch_setups.push_back({bh_req.bh_rlc_ch_id, f1ap_cause_radio_network_t::no_radio_res_available});
+      continue;
+    }
+    rlc_config bh_rlc_cfg = make_default_bh_rlc_cfg(bh_req.mode, du_params.ran.qos);
+    if (bap_ent != nullptr) {
+      std::unique_ptr<du_ue_bh_rlc_ch> ch = create_bh_rlc_ch(bh_rlc_creation_info{
+          ue->ue_index,
+          ue->pcell_index,
+          bh_id,
+          *elcid,
+          peer_addr,
+          bh_rlc_cfg,
+          *bap_ent,
+          du_params,
+          du_mem_resources,
+      });
+      if (ch == nullptr) {
+        failed_bh_ch_setups.push_back({bh_req.bh_rlc_ch_id, f1ap_cause_radio_network_t::no_radio_res_available});
+        continue;
+      }
+      ue->bearers.add_bh_rlc_ch(std::move(ch));
+    }
+    ue->bh_rlc_configs.emplace(
+        bh_req.bh_rlc_ch_id, du_ue::bh_rlc_state{bh_rlc_cfg, *elcid, bh_req.bap_ctrl_pdu_ch});
+    bh_chs_added.push_back({bh_req.bh_rlc_ch_id});
+  }
+
+  for (const f1ap_bh_ch_to_modify& bh_mod : request.bh_chs_to_mod) {
+    auto it = ue->bh_rlc_configs.find(bh_mod.bh_rlc_ch_id);
+    if (it == ue->bh_rlc_configs.end()) {
+      failed_bh_ch_mods.push_back({bh_mod.bh_rlc_ch_id, f1ap_cause_radio_network_t::unspecified});
+      continue;
+    }
+    if (bh_mod.mode.has_value()) {
+      it->second.rlc_cfg = make_default_bh_rlc_cfg(*bh_mod.mode, du_params.ran.qos);
+    }
+    if (bh_mod.bap_ctrl_pdu_ch.has_value()) {
+      it->second.bap_ctrl_pdu_ch = *bh_mod.bap_ctrl_pdu_ch;
+    }
+    bh_chs_modified.push_back({bh_mod.bh_rlc_ch_id});
+  }
 }
 
 void ue_configuration_procedure::clear_old_ue_context()
 {
-  if (not drbs_to_rem.empty()) {
-    // Dispatch DRB context destruction to the respective UE executor.
+  if (not drbs_to_rem.empty() or not bh_chs_to_rem.empty()) {
+    // Dispatch bearer context destruction to the respective UE executor.
     task_executor& exec = du_params.services.ue_execs.ctrl_executor(ue->ue_index);
-    if (not exec.defer([drbs = std::move(drbs_to_rem)]() mutable { drbs.clear(); })) {
-      logger.warning("ue={}: Could not dispatch DRB removal task to UE executor. Destroying it the main DU manager "
-                     "execution context",
+    if (not exec.defer([drbs = std::move(drbs_to_rem), bhs = std::move(bh_chs_to_rem)]() mutable {
+          drbs.clear();
+          bhs.clear();
+        })) {
+      logger.warning("ue={}: Could not dispatch bearer removal task to UE executor. Destroying it in the main DU "
+                     "manager execution context",
                      ue->ue_index);
     }
   }
@@ -295,8 +408,23 @@ async_task<mac_ue_reconfiguration_response> ue_configuration_procedure::update_m
     lc_ch.dl_bearer = &bearer.connector.mac_tx_sdu_notifier;
   }
 
+  // Add/modify and remove BH RLC bearers in MAC MUX/DEMUX.
+  for (const auto& bh_added : bh_chs_added) {
+    if (auto* bearer = ue->bearers.find_bh_rlc_ch(bh_rlc_channel_id_t{bh_added.bh_rlc_ch_id})) {
+      mac_bh_logical_channel_config lc_ch;
+      lc_ch.lcid      = bearer->lcid;
+      lc_ch.ul_bearer = &bearer->connector.mac_rx_sdu_notifier;
+      lc_ch.dl_bearer = &bearer->connector.mac_tx_sdu_notifier;
+      mac_ue_reconf_req.bh_bearers_to_addmod.push_back(lc_ch);
+    }
+  }
+  for (const auto& bh_rem : bh_chs_to_rem) {
+    mac_ue_reconf_req.bh_bearers_to_rem.push_back(bh_rem->lcid);
+  }
+
   // Create Scheduler UE Reconfig Request that will be embedded in the MAC configuration request.
-  mac_ue_reconf_req.sched_cfg       = create_scheduler_ue_config_request(*ue, *ue->resources);
+  mac_ue_reconf_req.sched_cfg = create_scheduler_ue_config_request(*ue, *ue->resources);
+  append_scheduler_bh_lc_configs(mac_ue_reconf_req.sched_cfg, *ue, not request.bh_chs_to_rem.empty());
   mac_ue_reconf_req.sched_cfg.cause = ue->reestablished_cfg_pending != nullptr
                                           ? sched_ue_config_request::causes::rrc_reconf_after_reest
                                           : sched_ue_config_request::causes::other_rrc_proc;
@@ -339,6 +467,12 @@ f1ap_ue_context_update_response ue_configuration_procedure::make_ue_config_respo
     drb_mod.dluptnl_info_list  = drb_modified.dluptnl_info_list;
     drb_mod.rlc_reestablished  = ue->reestablished_cfg_pending != nullptr;
   }
+
+  // > BH RLC channel responses.
+  resp.bh_chs_setup        = bh_chs_added;
+  resp.bh_chs_mod          = bh_chs_modified;
+  resp.failed_bh_ch_setups = failed_bh_ch_setups;
+  resp.failed_bh_ch_mods   = failed_bh_ch_mods;
 
   // > Calculate ASN.1 CellGroupConfig to be sent in DU-to-CU container.
   ue->reestablished_ue_caps_summary = nullptr;
@@ -472,6 +606,21 @@ f1ap_ue_context_update_response ue_configuration_procedure::make_ue_config_respo
     }
   }
 
+  // Populate Rel-16 IAB extensions (bap-Address-r16, bh-RLC-ChannelToAddModList-r16, bh-RLC-ChannelToReleaseList-r16).
+  if (request.cfg_bap_address.has_value() or not bh_chs_added.empty() or not bh_chs_modified.empty() or
+      not request.bh_chs_to_rem.empty()) {
+    std::vector<bh_rlc_bearer_rrc_config> rrc_bh_chs;
+    for (const auto& item : bh_chs_added) {
+      const auto& st = ue->bh_rlc_configs.at(item.bh_rlc_ch_id);
+      rrc_bh_chs.push_back({item.bh_rlc_ch_id, st.lcid, &st.rlc_cfg, 1});
+    }
+    for (const auto& item : bh_chs_modified) {
+      const auto& st = ue->bh_rlc_configs.at(item.bh_rlc_ch_id);
+      rrc_bh_chs.push_back({item.bh_rlc_ch_id, st.lcid, &st.rlc_cfg, 1});
+    }
+    populate_cell_group_config_iab(asn1_cell_group, request.cfg_bap_address, rrc_bh_chs, request.bh_chs_to_rem);
+  }
+
   // Pack cellGroupConfig.
   {
     asn1::bit_ref       bref{resp.cell_group_cfg};
@@ -545,8 +694,10 @@ bool ue_configuration_procedure::changed_detected() const
 {
   return !request.drbs_to_setup.empty() || !request.drbs_to_mod.empty() || !request.srbs_to_setup.empty() ||
          !request.drbs_to_rem.empty() || !request.scells_to_setup.empty() || !request.scells_to_rem.empty() ||
-         !request.ho_prep_info.empty() || request.full_config_required || request.cho_trigger.has_value() ||
-         !request.ue_cap_rat_list.empty() || !request.meas_cfg.empty() || !request.location_meas_info.empty();
+         !request.bh_chs_to_setup.empty() || !request.bh_chs_to_mod.empty() || !request.bh_chs_to_rem.empty() ||
+         request.cfg_bap_address.has_value() || !request.ho_prep_info.empty() || request.full_config_required ||
+         request.cho_trigger.has_value() || !request.ue_cap_rat_list.empty() || !request.meas_cfg.empty() ||
+         !request.location_meas_info.empty();
 }
 
 bool ue_configuration_procedure::handle_conditional_mobility_request()

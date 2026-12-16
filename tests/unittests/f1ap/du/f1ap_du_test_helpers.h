@@ -77,6 +77,8 @@ public:
   std::optional<du_positioning_info_request>      last_positioning_info_request;
   std::optional<du_positioning_meas_request>      last_positioning_meas_request;
   std::optional<du_e_cid_meas_request>            last_e_cid_meas_request;
+  std::optional<f1ap_iab_tnl_address_request>     last_iab_tnl_addr_request;
+  f1ap_iab_tnl_address_response                   next_iab_tnl_addr_response;
 
   explicit dummy_f1ap_du_configurator(timer_factory& timers_) :
     timers(timers_), task_loop(128), ue_sched(this), held_measurements(MAX_NOF_HELD_MEASUREMENTS, timers_)
@@ -102,6 +104,13 @@ public:
   {
     last_cu_upd_req = request;
     return launch_no_op_task(next_cu_upd_resp);
+  }
+
+  async_task<f1ap_iab_tnl_address_response>
+  request_iab_tnl_address_allocation(const f1ap_iab_tnl_address_request& request) override
+  {
+    last_iab_tnl_addr_request = request;
+    return launch_no_op_task(next_iab_tnl_addr_response);
   }
 
   du_ue_index_t find_free_ue_index() override { return next_ue_creation_req.ue_index; }

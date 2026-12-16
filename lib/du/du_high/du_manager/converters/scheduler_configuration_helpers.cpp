@@ -156,3 +156,23 @@ sched_ue_config_request ocudu::odu::create_scheduler_ue_config_request(const du_
 
   return sched_cfg;
 }
+
+void ocudu::odu::append_scheduler_bh_lc_configs(sched_ue_config_request& sched_cfg,
+                                                const du_ue&             ue,
+                                                bool                     include_empty_list_on_release)
+{
+  if (ue.bh_rlc_configs.empty() and not include_empty_list_on_release) {
+    return;
+  }
+
+  sched_cfg.bh_lc_config_list.emplace();
+  sched_cfg.bh_lc_config_list->reserve(ue.bh_rlc_configs.size());
+  for (const auto& [bh_ch_id, st] : ue.bh_rlc_configs) {
+    (void)bh_ch_id;
+    bh_logical_channel_config sched_bh_lc{};
+    sched_bh_lc.lcid     = st.lcid;
+    sched_bh_lc.lc_group = ext_lcg_id_t{1};
+    sched_bh_lc.sr_id.emplace(scheduling_request_id{0});
+    sched_cfg.bh_lc_config_list->push_back(sched_bh_lc);
+  }
+}

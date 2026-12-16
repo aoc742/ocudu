@@ -13,6 +13,7 @@
 #include "ocudu/du/du_high/du_manager/du_manager.h"
 #include "ocudu/du/du_high/du_manager/du_manager_params.h"
 #include "ocudu/support/async/fifo_async_task_scheduler.h"
+#include <memory>
 #include <unordered_map>
 
 namespace ocudu {
@@ -29,6 +30,7 @@ public:
                          du_ran_resource_manager&        cell_res_alloc,
                          const du_cell_manager&          cell_mng,
                          du_procedure_metrics_collector& metrics);
+  ~du_ue_manager() override;
 
   du_ue_index_t find_unused_du_ue_index();
 
@@ -74,6 +76,12 @@ public:
 
   gtpu_teid_pool& get_f1u_teid_pool() override { return f1u_teid_pool; }
 
+  bap_entity* get_bap_entity() override;
+
+  /// Updates the DU's local 10-bit BAP address (assigned via F1 Setup / gNB-CU Config Update).
+  void     set_bap_address(uint16_t bap_address);
+  uint16_t get_bap_address() const { return local_bap_address; }
+
 private:
   expected<du_ue*, std::string> add_ue(const du_ue_context& ue_ctx, ue_ran_resource_configurator ue_ran_res) override;
   void                          update_crnti(du_ue_index_t ue_index, rnti_t crnti) override;
@@ -90,6 +98,13 @@ private:
 
   // Pool of available TEIDs for F1-U.
   gtpu_teid_pool& f1u_teid_pool;
+
+  // Lazy BAP entity and Stage-1 notifiers declared before ue_db so ~du_ue_manager() destroys all UE BH-RLC bearers
+  // and adapters before destroying stage1_bap_entity and stage1_bap_notifiers.
+  struct du_bap_notifiers;
+  uint16_t                          local_bap_address = 1;
+  std::unique_ptr<du_bap_notifiers> stage1_bap_notifiers;
+  std::unique_ptr<bap_entity>       stage1_bap_entity;
 
   // Mapping of ue_index and rnti to UEs.
   slotted_id_table<du_ue_index_t, du_ue_controller_impl, MAX_NOF_DU_UES> ue_db;

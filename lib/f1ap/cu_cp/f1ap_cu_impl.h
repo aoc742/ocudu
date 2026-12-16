@@ -82,6 +82,19 @@ public:
 
   void handle_ref_time_info_report_ctrl(const f1ap_ref_time_report_ctrl_request& request) override;
 
+  async_task<f1ap_iab_tnl_address_response>
+  handle_iab_tnl_address_allocation(const f1ap_iab_tnl_address_request& request) override;
+
+  async_task<f1ap_bap_mapping_configuration_response>
+  handle_bap_mapping_configuration(const f1ap_bap_mapping_configuration_request& request) override;
+
+  async_task<f1ap_iab_up_configuration_update_response>
+  handle_iab_up_configuration_update(const f1ap_iab_up_configuration_update_request& request) override;
+
+  void handle_miab_f1_setup_triggering(const f1ap_miab_f1_setup_triggering& msg) override;
+
+  void handle_miab_f1_setup_outcome_notification(const f1ap_miab_f1_setup_outcome_notification& msg) override;
+
   // f1ap_warning_manager functions.
   async_task<f1ap_write_replace_warning_response>
   handle_write_replace_warning_request(const f1ap_write_replace_warning_request& request) override;
@@ -164,6 +177,11 @@ private:
 
   /// \brief Handle an E-CID Measurement Failure Indication from the gNB-DU, as per TS 38.473 section 8.13.13.
   void handle_e_cid_measurement_failure_indication(const asn1::f1ap::e_c_id_meas_fail_ind_s& msg);
+
+  /// \brief Handle IAB initiating messages received from the gNB-DU.
+  void handle_iab_tnl_address_request(const asn1::f1ap::iab_tnl_address_request_s& msg);
+  void handle_iab_up_cfg_upd_request(const asn1::f1ap::iab_up_cfg_upd_request_s& msg);
+  void handle_miab_f1_setup_outcome_notif(const asn1::f1ap::miabf1_setup_outcome_notif_s& msg);
 
   /// \brief Log F1AP PDU.
   void log_pdu(bool is_rx, const f1ap_message& pdu);

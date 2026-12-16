@@ -50,6 +50,14 @@ public:
   async_task<gnbdu_config_update_response> handle_du_config_update(const gnbdu_config_update_request& request) override;
   bool                                     is_f1_setup() const override { return ctxt.f1c_setup; }
 
+  async_task<f1ap_iab_tnl_address_response>
+  handle_iab_tnl_address_allocation(const f1ap_iab_tnl_address_request& request) override;
+
+  async_task<f1ap_iab_up_configuration_update_response>
+  handle_iab_up_configuration_update(const f1ap_iab_up_configuration_update_request& request) override;
+
+  void handle_miab_f1_setup_outcome_notification(const f1ap_miab_f1_setup_outcome_notification& msg) override;
+
   // F1AP RRC Message Transfer Procedure functions as per TS 38.473, Section 8.4.
   void handle_rrc_delivery_report(const f1ap_rrc_delivery_report_msg& report) override {}
 
@@ -149,6 +157,13 @@ private:
 
   /// \brief Handle REFERENCE TIME INFORMATION REPORTING CONTROL as per TS 38.473, Section 8.12.1.
   void handle_ref_time_info_report_ctrl(const asn1::f1ap::ref_time_info_report_ctrl_s& msg);
+
+  /// \brief Handle IAB initiating procedures received from the gNB-CU.
+  void handle_iab_tnl_address_request(const asn1::f1ap::iab_tnl_address_request_s& msg);
+  void handle_bap_map_cfg(const asn1::f1ap::bap_map_cfg_s& msg);
+  void handle_iab_up_cfg_upd_request(const asn1::f1ap::iab_up_cfg_upd_request_s& msg);
+  void handle_miab_f1_setup_trigger(const asn1::f1ap::miabf1_setup_trigger_s& msg);
+  void handle_miab_f1_setup_outcome_notif(const asn1::f1ap::miabf1_setup_outcome_notif_s& msg);
 
   /// \brief Log F1AP PDU.
   void log_pdu(bool is_rx, const f1ap_message& pdu);

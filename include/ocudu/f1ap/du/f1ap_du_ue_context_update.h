@@ -7,6 +7,7 @@
 
 #include "ocudu/adt/byte_buffer.h"
 #include "ocudu/f1ap/common/f1ap_cho_types.h"
+#include "ocudu/f1ap/common/f1ap_iab_types.h"
 #include "ocudu/f1ap/f1ap_ue_id_types.h"
 #include "ocudu/f1ap/ue_context_management_configs.h"
 #include "ocudu/ran/du_types.h"
@@ -84,6 +85,11 @@ struct f1ap_ue_context_update_request {
   std::optional<f1ap_cho_trigger> cho_trigger;
   /// \brief Optional target gNB-DU-UE-F1AP-ID for the inter-DU CHO replace case.
   std::optional<gnb_du_ue_f1ap_id_t> cho_target_gnb_du_ue_f1ap_id;
+  /// IAB BH-RLC channels to setup/modify/release and configured 10-bit BAP address.
+  std::vector<f1ap_bh_ch_to_setup>  bh_chs_to_setup;
+  std::vector<f1ap_bh_ch_to_modify> bh_chs_to_mod;
+  std::vector<uint16_t>             bh_chs_to_rem;
+  std::optional<uint16_t>           cfg_bap_address;
 };
 
 /// \brief Response from DU manager to DU F1AP with the result of the UE context update.
@@ -102,6 +108,11 @@ struct f1ap_ue_context_update_response {
   byte_buffer          cell_group_cfg;
   byte_buffer          meas_gap_cfg;
   bool                 full_config_present = false;
+  /// BH-RLC channels setup/modified/failed.
+  std::vector<f1ap_bh_ch_setupmod>           bh_chs_setup;
+  std::vector<f1ap_bh_ch_setupmod>           bh_chs_mod;
+  std::vector<f1ap_bh_ch_failed_to_setupmod> failed_bh_ch_setups;
+  std::vector<f1ap_bh_ch_failed_to_setupmod> failed_bh_ch_mods;
 };
 
 /// \brief Request Command for F1AP UE CONTEXT Release Request.

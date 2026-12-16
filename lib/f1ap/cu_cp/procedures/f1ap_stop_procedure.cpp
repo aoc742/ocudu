@@ -22,14 +22,15 @@ void f1ap_stop_procedure::operator()(coro_context<async_task<void>>& ctx)
 {
   CORO_BEGIN(ctx);
 
+  // Cancel all DU-wide (non-UE-associated) transactions first (e.g. Write-Replace Warning, TRP information exchange,
+  // positioning measurement, gNB-CU configuration update, IAB TNL address allocation) so UE-level routines awaiting them
+  // unblock before we wait on UE teardown.
+  ev_mng.transactions.stop();
+
   // Stop all UEs associated with this DU.
   if (ue_ctxt_list.size() > 0) {
     CORO_AWAIT(handle_transaction_info_loss());
   }
-
-  // Cancel all DU-wide (non-UE-associated) transactions, e.g. Write-Replace Warning, TRP information exchange,
-  // positioning measurement, gNB-CU configuration update.
-  ev_mng.transactions.stop();
 
   CORO_RETURN();
 }

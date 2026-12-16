@@ -13,6 +13,7 @@
 #include "f1ap_du_connection_handler.h"
 #include "log_helpers.h"
 #include "procedures/f1ap_du_gnbdu_config_update_procedure.h"
+#include "procedures/f1ap_du_iab_procedures.h"
 #include "procedures/f1ap_du_initiated_reset_procedure.h"
 #include "procedures/f1ap_du_paging_procedure.h"
 #include "procedures/f1ap_du_ref_time_info_report_procedure.h"
@@ -136,6 +137,29 @@ async_task<gnbdu_config_update_response>
 f1ap_du_impl::handle_du_config_update(const gnbdu_config_update_request& request)
 {
   return launch_async<f1ap_du_gnbdu_config_update_procedure>(request, *tx_pdu_notifier, *events);
+}
+
+async_task<f1ap_iab_tnl_address_response>
+f1ap_du_impl::handle_iab_tnl_address_allocation(const f1ap_iab_tnl_address_request& request)
+{
+  return launch_async<f1ap_du_iab_tnl_address_allocation_procedure>(request, *tx_pdu_notifier, *events);
+}
+
+async_task<f1ap_iab_up_configuration_update_response>
+f1ap_du_impl::handle_iab_up_configuration_update(const f1ap_iab_up_configuration_update_request& request)
+{
+  return launch_async<f1ap_du_iab_up_configuration_update_procedure>(request, *tx_pdu_notifier, *events);
+}
+
+void f1ap_du_impl::handle_miab_f1_setup_outcome_notification(const f1ap_miab_f1_setup_outcome_notification& msg)
+{
+  f1ap_message pdu;
+  pdu.pdu.set_init_msg().load_info_obj(ASN1_F1AP_ID_MIABF1_SETUP_OUTCOME_NOTIF);
+  auto& notif           = pdu.pdu.init_msg().value.miabf1_setup_outcome_notif();
+  auto  tx              = events->transactions.create_transaction();
+  notif->transaction_id = tx.id();
+  fill_asn1_miab_f1_setup_outcome_notif(*notif, msg);
+  tx_pdu_notifier->on_new_message(pdu);
 }
 
 f1ap_ue_creation_response f1ap_du_impl::handle_ue_creation_request(const f1ap_ue_creation_request& msg)
@@ -463,6 +487,21 @@ void f1ap_du_impl::handle_initiating_message(const init_msg_s& msg)
       break;
     case msg_types::ref_time_info_report_ctrl:
       handle_ref_time_info_report_ctrl(msg.value.ref_time_info_report_ctrl());
+      break;
+    case msg_types::iab_tnl_address_request:
+      handle_iab_tnl_address_request(msg.value.iab_tnl_address_request());
+      break;
+    case msg_types::bap_map_cfg:
+      handle_bap_map_cfg(msg.value.bap_map_cfg());
+      break;
+    case msg_types::iab_up_cfg_upd_request:
+      handle_iab_up_cfg_upd_request(msg.value.iab_up_cfg_upd_request());
+      break;
+    case msg_types::miabf1_setup_trigger:
+      handle_miab_f1_setup_trigger(msg.value.miabf1_setup_trigger());
+      break;
+    case msg_types::miabf1_setup_outcome_notif:
+      handle_miab_f1_setup_outcome_notif(msg.value.miabf1_setup_outcome_notif());
       break;
     default:
       logger.error("Initiating message of type {} is not supported", msg.value.type().to_string());
@@ -833,4 +872,32 @@ void f1ap_du_impl::handle_ref_time_info_report_ctrl(const asn1::f1ap::ref_time_i
         du_mng.get_time_provider(), *tx_pdu_notifier, du_mng.get_timer_factory(), subcarrier_spacing::kHz15);
   }
   ref_time_proc->handle_control(msg);
+}
+
+void f1ap_du_impl::handle_iab_tnl_address_request(const asn1::f1ap::iab_tnl_address_request_s& msg)
+{
+  du_mng.schedule_async_task(
+      launch_async<f1ap_du_iab_tnl_address_allocation_responder>(msg, du_mng, *tx_pdu_notifier));
+}
+
+void f1ap_du_impl::handle_bap_map_cfg(const asn1::f1ap::bap_map_cfg_s& msg)
+{
+  du_mng.schedule_async_task(
+      launch_async<f1ap_du_bap_mapping_configuration_responder>(msg, du_mng, *tx_pdu_notifier));
+}
+
+void f1ap_du_impl::handle_iab_up_cfg_upd_request(const asn1::f1ap::iab_up_cfg_upd_request_s& msg)
+{
+  du_mng.schedule_async_task(
+      launch_async<f1ap_du_iab_up_configuration_update_responder>(msg, du_mng, *tx_pdu_notifier));
+}
+
+void f1ap_du_impl::handle_miab_f1_setup_trigger(const asn1::f1ap::miabf1_setup_trigger_s& msg)
+{
+  du_mng.on_miab_f1_setup_triggering(asn1_to_miab_f1_setup_trigger(*msg));
+}
+
+void f1ap_du_impl::handle_miab_f1_setup_outcome_notif(const asn1::f1ap::miabf1_setup_outcome_notif_s& msg)
+{
+  du_mng.on_miab_f1_setup_outcome_notification(asn1_to_miab_f1_setup_outcome_notif(*msg));
 }

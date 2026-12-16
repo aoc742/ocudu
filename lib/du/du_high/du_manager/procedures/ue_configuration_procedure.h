@@ -73,7 +73,12 @@ private:
   // SRBs that were actually added during the configuration.
   static_vector<srb_id_t, MAX_NOF_SRBS> srbs_added;
 
-  std::vector<std::unique_ptr<du_ue_drb>> drbs_to_rem;
+  std::vector<std::unique_ptr<du_ue_drb>>       drbs_to_rem;
+  std::vector<std::unique_ptr<du_ue_bh_rlc_ch>> bh_chs_to_rem;
+  std::vector<f1ap_bh_ch_setupmod>              bh_chs_added;
+  std::vector<f1ap_bh_ch_setupmod>              bh_chs_modified;
+  std::vector<f1ap_bh_ch_failed_to_setupmod>    failed_bh_ch_setups;
+  std::vector<f1ap_bh_ch_failed_to_setupmod>    failed_bh_ch_mods;
 };
 
 } // namespace odu

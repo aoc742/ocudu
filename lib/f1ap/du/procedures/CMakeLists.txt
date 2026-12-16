@@ -21,6 +21,7 @@ set(SOURCES
         f1ap_du_paging_procedure.cpp
         f1ap_du_write_replace_warning_procedure.cpp
         f1ap_du_ref_time_info_report_procedure.cpp
+        f1ap_du_iab_procedures.cpp
 )
 
 add_library(ocudu_f1ap_du_procedures STATIC ${SOURCES})

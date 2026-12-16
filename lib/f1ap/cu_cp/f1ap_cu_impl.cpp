@@ -18,6 +18,7 @@
 #include "procedures/f1ap_positioning_measurement_procedure.h"
 #include "procedures/f1ap_stop_procedure.h"
 #include "procedures/f1ap_trp_information_exchange_procedure.h"
+#include "procedures/f1ap_cu_iab_procedures.h"
 #include "procedures/gnb_cu_configuration_update_procedure.h"
 #include "procedures/ue_context_modification_procedure.h"
 #include "procedures/ue_context_release_procedure.h"
@@ -265,6 +266,44 @@ f1ap_cu_impl::handle_write_replace_warning_request(const f1ap_write_replace_warn
   return launch_async<write_replace_warning_procedure>(cfg, request, tx_pdu_notifier, ev_mng, logger);
 }
 
+async_task<f1ap_iab_tnl_address_response>
+f1ap_cu_impl::handle_iab_tnl_address_allocation(const f1ap_iab_tnl_address_request& request)
+{
+  return launch_async<f1ap_cu_iab_tnl_address_allocation_procedure>(cfg, request, tx_pdu_notifier, ev_mng, logger);
+}
+
+async_task<f1ap_bap_mapping_configuration_response>
+f1ap_cu_impl::handle_bap_mapping_configuration(const f1ap_bap_mapping_configuration_request& request)
+{
+  return launch_async<f1ap_cu_bap_mapping_configuration_procedure>(cfg, request, tx_pdu_notifier, ev_mng, logger);
+}
+
+async_task<f1ap_iab_up_configuration_update_response>
+f1ap_cu_impl::handle_iab_up_configuration_update(const f1ap_iab_up_configuration_update_request& request)
+{
+  return launch_async<f1ap_cu_iab_up_configuration_update_procedure>(cfg, request, tx_pdu_notifier, ev_mng, logger);
+}
+
+void f1ap_cu_impl::handle_miab_f1_setup_triggering(const f1ap_miab_f1_setup_triggering& msg)
+{
+  f1ap_message pdu;
+  pdu.pdu.set_init_msg().load_info_obj(ASN1_F1AP_ID_MIABF1_SETUP_TRIGGER);
+  auto& req           = pdu.pdu.init_msg().value.miabf1_setup_trigger();
+  req->transaction_id = next_ref_time_transaction_id++;
+  fill_asn1_miab_f1_setup_trigger(*req, msg);
+  tx_pdu_notifier.on_new_message(pdu);
+}
+
+void f1ap_cu_impl::handle_miab_f1_setup_outcome_notification(const f1ap_miab_f1_setup_outcome_notification& msg)
+{
+  f1ap_message pdu;
+  pdu.pdu.set_init_msg().load_info_obj(ASN1_F1AP_ID_MIABF1_SETUP_OUTCOME_NOTIF);
+  auto& notif           = pdu.pdu.init_msg().value.miabf1_setup_outcome_notif();
+  notif->transaction_id = next_ref_time_transaction_id++;
+  fill_asn1_miab_f1_setup_outcome_notif(*notif, msg);
+  tx_pdu_notifier.on_new_message(pdu);
+}
+
 void f1ap_cu_impl::handle_initiating_message(const asn1::f1ap::init_msg_s& msg)
 {
   switch (msg.value.type().value) {
@@ -297,6 +336,15 @@ void f1ap_cu_impl::handle_initiating_message(const asn1::f1ap::init_msg_s& msg)
       break;
     case asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::options::e_c_id_meas_fail_ind:
       handle_e_cid_measurement_failure_indication(msg.value.e_c_id_meas_fail_ind());
+      break;
+    case asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::options::iab_tnl_address_request:
+      handle_iab_tnl_address_request(msg.value.iab_tnl_address_request());
+      break;
+    case asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::options::iab_up_cfg_upd_request:
+      handle_iab_up_cfg_upd_request(msg.value.iab_up_cfg_upd_request());
+      break;
+    case asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::options::miabf1_setup_outcome_notif:
+      handle_miab_f1_setup_outcome_notif(msg.value.miabf1_setup_outcome_notif());
       break;
     default:
       logger.warning("Initiating message of type {} is not supported", msg.value.type().to_string());
@@ -597,6 +645,9 @@ void f1ap_cu_impl::handle_successful_outcome(const asn1::f1ap::successful_outcom
       }
       break;
     case asn1::f1ap::f1ap_elem_procs_o::successful_outcome_c::types_opts::write_replace_warning_resp:
+    case asn1::f1ap::f1ap_elem_procs_o::successful_outcome_c::types_opts::iab_tnl_address_resp:
+    case asn1::f1ap::f1ap_elem_procs_o::successful_outcome_c::types_opts::bap_map_cfg_ack:
+    case asn1::f1ap::f1ap_elem_procs_o::successful_outcome_c::types_opts::iab_up_cfg_upd_resp:
       transaction_id = get_transaction_id(outcome);
       if (not transaction_id.has_value()) {
         logger.error("Successful outcome of type {} is not supported", outcome.value.type().to_string());
@@ -680,6 +731,9 @@ void f1ap_cu_impl::handle_unsuccessful_outcome(const asn1::f1ap::unsuccessful_ou
       }
       break;
     case asn1::f1ap::f1ap_elem_procs_o::unsuccessful_outcome_c::types_opts::gnb_cu_cfg_upd_fail:
+    case asn1::f1ap::f1ap_elem_procs_o::unsuccessful_outcome_c::types_opts::iab_tnl_address_fail:
+    case asn1::f1ap::f1ap_elem_procs_o::unsuccessful_outcome_c::types_opts::bap_map_cfg_fail:
+    case asn1::f1ap::f1ap_elem_procs_o::unsuccessful_outcome_c::types_opts::iab_up_cfg_upd_fail:
       transaction_id = get_transaction_id(outcome);
       if (not transaction_id.has_value()) {
         logger.error("Unsuccessful outcome of type {} is not supported", outcome.value.type().to_string());
@@ -841,4 +895,53 @@ void f1ap_cu_impl::tx_pdu_notifier_with_logging::on_new_message(const f1ap_messa
 
   // Forward message to DU.
   decorated.on_new_message(msg);
+}
+
+void f1ap_cu_impl::handle_iab_tnl_address_request(const asn1::f1ap::iab_tnl_address_request_s& msg)
+{
+  f1ap_iab_tnl_address_request  req  = asn1_to_iab_tnl_address_request(*msg);
+  f1ap_iab_tnl_address_response resp = du_processor_notifier.on_iab_tnl_address_request(req);
+
+  f1ap_message pdu;
+  if (resp.success) {
+    pdu.pdu.set_successful_outcome().load_info_obj(ASN1_F1AP_ID_IAB_TNL_ADDRESS_ALLOC);
+    auto& out           = pdu.pdu.successful_outcome().value.iab_tnl_address_resp();
+    out->transaction_id = msg->transaction_id;
+    fill_asn1_iab_tnl_address_response(*out, resp);
+  } else {
+    pdu.pdu.set_unsuccessful_outcome().load_info_obj(ASN1_F1AP_ID_IAB_TNL_ADDRESS_ALLOC);
+    auto& fail           = pdu.pdu.unsuccessful_outcome().value.iab_tnl_address_fail();
+    fail->transaction_id = msg->transaction_id;
+    fail->cause = resp.cause.has_value() ? cause_to_asn1(*resp.cause) : cause_to_asn1(f1ap_cause_transport_t::unspecified);
+  }
+  tx_pdu_notifier.on_new_message(pdu);
+}
+
+void f1ap_cu_impl::handle_iab_up_cfg_upd_request(const asn1::f1ap::iab_up_cfg_upd_request_s& msg)
+{
+  f1ap_iab_up_configuration_update_request  req  = asn1_to_iab_up_cfg_upd_request(*msg);
+  f1ap_iab_up_configuration_update_response resp = du_processor_notifier.on_iab_up_configuration_update(req);
+
+  f1ap_message pdu;
+  if (resp.success) {
+    pdu.pdu.set_successful_outcome().load_info_obj(ASN1_F1AP_ID_IAB_UP_CFG_UPD);
+    auto& out           = pdu.pdu.successful_outcome().value.iab_up_cfg_upd_resp();
+    out->transaction_id = msg->transaction_id;
+    fill_asn1_iab_up_cfg_upd_response(*out, resp);
+  } else {
+    pdu.pdu.set_unsuccessful_outcome().load_info_obj(ASN1_F1AP_ID_IAB_UP_CFG_UPD);
+    auto& fail           = pdu.pdu.unsuccessful_outcome().value.iab_up_cfg_upd_fail();
+    fail->transaction_id = msg->transaction_id;
+    fail->cause          = resp.cause.has_value() ? cause_to_asn1(*resp.cause) : cause_to_asn1(cause_protocol_t::unspecified);
+  }
+  tx_pdu_notifier.on_new_message(pdu);
+}
+
+void f1ap_cu_impl::handle_miab_f1_setup_outcome_notif(const asn1::f1ap::miabf1_setup_outcome_notif_s& msg)
+{
+  auto parsed = asn1_to_miab_f1_setup_outcome_notif(*msg);
+  logger.info("Received MIABF1SetupOutcomeNotification: success={} mapped_cells={}",
+              parsed.success,
+              parsed.activated_cells_map_list.size());
+  du_processor_notifier.on_miab_f1_setup_outcome_notification(parsed);
 }

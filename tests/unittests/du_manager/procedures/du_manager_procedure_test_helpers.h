@@ -57,8 +57,13 @@ public:
 class ue_manager_dummy : public du_ue_manager_repository
 {
   dummy_teid_pool teid_pool;
+  struct bap_holder;
+  std::unique_ptr<bap_holder> stage1_bap;
 
 public:
+  ue_manager_dummy();
+  ~ue_manager_dummy() override;
+
   slotted_array<du_ue_dummy, MAX_NOF_DU_UES> ues;
 
   expected<du_ue*, std::string> add_ue(const du_ue_context& u, ue_ran_resource_configurator resources) override
@@ -98,6 +103,8 @@ public:
   {
     ue_ctrl_loop.schedule(std::move(task));
   }
+
+  bap_entity* get_bap_entity() override;
 
   fifo_async_task_scheduler ue_ctrl_loop{128};
 };
