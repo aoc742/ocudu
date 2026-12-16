@@ -15,6 +15,7 @@
 #include "cu_cp_impl_interface.h"
 #include "cu_up_processor/cu_up_processor_repository.h"
 #include "du_processor/du_processor_repository.h"
+#include "iab/iab_topology_manager.h"
 #include "logical_cell_controller.h"
 #include "metrics_handler/metrics_handler_impl.h"
 #include "ngap_repository.h"
@@ -31,6 +32,7 @@
 #include "ocudu/ran/inter_cu_handover_messages.h"
 #include "ocudu/ran/plmn_identity.h"
 #include "ocudu/support/async/async_task_scheduler.h"
+#include "ocudu/support/async/fifo_async_task_scheduler.h"
 #include <memory>
 
 namespace ocudu {
@@ -268,6 +270,8 @@ public:
   cu_cp_amf_reconnection_handler&        get_cu_cp_amf_reconnection_handler() override { return *this; }
   cu_cp_xnap_handler&                    get_cu_cp_xnap_handler() override { return *this; }
   cu_configurator&                       get_cu_configurator() override { return cu_cp_cfgtr; }
+  iab_topology_manager*                  get_iab_topology_manager() { return iab_topo_mng.get(); }
+  const iab_topology_manager*            get_iab_topology_manager() const { return iab_topo_mng.get(); }
 
 private:
   // Handling of DU events.
@@ -341,6 +345,8 @@ private:
 
   void on_statistics_report_timer_expired();
 
+  void schedule_iab_route_update();
+
   cu_cp_configuration cfg;
 
   std::vector<xnc_connection_gateway*> xnc_gws;
@@ -385,6 +391,12 @@ private:
   // Per-DU Stage-1 IAB handlers registered by DU processors / F1AP orchestration. Declared before du_db so
   // ~du_processor_repository() unregisters DU handlers before this map is destroyed.
   std::unordered_map<cu_cp_du_index_t, cu_cp_iab_stage1_handler*> iab_stage1_handlers;
+
+  // Dynamic CU-CP IAB topology & routing state (declared before du_db so DUs detach before destruction).
+  std::unique_ptr<iab_topology_manager> iab_topo_mng;
+  fifo_async_task_scheduler             iab_route_task_sched{32};
+  bool                                  iab_route_update_in_flight = false;
+  bool                                  iab_route_update_pending   = false;
 
   // DU connections being managed by the CU-CP.
   du_processor_repository du_db;

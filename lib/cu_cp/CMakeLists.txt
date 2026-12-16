@@ -31,6 +31,8 @@ set(SOURCES
         du_processor/du_processor_factory.cpp
         du_processor/du_processor_repository.cpp
         eps_fallback/eps_fallback_helpers.cpp
+        iab/iab_topology_manager.cpp
+        iab/iab_route_calculator.cpp
         metrics_handler/metrics_handler_impl.cpp
         ntn/cu_cp_ntn_ref_time_store.cpp
         ngap_repository.cpp
@@ -57,6 +59,8 @@ set(SOURCES
         routines/ue_suspend_routine.cpp
         routines/ue_transaction_info_release_routine.cpp
         routines/ue_amf_context_release_request_routine.cpp
+        routines/iab/iab_integration_routine.cpp
+        routines/iab/iab_route_update_routine.cpp
         routines/iab/iab_stage1_config_routine.cpp
         routines/mobility/mobility_helpers.cpp
         routines/mobility/ue_context_retrieval_helpers.cpp

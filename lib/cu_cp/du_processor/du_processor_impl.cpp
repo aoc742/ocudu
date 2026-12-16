@@ -4,6 +4,8 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "du_processor_impl.h"
+#include "../iab/iab_topology_manager.h"
+#include "../routines/iab/iab_integration_routine.h"
 #include "../routines/iab/iab_stage1_config_routine.h"
 #include "ocudu/f1ap/cu_cp/f1ap_cu_factory.h"
 #include "ocudu/ran/cause/f1ap_cause_converters.h"
@@ -290,6 +292,55 @@ du_setup_result du_processor_impl::handle_du_setup_request(const du_setup_reques
     auto& activ_item  = accepted.cells_to_be_activ_list.emplace_back();
     activ_item.nr_cgi = reported.cgi;
     activ_item.nr_pci = reported.pci;
+  }
+
+  // Register Donor-DU or bind child IAB-DU in CU-CP dynamic topology (child-before-Donor disambiguation).
+  if (iab_topo_mng != nullptr) {
+    std::vector<uint32_t> req_tnl_ips;
+    for (const auto& info : request.tnl_addr_info_to_add) {
+      if (auto ip = iab_topology_manager::tla_to_u32(info.ipsec_tnl_address); ip.has_value()) {
+        req_tnl_ips.push_back(*ip);
+      }
+      for (const auto& gtp : info.gtp_tnl_addresses) {
+        if (auto ip = iab_topology_manager::tla_to_u32(gtp); ip.has_value()) {
+          req_tnl_ips.push_back(*ip);
+        }
+      }
+    }
+
+    iab_child_du_binding_result child_bind =
+        iab_topo_mng->bind_child_iab_du(cfg.du_index, request.gnb_du_id, request.bap_address, req_tnl_ips);
+    if (child_bind.matched) {
+      accepted.bap_address              = child_bind.bap_address;
+      accepted.tnl_addr_info_to_add     = std::move(child_bind.donor_tnl_addr_info);
+      accepted.ul_bh_non_up_traffic_map = std::move(child_bind.ul_bh_non_up_traffic_map);
+      if (on_iab_routes_dirty) {
+        on_iab_routes_dirty();
+      }
+    } else {
+      const uint16_t default_donor_bap = iab_topo_mng->donor_bap_address();
+      const bool     is_explicit_donor =
+          request.bap_address.has_value() and ((*request.bap_address & 0x3ffU) == default_donor_bap);
+      const bool is_first_untagged_donor =
+          not request.bap_address.has_value() and not iab_topo_mng->has_donor_du();
+      if (is_explicit_donor or is_first_untagged_donor) {
+        const uint16_t donor_bap   = request.bap_address.value_or(default_donor_bap);
+        const bool     bap_capable = request.bap_address.has_value();
+        const bool     dirty =
+            iab_topo_mng->register_donor_du(cfg.du_index, request.gnb_du_id, donor_bap, req_tnl_ips, bap_capable);
+        if (bap_capable) {
+          accepted.bap_address = donor_bap;
+        }
+        if (dirty and on_iab_routes_dirty) {
+          on_iab_routes_dirty();
+        }
+      } else if (request.bap_address.has_value()) {
+        logger.warning("du={}: Unmatched IAB F1SetupRequest with bap_address=0x{:03x} (donor=0x{:03x})",
+                       cfg.du_index,
+                       *request.bap_address,
+                       default_donor_bap);
+      }
+    }
   }
 
   return res;
@@ -853,6 +904,9 @@ void du_processor_impl::remove_ue_context(cu_cp_ue_index_t ue_index)
   f1ap_rrc_ccch_adapters.erase(ue_index);
   rrc_ue_f1ap_adapters.erase(ue_index);
   stage1_bap_addresses.erase(ue_index);
+  if (iab_topo_mng != nullptr and iab_topo_mng->on_ue_removed(ue_index) and on_iab_routes_dirty) {
+    on_iab_routes_dirty();
+  }
 }
 
 std::optional<uint16_t> du_processor_impl::allocate_stage1_bap_address(cu_cp_ue_index_t ue_index)
@@ -889,6 +943,9 @@ std::optional<uint16_t> du_processor_impl::allocate_stage1_bap_address(cu_cp_ue_
 
 f1ap_iab_tnl_address_response du_processor_impl::handle_iab_tnl_address_request(const f1ap_iab_tnl_address_request& req)
 {
+  if (iab_topo_mng != nullptr) {
+    return iab_topo_mng->allocate_tnl_addresses_for_du(req);
+  }
   std::array<uint8_t, 4> prefix{10, 53, 3, 0};
   {
     const std::string probe = cfg.f1_ip_pool_prefix + "0";
@@ -1070,6 +1127,11 @@ du_processor_impl::handle_iab_up_configuration_update(const f1ap_iab_up_configur
               req.ul_up_tnl_info_to_update_list.size(),
               req.ul_up_tnl_address_to_update_list.size());
   du_ul_up_tnl_updates = req.ul_up_tnl_info_to_update_list;
+  if (iab_topo_mng != nullptr and
+      iab_topo_mng->record_du_ul_up_tnl_info(cfg.du_index, req.ul_up_tnl_info_to_update_list) and
+      on_iab_routes_dirty) {
+    on_iab_routes_dirty();
+  }
   f1ap_iab_up_configuration_update_response resp{};
   resp.success = true;
   return resp;
@@ -1083,12 +1145,39 @@ void du_processor_impl::handle_miab_f1_setup_outcome_notification(
               notif.success,
               notif.activated_cells_map_list.size());
   last_miab_f1_setup_outcome = notif;
+  if (iab_topo_mng != nullptr) {
+    iab_topo_mng->on_miab_f1_setup_outcome(cfg.du_index, notif);
+  }
 }
 
 async_task<bool> du_processor_impl::configure_iab_stage1_node(cu_cp_ue_index_t                  ue_index,
                                                               bool                              is_mobile_iab,
                                                               std::optional<rrc_iab_other_info> other_info)
 {
+  if (iab_topo_mng != nullptr) {
+    const std::optional<uint16_t> allocated_bap = iab_topo_mng->allocate_bap_address(ue_index);
+    if (not allocated_bap.has_value()) {
+      return launch_no_op_task(false);
+    }
+    const uint16_t donor_bap = iab_topo_mng->donor_bap_address();
+    const uint16_t parent_bap =
+        iab_topo_mng->find_bap_by_du_index(cfg.du_index).value_or(donor_bap);
+    return launch_async<iab_integration_routine>(ue_index,
+                                                 cfg.du_index,
+                                                 is_mobile_iab,
+                                                 std::move(other_info),
+                                                 *allocated_bap,
+                                                 parent_bap,
+                                                 donor_bap,
+                                                 cfg.f1_ip_pool_prefix,
+                                                 *f1ap,
+                                                 *f1ap,
+                                                 ue_mng,
+                                                 iab_topo_mng,
+                                                 on_iab_routes_dirty,
+                                                 logger);
+  }
+
   const std::optional<uint16_t> allocated_bap = allocate_stage1_bap_address(ue_index);
   if (not allocated_bap.has_value()) {
     return launch_no_op_task(false);

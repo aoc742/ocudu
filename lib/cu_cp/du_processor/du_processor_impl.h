@@ -11,9 +11,12 @@
 #include "du_processor.h"
 #include "du_processor_config.h"
 #include "ocudu/cu_cp/cu_cp_iab_stage1_handler.h"
+#include <functional>
 #include <unordered_set>
 
 namespace ocudu::ocucp {
+
+class iab_topology_manager;
 
 class du_processor_impl : public du_processor,
                           public du_processor_ue_context_removal_handler,
@@ -81,6 +84,13 @@ public:
   async_task<bool> configure_iab_stage1_node(cu_cp_ue_index_t                  ue_index,
                                              bool                              is_mobile_iab,
                                              std::optional<rrc_iab_other_info> other_info) override;
+
+  /// Attaches the CU-CP-wide dynamic IAB topology manager and route-dirty notification callback.
+  void attach_iab_topology_manager(iab_topology_manager* topo_mng_, std::function<void()> on_routes_dirty_)
+  {
+    iab_topo_mng        = topo_mng_;
+    on_iab_routes_dirty = std::move(on_routes_dirty_);
+  }
 
 private:
   class f1ap_du_processor_adapter;
@@ -185,6 +195,9 @@ private:
   uint8_t                     next_du_iab_tnl_ipv6_prefix_tag = 1;
   std::vector<f1ap_ul_up_tnl_info_to_update_item>        du_ul_up_tnl_updates;
   std::optional<f1ap_miab_f1_setup_outcome_notification> last_miab_f1_setup_outcome;
+
+  iab_topology_manager* iab_topo_mng = nullptr;
+  std::function<void()> on_iab_routes_dirty;
 
   /// Components.
   std::unique_ptr<f1ap_cu> f1ap;

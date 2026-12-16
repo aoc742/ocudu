@@ -138,7 +138,7 @@ rrc_reconfiguration_procedure_request iab_stage1_config_routine::build_rrc_recon
 
   rrc_bap_config bap_cfg;
   bap_cfg.bap_address               = bap_address;
-  bap_cfg.default_ul_bap_routing_id = rrc_bap_routing_id{donor_bap_address, 1};
+  bap_cfg.default_ul_bap_routing_id = rrc_bap_routing_id{donor_bap_address, 0};
   bap_cfg.default_ul_bh_rlc_channel = 1;
   bap_cfg.flow_ctrl_feedback_type   = rrc_bap_config::flow_ctrl_feedback_type_t::per_bh_rlc_ch;
   req.bap_cfg_r16                   = bap_cfg;

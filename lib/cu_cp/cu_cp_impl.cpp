@@ -5,6 +5,7 @@
 
 #include "cu_cp_impl.h"
 #include "bounded_executor_dispatch.h"
+#include "du_processor/du_processor_impl.h"
 #include "du_processor/du_processor_repository.h"
 #include "eps_fallback/eps_fallback_helpers.h"
 #include "metrics_handler/metrics_handler_impl.h"
@@ -14,6 +15,7 @@
 #include "routines/cell_barring_routine.h"
 #include "routines/cell_deactivation_routine.h"
 #include "routines/cell_lifecycle_target.h"
+#include "routines/iab/iab_route_update_routine.h"
 #include "routines/initial_context_setup_routine.h"
 #include "routines/mobility/conditional_handover_cancellation_routine.h"
 #include "routines/mobility/conditional_handover_coordinator_routine.h"
@@ -235,6 +237,11 @@ cu_cp_impl::cu_cp_impl(const cu_cp_configuration& config_, const cu_cp_dependenc
   assert_cu_cp_configuration_valid(cfg);
   assert_cu_cp_dependencies_valid(cfg, dependencies);
 
+  if (cfg.iab.enabled) {
+    iab_topo_mng =
+        std::make_unique<iab_topology_manager>(cfg.iab.default_bap_address, cfg.iab.f1_ip_pool_prefix, logger);
+  }
+
   nrppa_entity = create_nrppa(
       extract_supported_tas(cfg.ngap.amfs), nrppa_cu_cp_ev_notifier, common_task_sched, timers, cu_cp_executor);
 
@@ -350,6 +357,8 @@ void cu_cp_impl::stop()
     if (metrics_session != nullptr) {
       metrics_session->stop();
     }
+    iab_route_task_sched.clear_pending_tasks();
+    iab_route_update_pending = false;
   })) {
     logger.debug("Failed to dispatch CU-CP stop task. Retrying...");
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -2348,7 +2357,11 @@ async_task<void> cu_cp_impl::handle_ue_removal_request(cu_cp_ue_index_t ue_index
       du_proc_removal_handler = &du_proc->get_du_processor_ue_removal_handler();
       pdcp_removal_handler    = &du_proc->get_pdcp_ue_removal_handler();
       f1ap_removal_handler    = &du_proc->get_f1ap_handler();
+    } else if (iab_topo_mng != nullptr and iab_topo_mng->on_ue_removed(ue_index)) {
+      schedule_iab_route_update();
     }
+  } else if (iab_topo_mng != nullptr and iab_topo_mng->on_ue_removed(ue_index)) {
+    schedule_iab_route_update();
   }
 
   ngap_interface*                  ngap                 = ngap_db.find_ngap(ue->get_ue_context().amf_index);
@@ -2909,6 +2922,11 @@ void cu_cp_impl::handle_e_cid_measurement_failure_indication(const e_cid_measure
 
 void cu_cp_impl::handle_du_added(cu_cp_du_index_t du_index)
 {
+  if (iab_topo_mng != nullptr) {
+    auto& du_impl = static_cast<du_processor_impl&>(du_db.get_du_processor(du_index));
+    du_impl.attach_iab_topology_manager(iab_topo_mng.get(), [this]() { schedule_iab_route_update(); });
+  }
+
   // Give NRPPa a route to the DU's F1AP, so that the positioning procedures can reach it.
   auto it = nrppa_f1ap_ev_notifiers.emplace(du_index, nrppa_f1ap_adapter{}).first;
   it->second.connect_f1ap(du_db.get_du_processor(du_index).get_f1ap_handler());
@@ -2926,11 +2944,52 @@ void cu_cp_impl::register_iab_stage1_handler(cu_cp_du_index_t du_index, cu_cp_ia
 
 void cu_cp_impl::handle_du_removed(cu_cp_du_index_t du_index)
 {
+  if (iab_topo_mng != nullptr and iab_topo_mng->on_du_removed(du_index)) {
+    schedule_iab_route_update();
+  }
+
   iab_stage1_handlers.erase(du_index);
   nrppa_entity->get_nrppa_du_context_handler().handle_du_removal(du_index);
   nrppa_f1ap_ev_notifiers.erase(du_index);
 
   cell_ctrl.handle_du_removed(du_index);
+}
+
+void cu_cp_impl::schedule_iab_route_update()
+{
+  if (iab_topo_mng == nullptr or stopped.load(std::memory_order_acquire)) {
+    return;
+  }
+  if (iab_route_update_in_flight) {
+    iab_route_update_pending = true;
+    return;
+  }
+
+  iab_route_update_in_flight = true;
+  if (not cu_cp_executor.defer([this]() {
+        if (iab_topo_mng == nullptr or stopped.load(std::memory_order_acquire)) {
+          iab_route_update_in_flight = false;
+          return;
+        }
+        const bool scheduled =
+            iab_route_task_sched.schedule(launch_async([this](coro_context<async_task<void>>& ctx) {
+              CORO_BEGIN(ctx);
+              CORO_AWAIT(launch_async<iab_route_update_routine>(*iab_topo_mng, du_db, logger));
+              iab_route_update_in_flight = false;
+              if (iab_route_update_pending and not stopped.load(std::memory_order_acquire)) {
+                iab_route_update_pending = false;
+                schedule_iab_route_update();
+              }
+              CORO_RETURN();
+            }));
+        if (not scheduled) {
+          iab_route_update_in_flight = false;
+          logger.warning("Failed to schedule IAB route update routine; task queue is full");
+        }
+      })) {
+    iab_route_update_in_flight = false;
+    logger.warning("Failed to defer IAB route update routine");
+  }
 }
 
 bool cu_cp_impl::trigger_handover(pci_t         source_pci,
