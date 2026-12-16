@@ -65,8 +65,12 @@ public:
   /// Packed LocationMeasurementInfo of the ongoing location measurements of the UE (TS 38.331 section 5.5.6).
   std::optional<byte_buffer> location_meas_info;
   // NAS messages received while UE is in RRC Inactive, to be sent after successful resume.
-  std::vector<byte_buffer> pending_dl_nas_transport_messages;
-  rrc_ue_logger&           logger;
+  std::vector<byte_buffer>          pending_dl_nas_transport_messages;
+  /// IAB / Mobile-IAB indication flags from RRCSetupComplete (TS 38.331 section 6.2.2).
+  bool                              is_iab_node        = false;
+  bool                              is_mobile_iab_node = false;
+  std::optional<rrc_iab_other_info> iab_other_info;
+  rrc_ue_logger&                    logger;
 };
 
 } // namespace ocudu::ocucp

@@ -63,6 +63,10 @@ struct rrc_ue_capabilities_t {
   /// RedCap capabilities, present when supportOfRedCap-r17 is reported.
   std::optional<rrc_redcap_ue_capabilities> redcap;
 
+  /// IAB / Mobile-IAB capabilities decoded from NR UE capability container (TS 38.306 / TS 38.331).
+  bool is_iab_capable        = false;
+  bool is_mobile_iab_capable = false;
+
   /// E-UTRA bands that the UE supports (supportedBandListEUTRA, TS 38.306 section 4.2.10).
   std::vector<uint16_t> supported_eutra_bands;
 };

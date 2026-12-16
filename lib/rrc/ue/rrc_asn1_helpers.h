@@ -7,6 +7,8 @@
 
 #include "ocudu/adt/byte_buffer.h"
 #include "ocudu/adt/expected.h"
+#include "ocudu/adt/span.h"
+#include "ocudu/asn1/rrc_nr/cell_group_config.h"
 #include "ocudu/asn1/rrc_nr/dl_dcch_msg.h"
 #include "ocudu/asn1/rrc_nr/ul_dcch_msg.h"
 #include "ocudu/asn1/rrc_nr/ul_dcch_msg_ies.h"
@@ -69,5 +71,13 @@ void fill_asn1_rrc_reconfiguration_msg(asn1::rrc_nr::rrc_recfg_s&               
 void fill_asn1_rrc_resume_msg(asn1::rrc_nr::rrc_resume_s&        asn1_rrc_resume,
                               uint8_t                            rrc_transaction_id,
                               const rrc_resume_request_response& rrc_resume);
+
+/// \brief Populates IAB / BAP / BH-RLC-Channel / Rel-17 IAB resource fields on CellGroupConfig.
+void fill_asn1_cell_group_cfg_iab(asn1::rrc_nr::cell_group_cfg_s&        cell_group_cfg,
+                                  std::optional<uint16_t>                bap_address,
+                                  span<const rrc_bh_rlc_channel_cfg>     bh_rlc_channels_to_add_mod,
+                                  span<const uint16_t>                   bh_rlc_channels_to_release,
+                                  span<const rrc_iab_resource_cfg_r17>   iab_res_to_add_mod   = {},
+                                  span<const uint32_t>                   iab_res_to_release   = {});
 
 } // namespace ocudu::ocucp

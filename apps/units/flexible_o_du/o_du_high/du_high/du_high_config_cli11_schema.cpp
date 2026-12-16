@@ -2643,6 +2643,29 @@ static void configure_cli11_redcap_args(CLI::App& app, du_high_unit_redcap_confi
       ->capture_default_str();
 }
 
+static void configure_cli11_iab_args(CLI::App& app, du_high_unit_iab_config& config)
+{
+  add_option(app, "--iab_support", config.iab_support, "Broadcast SIB1 iab-Support-r16 when not barred")
+      ->capture_default_str();
+  add_option(app,
+             "--mobile_iab_support",
+             config.mobile_iab_support,
+             "Broadcast SIB1 mobileIAB-Support-r18 when not barred")
+      ->capture_default_str();
+  add_option(app, "--iab_barred", config.iab_barred, "Bar IAB-node access (suppress SIB1 iab-Support-r16)")
+      ->capture_default_str();
+  add_option(app,
+             "--mobile_iab_barred",
+             config.mobile_iab_barred,
+             "Bar mobile IAB-node access (suppress SIB1 mobileIAB-Support-r18)")
+      ->capture_default_str();
+  add_option(app,
+             "--mobile_iab_cell",
+             config.mobile_iab_cell,
+             "Broadcast SIB1 mobileIAB-Cell-r18 for a cell served by a mobile IAB-DU")
+      ->capture_default_str();
+}
+
 static void configure_cli11_common_cell_args(CLI::App& app, du_high_unit_base_cell_config& cell_params)
 {
   add_option(app, "--pci", cell_params.pci, "PCI")->capture_default_str()->range(0, 1007);
@@ -2859,6 +2882,9 @@ static void configure_cli11_common_cell_args(CLI::App& app, du_high_unit_base_ce
 
   CLI::App* redcap_subcmd = add_subcommand(app, "redcap", "RedCap parameters");
   configure_cli11_redcap_args(*redcap_subcmd, cell_params.redcap_cfg);
+
+  CLI::App* iab_subcmd = add_subcommand(app, "iab", "IAB / Mobile-IAB SIB1 parameters");
+  configure_cli11_iab_args(*iab_subcmd, cell_params.iab_cfg);
 }
 
 static void configure_cli11_cells_args(CLI::App& app, du_high_unit_cell_config& cell_params)

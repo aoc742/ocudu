@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "lib/rrc/ue/rrc_asn1_converters.h"
+#include "lib/rrc/ue/rrc_asn1_helpers.h"
 #include "lib/rrc/ue/rrc_ue_helpers.h"
 #include "tests/test_doubles/rrc/redcap_ue_capability_fixture.h"
 #include "ocudu/asn1/asn1_dispatch.h"
@@ -158,4 +159,122 @@ TEST(rrc_asn1_helpers_test, malformed_nr_container_does_not_hide_a_later_valid_c
   EXPECT_TRUE(capabilities->redcap.has_value());
   list.resize(2);
   EXPECT_FALSE(get_capabilities(list, logger).has_value());
+}
+
+TEST(rrc_asn1_helpers_test, iab_capabilities_decoded_from_ue_nr_cap)
+{
+  auto                      encoded = test_helpers::make_captured_redcap_nr_capability();
+  asn1::rrc_nr::ue_nr_cap_s cap;
+  asn1::cbit_ref            reader{encoded};
+  ASSERT_EQ(asn1::unpack(cap, reader), asn1::OCUDUASN_SUCCESS);
+  rrc_ue_logger logger{"RRC", {cu_cp_ue_index_t::min, to_rnti(0x4601)}};
+
+  // Baseline capture is not IAB capable.
+  EXPECT_FALSE(get_capabilities(cap, logger).is_iab_capable);
+
+  // MAC lcid-ext-IAB-r16.
+  cap.mac_params_present                                     = true;
+  cap.mac_params.mac_params_common_present                   = true;
+  cap.mac_params.mac_params_common.lcid_ext_iab_r16_present  = true;
+  EXPECT_TRUE(get_capabilities(cap, logger).is_iab_capable);
+
+  // BAP-Parameters-r16 in v1610.
+  cap.mac_params.mac_params_common.lcid_ext_iab_r16_present = false;
+  auto& v1610 = cap.non_crit_ext.non_crit_ext.non_crit_ext.non_crit_ext.non_crit_ext.non_crit_ext;
+  v1610.bap_params_r16_present = true;
+  EXPECT_TRUE(get_capabilities(cap, logger).is_iab_capable);
+}
+
+TEST(rrc_asn1_helpers_test, rrc_reconfiguration_iab_bap_ip_and_cell_group_round_trip)
+{
+  // Pack CellGroupConfig with BAP address, BH RLC channels (standard + extended LCID >= 320), and IAB resources.
+  asn1::rrc_nr::cell_group_cfg_s cg;
+  cg.cell_group_id = 0;
+
+  std::vector<rrc_bh_rlc_channel_cfg> bh_chs;
+  bh_chs.push_back(rrc_bh_rlc_channel_cfg{.bh_rlc_channel_id = 1, .bh_logical_channel_id = 12, .priority = 3});
+  bh_chs.push_back(rrc_bh_rlc_channel_cfg{.bh_rlc_channel_id = 2, .bh_logical_channel_id = 320, .priority = 2});
+  std::vector<rrc_iab_resource_cfg_r17> res_cfgs;
+  res_cfgs.push_back(rrc_iab_resource_cfg_r17{.iab_resource_cfg_id            = 7,
+                                            .slot_list                      = {0, 1, 2},
+                                            .periodicity_slot_list          = rrc_iab_resource_cfg_r17::periodicity_t::ms10,
+                                            .slot_list_subcarrier_spacing_idx = 1});
+
+  const std::vector<uint16_t> bh_rel{9};
+  const std::vector<uint32_t> res_rel{11};
+  fill_asn1_cell_group_cfg_iab(cg, 0x0abU, bh_chs, bh_rel, res_cfgs, res_rel);
+
+  byte_buffer packed_cg;
+  {
+    asn1::bit_ref bref(packed_cg);
+    ASSERT_EQ(asn1::pack(bref, cg), asn1::OCUDUASN_SUCCESS);
+  }
+
+  rrc_reconfiguration_procedure_request req;
+  req.non_crit_ext.emplace();
+  req.non_crit_ext->master_cell_group = packed_cg.copy();
+
+  rrc_bap_config bap_cfg;
+  bap_cfg.bap_address                = 0x0abU;
+  bap_cfg.default_ul_bap_routing_id  = rrc_bap_routing_id{.bap_address = 0x001U, .bap_path_id = 0x002U};
+  bap_cfg.default_ul_bh_rlc_channel  = 1U;
+  bap_cfg.flow_ctrl_feedback_type    = rrc_bap_config::flow_ctrl_feedback_type_t::per_bh_rlc_ch;
+  req.bap_cfg_r16                    = bap_cfg;
+
+  rrc_iab_ip_addr_cfg_list ip_list;
+  ip_list.to_add_mod_list.push_back(rrc_iab_ip_addr_cfg{.ip_address_idx      = 1,
+                                                        .ipv4_address        = std::array<uint8_t, 4>{10, 53, 3, 2},
+                                                        .usage               = rrc_iab_ip_addr_cfg::ip_usage_t::f1_c,
+                                                        .donor_du_bap_address = 0x001U});
+  ip_list.to_release_list.push_back(3);
+  req.iab_ip_addr_cfg_list_r16 = ip_list;
+
+  asn1::rrc_nr::dl_dcch_msg_s dl_dcch;
+  auto&                       reconf = dl_dcch.msg.set_c1().set_rrc_recfg();
+  fill_asn1_rrc_reconfiguration_msg(reconf, 2, req);
+
+  byte_buffer packed_dl;
+  {
+    asn1::bit_ref bref(packed_dl);
+    ASSERT_EQ(asn1::pack(bref, dl_dcch), asn1::OCUDUASN_SUCCESS);
+  }
+
+  asn1::rrc_nr::dl_dcch_msg_s decoded_dl;
+  {
+    asn1::cbit_ref cref(packed_dl);
+    ASSERT_EQ(asn1::unpack(decoded_dl, cref), asn1::OCUDUASN_SUCCESS);
+  }
+
+  const auto& ies = decoded_dl.msg.c1().rrc_recfg().crit_exts.rrc_recfg();
+  ASSERT_TRUE(ies.non_crit_ext_present);
+  EXPECT_EQ(ies.non_crit_ext.master_cell_group, packed_cg);
+
+  // Unpack masterCellGroup verbatim and check BAP/BH-RLC/IAB-ResCfg fields.
+  asn1::rrc_nr::cell_group_cfg_s decoded_cg;
+  {
+    asn1::cbit_ref cref(ies.non_crit_ext.master_cell_group);
+    ASSERT_EQ(asn1::unpack(decoded_cg, cref), asn1::OCUDUASN_SUCCESS);
+  }
+  ASSERT_TRUE(decoded_cg.bap_address_r16_present);
+  EXPECT_EQ(decoded_cg.bap_address_r16.to_number(), 0x0abU);
+  ASSERT_TRUE(decoded_cg.bh_rlc_ch_to_add_mod_list_r16.is_present());
+  ASSERT_EQ(decoded_cg.bh_rlc_ch_to_add_mod_list_r16->size(), 2U);
+  EXPECT_EQ((*decoded_cg.bh_rlc_ch_to_add_mod_list_r16)[0].bh_lc_ch_id_r16.type(),
+            asn1::rrc_nr::bh_lc_ch_id_r16_c::types_opts::bh_lc_ch_id_r16);
+  EXPECT_EQ((*decoded_cg.bh_rlc_ch_to_add_mod_list_r16)[1].bh_lc_ch_id_r16.type(),
+            asn1::rrc_nr::bh_lc_ch_id_r16_c::types_opts::bh_lc_ch_id_ext_r16);
+  EXPECT_EQ((*decoded_cg.bh_rlc_ch_to_add_mod_list_r16)[1].bh_lc_ch_id_r16.bh_lc_ch_id_ext_r16(), 320U);
+  ASSERT_TRUE(decoded_cg.iab_res_cfg_to_add_mod_list_r17.is_present());
+  EXPECT_EQ((*decoded_cg.iab_res_cfg_to_add_mod_list_r17)[0].iab_res_cfg_id_r17, 7U);
+
+  const auto& v1610 = ies.non_crit_ext.non_crit_ext.non_crit_ext.non_crit_ext;
+  ASSERT_TRUE(v1610.bap_cfg_r16_present);
+  ASSERT_EQ(v1610.bap_cfg_r16.type(), asn1::setup_release_c<asn1::rrc_nr::bap_cfg_r16_s>::types_opts::setup);
+  EXPECT_EQ(v1610.bap_cfg_r16.setup().bap_address_r16.to_number(), 0x0abU);
+  EXPECT_EQ(v1610.bap_cfg_r16.setup().default_ul_bap_routing_id_r16.bap_path_id_r16.to_number(), 0x002U);
+  ASSERT_TRUE(v1610.iab_ip_address_cfg_list_r16_present);
+  ASSERT_EQ(v1610.iab_ip_address_cfg_list_r16.iab_ip_address_to_add_mod_list_r16.size(), 1U);
+  EXPECT_EQ(
+      v1610.iab_ip_address_cfg_list_r16.iab_ip_address_to_add_mod_list_r16[0].iab_ip_address_r16.ip_v4_address_r16().to_number(),
+      0x0a350302U);
 }

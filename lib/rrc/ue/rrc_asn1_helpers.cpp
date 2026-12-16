@@ -306,6 +306,111 @@ void ocudu::ocucp::fill_asn1_rrc_reconfiguration_msg(asn1::rrc_nr::rrc_recfg_s& 
       cond_recfg.cond_recfg_to_rem_list_r16.push_back(id.value());
     }
   }
+
+  // IAB Rel-16 BAP-Config-r16 and IAB-IP-AddressConfigurationList-r16 in RRCReconfiguration-v1610-IEs.
+  if (rrc_reconf.bap_cfg_r16.has_value() || rrc_reconf.iab_ip_addr_cfg_list_r16.has_value()) {
+    asn1_reconfig_ies.non_crit_ext_present                                        = true;
+    asn1_reconfig_ies.non_crit_ext.non_crit_ext_present                           = true;
+    asn1_reconfig_ies.non_crit_ext.non_crit_ext.non_crit_ext_present              = true;
+    asn1_reconfig_ies.non_crit_ext.non_crit_ext.non_crit_ext.non_crit_ext_present = true;
+    auto& v1610 = asn1_reconfig_ies.non_crit_ext.non_crit_ext.non_crit_ext.non_crit_ext;
+
+    if (rrc_reconf.bap_cfg_r16.has_value()) {
+      const auto& bap           = *rrc_reconf.bap_cfg_r16;
+      v1610.bap_cfg_r16_present = true;
+      auto& asn1_bap            = v1610.bap_cfg_r16.set_setup();
+      if (bap.bap_address.has_value()) {
+        asn1_bap.bap_address_r16_present = true;
+        asn1_bap.bap_address_r16.from_number(*bap.bap_address & 0x3ffU);
+      }
+      if (bap.default_ul_bap_routing_id.has_value()) {
+        asn1_bap.default_ul_bap_routing_id_r16_present = true;
+        asn1_bap.default_ul_bap_routing_id_r16.bap_address_r16.from_number(
+            bap.default_ul_bap_routing_id->bap_address & 0x3ffU);
+        asn1_bap.default_ul_bap_routing_id_r16.bap_path_id_r16.from_number(
+            bap.default_ul_bap_routing_id->bap_path_id & 0x3ffU);
+      }
+      if (bap.default_ul_bh_rlc_channel.has_value()) {
+        asn1_bap.default_ul_bh_rlc_ch_r16_present = true;
+        asn1_bap.default_ul_bh_rlc_ch_r16.from_number(*bap.default_ul_bh_rlc_channel);
+      }
+      if (bap.flow_ctrl_feedback_type.has_value()) {
+        asn1_bap.flow_ctrl_feedback_type_r16_present = true;
+        using feedback_opts = asn1::rrc_nr::bap_cfg_r16_s::flow_ctrl_feedback_type_r16_opts;
+        switch (*bap.flow_ctrl_feedback_type) {
+          case rrc_bap_config::flow_ctrl_feedback_type_t::per_bh_rlc_ch:
+            asn1_bap.flow_ctrl_feedback_type_r16 = feedback_opts::per_bh_rlc_ch;
+            break;
+          case rrc_bap_config::flow_ctrl_feedback_type_t::per_routing_id:
+            asn1_bap.flow_ctrl_feedback_type_r16 = feedback_opts::per_routing_id;
+            break;
+          case rrc_bap_config::flow_ctrl_feedback_type_t::both:
+            asn1_bap.flow_ctrl_feedback_type_r16 = feedback_opts::both;
+            break;
+        }
+      }
+    }
+
+    if (rrc_reconf.iab_ip_addr_cfg_list_r16.has_value()) {
+      const auto& ip_list                     = *rrc_reconf.iab_ip_addr_cfg_list_r16;
+      v1610.iab_ip_address_cfg_list_r16_present = true;
+      auto& asn1_list                           = v1610.iab_ip_address_cfg_list_r16;
+      for (const auto& entry : ip_list.to_add_mod_list) {
+        asn1::rrc_nr::iab_ip_address_cfg_r16_s asn1_entry;
+        asn1_entry.iab_ip_address_idx_r16 = entry.ip_address_idx;
+        if (entry.ipv4_address.has_value()) {
+          asn1_entry.iab_ip_address_r16_present = true;
+          const auto& a                         = *entry.ipv4_address;
+          const uint32_t v = (static_cast<uint32_t>(a[0]) << 24) | (static_cast<uint32_t>(a[1]) << 16) |
+                             (static_cast<uint32_t>(a[2]) << 8) | static_cast<uint32_t>(a[3]);
+          asn1_entry.iab_ip_address_r16.set_ip_v4_address_r16().from_number(v);
+        } else if (entry.ipv6_address.has_value()) {
+          asn1_entry.iab_ip_address_r16_present = true;
+          auto& bs                              = asn1_entry.iab_ip_address_r16.set_ip_v6_address_r16();
+          bs.resize(128);
+          for (size_t byte_i = 0; byte_i < 16; ++byte_i) {
+            for (size_t bit_i = 0; bit_i < 8; ++bit_i) {
+              const bool bit = ((*entry.ipv6_address)[byte_i] >> (7 - bit_i)) & 0x1U;
+              bs.set(127U - static_cast<uint32_t>(byte_i * 8 + bit_i), bit);
+            }
+          }
+        } else if (entry.ipv6_prefix.has_value()) {
+          asn1_entry.iab_ip_address_r16_present = true;
+          uint64_t       v                      = 0;
+          for (uint8_t b : *entry.ipv6_prefix) {
+            v = (v << 8) | b;
+          }
+          asn1_entry.iab_ip_address_r16.set_ip_v6_prefix_r16().from_number(v);
+        }
+        if (entry.usage.has_value()) {
+          asn1_entry.iab_ip_usage_r16_present = true;
+          using usage_opts                    = asn1::rrc_nr::iab_ip_usage_r16_opts;
+          switch (*entry.usage) {
+            case rrc_iab_ip_addr_cfg::ip_usage_t::f1_c:
+              asn1_entry.iab_ip_usage_r16 = usage_opts::f1_c;
+              break;
+            case rrc_iab_ip_addr_cfg::ip_usage_t::f1_u:
+              asn1_entry.iab_ip_usage_r16 = usage_opts::f1_u;
+              break;
+            case rrc_iab_ip_addr_cfg::ip_usage_t::non_f1:
+              asn1_entry.iab_ip_usage_r16 = usage_opts::non_f1;
+              break;
+            case rrc_iab_ip_addr_cfg::ip_usage_t::spare:
+              asn1_entry.iab_ip_usage_r16 = usage_opts::spare;
+              break;
+          }
+        }
+        if (entry.donor_du_bap_address.has_value()) {
+          asn1_entry.iab_donor_du_bap_address_r16_present = true;
+          asn1_entry.iab_donor_du_bap_address_r16.from_number(*entry.donor_du_bap_address & 0x3ffU);
+        }
+        asn1_list.iab_ip_address_to_add_mod_list_r16.push_back(asn1_entry);
+      }
+      for (uint8_t rel_idx : ip_list.to_release_list) {
+        asn1_list.iab_ip_address_to_release_list_r16.push_back(rel_idx);
+      }
+    }
+  }
 }
 
 void ocudu::ocucp::fill_asn1_rrc_resume_msg(asn1::rrc_nr::rrc_resume_s&        asn1_rrc_resume,
@@ -349,5 +454,89 @@ void ocudu::ocucp::fill_asn1_rrc_resume_msg(asn1::rrc_nr::rrc_resume_s&        a
   // Fill master cell group config.
   if (!rrc_resume.master_cell_group.empty()) {
     asn1_resume_ies.master_cell_group = rrc_resume.master_cell_group.copy();
+  }
+}
+
+void ocudu::ocucp::fill_asn1_cell_group_cfg_iab(asn1::rrc_nr::cell_group_cfg_s&      cell_group_cfg,
+                                                std::optional<uint16_t>              bap_address,
+                                                span<const rrc_bh_rlc_channel_cfg>   bh_rlc_channels_to_add_mod,
+                                                span<const uint16_t>                 bh_rlc_channels_to_release,
+                                                span<const rrc_iab_resource_cfg_r17> iab_res_to_add_mod,
+                                                span<const uint32_t>                 iab_res_to_release)
+{
+  using namespace asn1::rrc_nr;
+
+  if (bap_address.has_value()) {
+    cell_group_cfg.bap_address_r16_present = true;
+    cell_group_cfg.bap_address_r16.from_number(*bap_address & 0x3ffU);
+  }
+
+  if (!bh_rlc_channels_to_add_mod.empty()) {
+    cell_group_cfg.bh_rlc_ch_to_add_mod_list_r16.set_present();
+    for (const auto& ch : bh_rlc_channels_to_add_mod) {
+      bh_rlc_ch_cfg_r16_s asn1_ch;
+      asn1_ch.bh_rlc_ch_id_r16.from_number(ch.bh_rlc_channel_id);
+      if (ch.bh_logical_channel_id.has_value()) {
+        asn1_ch.bh_lc_ch_id_r16_present = true;
+        if (*ch.bh_logical_channel_id >= 320U) {
+          asn1_ch.bh_lc_ch_id_r16.set_bh_lc_ch_id_ext_r16() = *ch.bh_logical_channel_id;
+        } else {
+          asn1_ch.bh_lc_ch_id_r16.set_bh_lc_ch_id_r16() = static_cast<uint8_t>(*ch.bh_logical_channel_id);
+        }
+      }
+      asn1_ch.reestablish_rlc_r16_present = ch.reestablish_rlc;
+      if (ch.priority.has_value() || ch.logical_ch_group.has_value()) {
+        asn1_ch.mac_lc_ch_cfg_r16_present                      = true;
+        asn1_ch.mac_lc_ch_cfg_r16.ul_specific_params_present   = true;
+        auto& ul_params                                        = asn1_ch.mac_lc_ch_cfg_r16.ul_specific_params;
+        ul_params.prio                                         = ch.priority.value_or(1);
+        ul_params.prioritised_bit_rate =
+            lc_ch_cfg_s::ul_specific_params_s_::prioritised_bit_rate_opts::infinity;
+        ul_params.bucket_size_dur = lc_ch_cfg_s::ul_specific_params_s_::bucket_size_dur_opts::ms50;
+        if (ch.logical_ch_group.has_value()) {
+          ul_params.lc_ch_group_present = true;
+          ul_params.lc_ch_group         = *ch.logical_ch_group;
+        }
+      }
+      cell_group_cfg.bh_rlc_ch_to_add_mod_list_r16->push_back(asn1_ch);
+    }
+  }
+
+  if (!bh_rlc_channels_to_release.empty()) {
+    cell_group_cfg.bh_rlc_ch_to_release_list_r16.set_present();
+    for (uint16_t rel_id : bh_rlc_channels_to_release) {
+      asn1::fixed_bitstring<16> bs;
+      bs.from_number(rel_id);
+      cell_group_cfg.bh_rlc_ch_to_release_list_r16->push_back(bs);
+    }
+  }
+
+  if (!iab_res_to_add_mod.empty()) {
+    cell_group_cfg.iab_res_cfg_to_add_mod_list_r17.set_present();
+    for (const auto& res : iab_res_to_add_mod) {
+      iab_res_cfg_r17_s asn1_res;
+      asn1_res.iab_res_cfg_id_r17 = res.iab_resource_cfg_id;
+      for (uint16_t slot : res.slot_list) {
+        asn1_res.slot_list_r17.push_back(slot);
+      }
+      if (res.periodicity_slot_list.has_value()) {
+        asn1_res.periodicity_slot_list_r17_present = true;
+        asn1_res.periodicity_slot_list_r17         = static_cast<iab_res_cfg_r17_s::periodicity_slot_list_r17_opts::options>(
+            static_cast<uint8_t>(*res.periodicity_slot_list));
+      }
+      if (res.slot_list_subcarrier_spacing_idx.has_value()) {
+        asn1_res.slot_list_subcarrier_spacing_r17_present = true;
+        asn1_res.slot_list_subcarrier_spacing_r17 =
+            static_cast<subcarrier_spacing_opts::options>(*res.slot_list_subcarrier_spacing_idx);
+      }
+      cell_group_cfg.iab_res_cfg_to_add_mod_list_r17->push_back(asn1_res);
+    }
+  }
+
+  if (!iab_res_to_release.empty()) {
+    cell_group_cfg.iab_res_cfg_to_release_list_r17.set_present();
+    for (uint32_t rel_id : iab_res_to_release) {
+      cell_group_cfg.iab_res_cfg_to_release_list_r17->push_back(rel_id);
+    }
   }
 }

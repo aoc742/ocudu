@@ -352,10 +352,170 @@ void rrc_ue_impl::handle_ul_dcch_msg_class_ext(const asn1::rrc_nr::ul_dcch_msg_s
       }
       handle_rrc_transaction_complete(ul_dcch_msg, c2.ue_info_resp_r16().rrc_transaction_id);
       break;
+    case ul_dcch_msg_type_c::msg_class_ext_c_::c2_c_::types_opts::iab_other_info_r16:
+      // Requires integrity verification before acting on IAB IP requests/reports (TS 38.331 section 5.7.11).
+      if (!integrity_verified) {
+        handle_illegal_pdu_integrity(c2.type().to_string(), integrity_verified);
+        return;
+      }
+      handle_iab_other_info(c2.iab_other_info_r16());
+      break;
     default:
       logger.log_error("Unsupported DCCH UL message type");
       break;
   }
+}
+
+void rrc_ue_impl::handle_iab_other_info(const asn1::rrc_nr::iab_other_info_r16_s& msg)
+{
+  if (msg.crit_exts.type().value !=
+      asn1::rrc_nr::iab_other_info_r16_s::crit_exts_c_::types_opts::iab_other_info_r16) {
+    logger.log_warning("Ignoring IABOtherInformation-r16. Cause: Unsupported critical extension");
+    return;
+  }
+
+  const auto& ies  = msg.crit_exts.iab_other_info_r16();
+  rrc_iab_other_info info;
+
+  if (ies.ip_info_type_r16.type().value ==
+      asn1::rrc_nr::iab_other_info_r16_ies_s::ip_info_type_r16_c_::types_opts::iab_ip_request_r16) {
+    info.is_ip_request = true;
+    const auto& req    = ies.ip_info_type_r16.iab_ip_request_r16();
+    if (req.iab_ip_v4_address_num_req_r16_present) {
+      const auto& v4 = req.iab_ip_v4_address_num_req_r16;
+      if (v4.all_traffic_num_req_r16_present) {
+        info.ipv4_num_req_all_traffic = v4.all_traffic_num_req_r16;
+      }
+      if (v4.f1_c_traffic_num_req_r16_present) {
+        info.ipv4_num_req_f1_c = v4.f1_c_traffic_num_req_r16;
+      }
+      if (v4.f1_u_traffic_num_req_r16_present) {
+        info.ipv4_num_req_f1_u = v4.f1_u_traffic_num_req_r16;
+      }
+      if (v4.non_f1_traffic_num_req_r16_present) {
+        info.ipv4_num_req_non_f1 = v4.non_f1_traffic_num_req_r16;
+      }
+    }
+    if (req.iab_ip_v6_address_req_r16_present) {
+      const auto& v6 = req.iab_ip_v6_address_req_r16;
+      if (v6.type().value == asn1::rrc_nr::iab_other_info_r16_ies_s::ip_info_type_r16_c_::iab_ip_request_r16_s_::
+                                 iab_ip_v6_address_req_r16_c_::types_opts::iab_ip_v6_address_num_req_r16) {
+        const auto& num = v6.iab_ip_v6_address_num_req_r16();
+        if (num.all_traffic_num_req_r16_present) {
+          info.ipv6_num_req_all_traffic = num.all_traffic_num_req_r16;
+        }
+        if (num.f1_c_traffic_num_req_r16_present) {
+          info.ipv6_num_req_f1_c = num.f1_c_traffic_num_req_r16;
+        }
+        if (num.f1_u_traffic_num_req_r16_present) {
+          info.ipv6_num_req_f1_u = num.f1_u_traffic_num_req_r16;
+        }
+        if (num.non_f1_traffic_num_req_r16_present) {
+          info.ipv6_num_req_non_f1 = num.non_f1_traffic_num_req_r16;
+        }
+      } else if (v6.type().value == asn1::rrc_nr::iab_other_info_r16_ies_s::ip_info_type_r16_c_::iab_ip_request_r16_s_::
+                                        iab_ip_v6_address_req_r16_c_::types_opts::iab_ip_v6_address_prefix_req_r16) {
+        const auto& pref = v6.iab_ip_v6_address_prefix_req_r16();
+        if (pref.all_traffic_prefix_req_r16_present) {
+          info.ipv6_prefix_req_all_traffic = true;
+        }
+        if (pref.f1_c_traffic_prefix_req_r16_present) {
+          info.ipv6_prefix_req_f1_c = true;
+        }
+        if (pref.f1_u_traffic_prefix_req_r16_present) {
+          info.ipv6_prefix_req_f1_u = true;
+        }
+        if (pref.non_f1_traffic_prefix_req_r16_present) {
+          info.ipv6_prefix_req_non_f1 = true;
+        }
+      }
+    }
+  } else if (ies.ip_info_type_r16.type().value ==
+             asn1::rrc_nr::iab_other_info_r16_ies_s::ip_info_type_r16_c_::types_opts::iab_ip_report_r16) {
+    info.is_ip_request = false;
+    const auto& rep    = ies.ip_info_type_r16.iab_ip_report_r16();
+    auto        extract_ipv4_from_choice = [](const asn1::rrc_nr::iab_ip_address_r16_c& addr_c,
+                                       std::optional<std::array<uint8_t, 4>>& out) {
+      if (addr_c.type().value == asn1::rrc_nr::iab_ip_address_r16_c::types_opts::ip_v4_address_r16) {
+        const uint32_t v = static_cast<uint32_t>(addr_c.ip_v4_address_r16().to_number());
+        out              = std::array<uint8_t, 4>{static_cast<uint8_t>((v >> 24) & 0xffU),
+                                     static_cast<uint8_t>((v >> 16) & 0xffU),
+                                     static_cast<uint8_t>((v >> 8) & 0xffU),
+                                     static_cast<uint8_t>(v & 0xffU)};
+      }
+    };
+    auto extract_ipv6_from_choice = [](const asn1::rrc_nr::iab_ip_address_r16_c& addr_c,
+                                       std::optional<std::array<uint8_t, 16>>& out_addr,
+                                       std::optional<std::array<uint8_t, 8>>&  out_pref) {
+      if (addr_c.type().value == asn1::rrc_nr::iab_ip_address_r16_c::types_opts::ip_v6_address_r16) {
+        std::array<uint8_t, 16> addr{};
+        const auto&             bs = addr_c.ip_v6_address_r16();
+        for (size_t byte_i = 0; byte_i < 16; ++byte_i) {
+          uint8_t byte_val = 0;
+          for (size_t bit_i = 0; bit_i < 8; ++bit_i) {
+            const uint32_t bit_idx = 127U - static_cast<uint32_t>(byte_i * 8 + bit_i);
+            if (bit_idx < bs.length() && bs.get(bit_idx)) {
+              byte_val |= static_cast<uint8_t>(1U << (7 - bit_i));
+            }
+          }
+          addr[byte_i] = byte_val;
+        }
+        out_addr = addr;
+      } else if (addr_c.type().value == asn1::rrc_nr::iab_ip_address_r16_c::types_opts::ip_v6_prefix_r16) {
+        const uint64_t         v = addr_c.ip_v6_prefix_r16().to_number();
+        std::array<uint8_t, 8> pref{};
+        for (size_t i = 0; i < 8; ++i) {
+          pref[i] = static_cast<uint8_t>((v >> (56 - i * 8)) & 0xffU);
+        }
+        out_pref = pref;
+      }
+    };
+    if (rep.iab_ip_v4_address_report_r16_present) {
+      const auto& v4 = rep.iab_ip_v4_address_report_r16;
+      for (const auto& list : {v4.f1_c_traffic_ip_address_r16,
+                               v4.f1_u_traffic_ip_address_r16,
+                               v4.all_traffic_iab_ip_address_r16,
+                               v4.non_f1_traffic_ip_address_r16}) {
+        if (list.size() > 0 && !info.reported_ipv4_address.has_value()) {
+          extract_ipv4_from_choice(list[0], info.reported_ipv4_address);
+        }
+      }
+    }
+    if (rep.iab_ip_v6_report_r16_present) {
+      if (rep.iab_ip_v6_report_r16.type().value ==
+          asn1::rrc_nr::iab_other_info_r16_ies_s::ip_info_type_r16_c_::iab_ip_report_r16_s_::
+              iab_ip_v6_report_r16_c_::types_opts::iab_ip_v6_address_report_r16) {
+        const auto& v6 = rep.iab_ip_v6_report_r16.iab_ip_v6_address_report_r16();
+        for (const auto& list : {v6.f1_c_traffic_ip_address_r16,
+                                 v6.f1_u_traffic_ip_address_r16,
+                                 v6.all_traffic_iab_ip_address_r16,
+                                 v6.non_f1_traffic_ip_address_r16}) {
+          if (list.size() > 0 && !info.reported_ipv6_address.has_value()) {
+            extract_ipv6_from_choice(list[0], info.reported_ipv6_address, info.reported_ipv6_prefix);
+          }
+        }
+      } else if (rep.iab_ip_v6_report_r16.type().value ==
+                 asn1::rrc_nr::iab_other_info_r16_ies_s::ip_info_type_r16_c_::iab_ip_report_r16_s_::
+                     iab_ip_v6_report_r16_c_::types_opts::iab_ip_v6_prefix_report_r16) {
+        const auto& vp = rep.iab_ip_v6_report_r16.iab_ip_v6_prefix_report_r16();
+        if (vp.f1_c_traffic_ip_address_r16_present) {
+          extract_ipv6_from_choice(vp.f1_c_traffic_ip_address_r16, info.reported_ipv6_address, info.reported_ipv6_prefix);
+        } else if (vp.all_traffic_iab_ip_address_r16_present) {
+          extract_ipv6_from_choice(vp.all_traffic_iab_ip_address_r16, info.reported_ipv6_address, info.reported_ipv6_prefix);
+        } else if (vp.f1_u_traffic_ip_address_r16_present) {
+          extract_ipv6_from_choice(vp.f1_u_traffic_ip_address_r16, info.reported_ipv6_address, info.reported_ipv6_prefix);
+        } else if (vp.non_f1_traffic_ip_address_r16_present) {
+          extract_ipv6_from_choice(vp.non_f1_traffic_ip_address_r16, info.reported_ipv6_address, info.reported_ipv6_prefix);
+        }
+      }
+    }
+  } else {
+    logger.log_warning("Ignoring IABOtherInformation-r16. Cause: Unsupported ip-InfoType-r16");
+    return;
+  }
+
+  context.iab_other_info = info;
+  cu_cp_notifier.on_iab_other_info_received(info);
 }
 
 void rrc_ue_impl::handle_illegal_pdu_integrity(const char* msg, bool integrity_verified)

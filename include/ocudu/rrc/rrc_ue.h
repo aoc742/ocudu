@@ -622,6 +622,9 @@ public:
 
   /// \brief Notify the CU-CP that a RAN paging for a UE in RRC Inactive state is required.
   virtual void on_ran_paging_required() = 0;
+
+  /// \brief Notify the CU-CP about reception of IABOtherInformation-r16 (TS 38.331 section 5.7.11).
+  virtual void on_iab_other_info_received(const rrc_iab_other_info& info) {}
 };
 
 /// Interface to notify about measurements

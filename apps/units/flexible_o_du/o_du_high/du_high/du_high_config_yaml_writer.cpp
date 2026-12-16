@@ -1059,6 +1059,11 @@ static YAML::Node build_cell_entry(const du_high_unit_base_cell_config& config)
   node["redcap"]["enabled"]                = config.redcap_cfg.enabled;
   node["redcap"]["intra_freq_reselection"] = config.redcap_cfg.intra_freq_reselection;
   node["redcap"]["cell_barred"]            = config.redcap_cfg.cell_barred;
+  node["iab"]["iab_support"]               = config.iab_cfg.iab_support;
+  node["iab"]["mobile_iab_support"]        = config.iab_cfg.mobile_iab_support;
+  node["iab"]["iab_barred"]                = config.iab_cfg.iab_barred;
+  node["iab"]["mobile_iab_barred"]         = config.iab_cfg.mobile_iab_barred;
+  node["iab"]["mobile_iab_cell"]           = config.iab_cfg.mobile_iab_cell;
 
   return node;
 }

@@ -738,6 +738,11 @@ std::vector<odu::du_cell_config> ocudu::generate_du_cell_config(const du_high_un
     out_cell.redcap.enabled                = base_cell.redcap_cfg.enabled;
     out_cell.redcap.intra_freq_reselection = base_cell.redcap_cfg.intra_freq_reselection;
     out_cell.redcap.cell_barred            = base_cell.redcap_cfg.cell_barred;
+    out_cell.iab.iab_support               = base_cell.iab_cfg.iab_support;
+    out_cell.iab.mobile_iab_support        = base_cell.iab_cfg.mobile_iab_support;
+    out_cell.iab.iab_barred                = base_cell.iab_cfg.iab_barred;
+    out_cell.iab.mobile_iab_barred         = base_cell.iab_cfg.mobile_iab_barred;
+    out_cell.iab.mobile_iab_cell           = base_cell.iab_cfg.mobile_iab_cell;
 
     // > PLMN/TAC/NCI.
     out_cell.nr_cgi.plmn_id = plmn_identity::parse(base_cell.plmn).value();

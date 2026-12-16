@@ -112,10 +112,18 @@ void rrc_setup_procedure::operator()(coro_context<async_task<void>>& ctx)
 
   // Notify the CU-CP about the selected PLMN and the identities that select the AMF.
   store_five_g_s_tmsi();
-  if (!cu_cp_notifier.on_ue_setup_complete_received(get_amf_selection_request())) {
+  const amf_selection_request amf_req = get_amf_selection_request();
+  context.is_iab_node = amf_req.iab_node_indication || amf_req.mobile_iab_node_indication;
+  context.is_mobile_iab_node = amf_req.mobile_iab_node_indication;
+  if (!cu_cp_notifier.on_ue_setup_complete_received(amf_req)) {
     logger.log_warning("No AMF for PLMN {} accepts the UE, rejecting UE", selected_plmn);
     metrics_notifier.on_failed_rrc_connection_establishment(establishment_fail_cause_t::other);
-    rrc_ue.on_ue_release_required(ngap_cause_radio_network_t::unspecified);
+    const ngap_cause_t reject_cause = amf_req.mobile_iab_node_indication
+                                          ? ngap_cause_t{cause_nas_t::mobile_iab_not_authorized}
+                                          : (amf_req.iab_node_indication
+                                                 ? ngap_cause_t{cause_nas_t::iab_not_authorized}
+                                                 : ngap_cause_t{ngap_cause_radio_network_t::unspecified});
+    rrc_ue.on_ue_release_required(reject_cause);
     CORO_EARLY_RETURN();
   }
   // Store the selected PLMN in the RRC UE context.
@@ -185,6 +193,8 @@ void rrc_setup_procedure::send_initial_ue_msg()
   if (context.five_g_s_tmsi.has_value()) {
     init_ue_msg.five_g_s_tmsi = context.five_g_s_tmsi.value();
   }
+  init_ue_msg.iab_node_indication        = context.is_iab_node;
+  init_ue_msg.mobile_iab_node_indication = context.is_mobile_iab_node;
 
   ngap_notifier.on_initial_ue_message(init_ue_msg);
 }
@@ -266,6 +276,22 @@ amf_selection_request rrc_setup_procedure::get_amf_selection_request() const
     if (rrc_setup_complete.guami_type_present and
         rrc_setup_complete.guami_type.value == asn1::rrc_nr::rrc_setup_complete_ies_s::guami_type_opts::mapped) {
       request.registered_guami_type = guami_type_t::mapped;
+    }
+  }
+
+  // Parse Rel-16 iab-NodeIndication-r16 and Rel-18 mobileIAB-NodeIndication-r18 from RRCSetupComplete extensions.
+  if (rrc_setup_complete.non_crit_ext_present) {
+    const auto& v1610 = rrc_setup_complete.non_crit_ext;
+    if (v1610.iab_node_ind_r16_present) {
+      request.iab_node_indication = true;
+    }
+    if (v1610.non_crit_ext_present && v1610.non_crit_ext.non_crit_ext_present &&
+        v1610.non_crit_ext.non_crit_ext.non_crit_ext_present) {
+      const auto& v1800 = v1610.non_crit_ext.non_crit_ext.non_crit_ext;
+      if (v1800.mobile_iab_node_ind_r18_present) {
+        request.mobile_iab_node_indication = true;
+        request.iab_node_indication        = true;
+      }
     }
   }
 

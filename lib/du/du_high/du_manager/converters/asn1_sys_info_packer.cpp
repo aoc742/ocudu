@@ -390,6 +390,10 @@ static asn1::rrc_nr::sib1_s make_asn1_rrc_cell_sib1(const du_cell_config& du_cfg
   for (auto& add_plmn : du_cfg.si.cell_acc_rel_info.additional_plmns) {
     asn1_plmn_id_info_list[0].plmn_id_list.push_back(make_asn1_plmn_id(add_plmn));
   }
+  for (auto& plmn_info : asn1_plmn_id_info_list) {
+    plmn_info.iab_support_r16_present        = (du_cfg.iab.iab_support && !du_cfg.iab.iab_barred);
+    plmn_info.mobile_iab_support_r18_present = (du_cfg.iab.mobile_iab_support && !du_cfg.iab.mobile_iab_barred);
+  }
 
   sib1.conn_est_fail_ctrl_present                   = true;
   sib1.conn_est_fail_ctrl.conn_est_fail_count.value = asn1::rrc_nr::conn_est_fail_ctrl_s::conn_est_fail_count_opts::n1;
@@ -585,6 +589,15 @@ static asn1::rrc_nr::sib1_s make_asn1_rrc_cell_sib1(const du_cell_config& du_cfg
     common.cell_barred_red_cap_r17.cell_barred_red_cap2_rx_r17 =
         du_cfg.redcap.cell_barred ? barring::cell_barred_red_cap2_rx_r17_opts::barred
                                   : barring::cell_barred_red_cap2_rx_r17_opts::not_barred;
+  }
+
+  if (du_cfg.iab.mobile_iab_cell && du_cfg.iab.mobile_iab_support && !du_cfg.iab.mobile_iab_barred) {
+    sib1.non_crit_ext_present                                                    = true;
+    sib1.non_crit_ext.non_crit_ext_present                                       = true;
+    sib1.non_crit_ext.non_crit_ext.non_crit_ext_present                          = true;
+    sib1.non_crit_ext.non_crit_ext.non_crit_ext.non_crit_ext_present             = true;
+    sib1.non_crit_ext.non_crit_ext.non_crit_ext.non_crit_ext.non_crit_ext_present = true;
+    sib1.non_crit_ext.non_crit_ext.non_crit_ext.non_crit_ext.non_crit_ext.mobile_iab_cell_r18_present = true;
   }
 
   return sib1;

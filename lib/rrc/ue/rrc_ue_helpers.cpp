@@ -83,6 +83,31 @@ static void decode_redcap_capabilities(rrc_ue_capabilities_t& capabilities, cons
   redcap.pdcp_long_sn_supported = ue_cap.pdcp_params.long_sn_red_cap_r17_present;
 }
 
+static void decode_iab_capabilities(rrc_ue_capabilities_t& capabilities, const asn1::rrc_nr::ue_nr_cap_s& ue_cap)
+{
+  bool iab = false;
+  if (ue_cap.mac_params_present && ue_cap.mac_params.mac_params_common_present &&
+      ue_cap.mac_params.mac_params_common.lcid_ext_iab_r16_present) {
+    iab = true;
+  }
+  if (ue_cap.pdcp_params.drb_iab_r16_present) {
+    iab = true;
+  }
+  if (const auto* v1540 = asn1::rrc_nr::get_ue_nr_cap_v1540(ue_cap);
+      v1540 != nullptr && v1540->sdap_params_present && v1540->sdap_params.sdap_qos_iab_r16_present) {
+    iab = true;
+  }
+  if (const auto* v1610 = asn1::rrc_nr::get_ue_nr_cap_v1610(ue_cap);
+      v1610 != nullptr && (v1610->bap_params_r16_present || v1610->direct_sn_addition_first_rrc_iab_r16_present)) {
+    iab = true;
+  }
+  if (const auto* v1700 = asn1::rrc_nr::get_ue_nr_cap_v1700(ue_cap);
+      v1700 != nullptr && v1700->bap_params_v1700_present) {
+    iab = true;
+  }
+  capabilities.is_iab_capable = iab;
+}
+
 static rrc_ue_capabilities_t decode_capabilities(const asn1::rrc_nr::ue_nr_cap_s& ue_capabilities)
 {
   rrc_ue_capabilities_t capabilities{};
@@ -121,6 +146,7 @@ static rrc_ue_capabilities_t decode_capabilities(const asn1::rrc_nr::ue_nr_cap_s
   }
   // TODO: parse condHandoverFDD-TDD-r16 and condHandoverFR1-FR2-r16
   decode_redcap_capabilities(capabilities, ue_capabilities);
+  decode_iab_capabilities(capabilities, ue_capabilities);
 
   return capabilities;
 }
@@ -153,6 +179,9 @@ rrc_ue_capabilities_t ocudu::ocucp::get_capabilities(asn1::rrc_nr::ue_nr_cap_s& 
   }
   if (not decoded.supported_eutra_bands.empty()) {
     logger.log_debug("E-UTRA bands supported by UE: {}", fmt::join(decoded.supported_eutra_bands, ", "));
+  }
+  if (decoded.is_iab_capable) {
+    logger.log_debug("IAB capabilities supported by UE");
   }
 
   return decoded;

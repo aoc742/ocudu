@@ -136,6 +136,16 @@ public:
   /// stop path, so the wait adds no latency in the common case.
   async_task<void> set_cell_barred_and_wait(du_cell_index_t cell_index) const;
 
+  /// \brief Update SIB1 IAB / Mobile-IAB barring flags for a cell and repack its SIB1 + SI scheduling config.
+  void handle_iab_barring_update(du_cell_index_t     cell_index,
+                                 std::optional<bool> iab_barred,
+                                 std::optional<bool> mobile_iab_barred);
+
+  /// \brief Update SIB1 IAB / Mobile-IAB barring flags and push refreshed sys_info to MAC.
+  async_task<void> update_iab_barring(du_cell_index_t     cell_index,
+                                      std::optional<bool> iab_barred,
+                                      std::optional<bool> mobile_iab_barred);
+
   /// Stop all cells in the DU.
   async_task<void> stop_all() const;
 

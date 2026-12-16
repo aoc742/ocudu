@@ -34,7 +34,9 @@ public:
   void on_initial_ue_message(const cu_cp_initial_ue_message& msg) override
   {
     logger.info("Received Initial UE Message");
-    initial_ue_msg_received = true;
+    initial_ue_msg_received             = true;
+    last_init_ue_iab_indication         = msg.iab_node_indication;
+    last_init_ue_mobile_iab_indication  = msg.mobile_iab_node_indication;
   }
 
   bool on_ul_nas_transport_message(const cu_cp_ul_nas_transport& msg) override
@@ -44,7 +46,9 @@ public:
     return true;
   }
 
-  bool initial_ue_msg_received = false;
+  bool initial_ue_msg_received             = false;
+  bool last_init_ue_iab_indication         = false;
+  bool last_init_ue_mobile_iab_indication  = false;
   /// Number of UL NAS Transport messages the RRC UE forwarded.
   unsigned nof_ul_nas_transport_msgs = 0;
 
@@ -61,6 +65,7 @@ public:
   bool                  next_ue_setup_response          = true;
   bool                  next_ue_setup_complete_response = true;
   amf_selection_request last_amf_selection_request;
+  std::optional<rrc_iab_other_info> last_iab_other_info;
 
   /// Outcome and payload the dummy answers a UE context retrieval with, plus the last request it saw.
   bool                                            context_retrieval_succeeds = false;
@@ -180,6 +185,8 @@ public:
     logger.info("Location measurement indication received");
     ++nof_location_meas_indications;
   }
+
+  void on_iab_other_info_received(const rrc_iab_other_info& info) override { last_iab_other_info = info; }
 
   up_context on_up_context_required() override
   {

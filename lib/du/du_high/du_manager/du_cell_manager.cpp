@@ -334,6 +334,68 @@ async_task<void> du_cell_manager::set_cell_barred_and_wait(du_cell_index_t cell_
       });
 }
 
+void du_cell_manager::handle_iab_barring_update(du_cell_index_t     cell_index,
+                                                std::optional<bool> iab_barred,
+                                                std::optional<bool> mobile_iab_barred)
+{
+  if (!has_cell(cell_index)) {
+    logger.warning("cell={}: handle_iab_barring_update called for a cell that does not exist.", cell_index);
+    return;
+  }
+
+  du_cell_context& cell    = *cells[cell_index];
+  bool             changed = false;
+  if (iab_barred.has_value() && cell.cfg.iab.iab_barred != *iab_barred) {
+    cell.cfg.iab.iab_barred = *iab_barred;
+    changed                 = true;
+  }
+  if (mobile_iab_barred.has_value() && cell.cfg.iab.mobile_iab_barred != *mobile_iab_barred) {
+    cell.cfg.iab.mobile_iab_barred = *mobile_iab_barred;
+    changed                        = true;
+  }
+
+  if (!changed) {
+    return;
+  }
+
+  std::vector<bcch_dl_sch_payload_type> bcch_msgs = asn1_packer::pack_all_bcch_dl_sch_msgs(cell.cfg);
+  ocudu_assert(!bcch_msgs.empty() && bcch_msgs[0].size() == 1, "SIB-1 cannot be segmented");
+  cell.si_cfg.sib1 = bcch_msgs[0].front().copy();
+  fill_si_scheduler_config(
+      cell.si_cfg.si_sched_cfg, cell.cfg, cell.si_cfg.sib1, cell.si_cfg.si_messages, cell.si_cfg.pws_si_messages);
+
+  logger.info("cell={}: Updated IAB barring (iab_barred={}, mobile_iab_barred={}) and repacked SIB1",
+              cell_index,
+              cell.cfg.iab.iab_barred,
+              cell.cfg.iab.mobile_iab_barred);
+}
+
+async_task<void> du_cell_manager::update_iab_barring(du_cell_index_t     cell_index,
+                                                     std::optional<bool> iab_barred,
+                                                     std::optional<bool> mobile_iab_barred)
+{
+  mac_cell_reconfig_request mac_req;
+
+  return launch_async(
+      [this, cell_index, iab_barred, mobile_iab_barred, mac_req](coro_context<async_task<void>>& ctx) mutable {
+        CORO_BEGIN(ctx);
+
+        if (!has_cell(cell_index)) {
+          logger.warning("cell={}: update_iab_barring called for a cell that does not exist.", cell_index);
+          CORO_EARLY_RETURN();
+        }
+
+        handle_iab_barring_update(cell_index, iab_barred, mobile_iab_barred);
+
+        if (cells[cell_index]->state == du_cell_context::state_t::active) {
+          mac_req.new_sys_info = cells[cell_index]->si_cfg;
+          CORO_AWAIT(cfg.mac.mgr.get_cell_manager().get_cell_controller(cell_index).reconfigure(mac_req));
+        }
+
+        CORO_RETURN();
+      });
+}
+
 async_task<void> du_cell_manager::stop(du_cell_index_t cell_index) const
 {
   return launch_async([this, cell_index](coro_context<async_task<void>>& ctx) {

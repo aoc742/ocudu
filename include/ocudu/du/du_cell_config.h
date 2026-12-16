@@ -36,6 +36,15 @@ struct du_cell_redcap_config {
   bool cell_barred = false;
 };
 
+/// IAB / Mobile-IAB (Rel-16..18) broadcast configuration for SIB1.
+struct du_cell_iab_config {
+  bool iab_support        = false;
+  bool mobile_iab_support = false;
+  bool iab_barred         = false;
+  bool mobile_iab_barred  = false;
+  bool mobile_iab_cell    = false;
+};
+
 /// Cell Configuration, including common and UE-dedicated configs, that the DU will use to generate other configs for
 /// other layers (e.g. scheduler).
 struct du_cell_config {
@@ -58,6 +67,8 @@ struct du_cell_config {
   bool intra_freq_reselection = true;
   /// RedCap broadcast configuration.
   du_cell_redcap_config redcap;
+  /// IAB / Mobile-IAB SIB1 broadcast and barring configuration.
+  du_cell_iab_config iab;
 
   /// Information for UE cell access and SI scheduling.
   si_acquisition_info si;

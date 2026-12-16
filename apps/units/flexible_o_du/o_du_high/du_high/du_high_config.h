@@ -1382,6 +1382,15 @@ struct du_high_unit_redcap_config {
   bool cell_barred = false;
 };
 
+/// IAB / Mobile-IAB (Rel-16..18) SIB1 broadcast configuration for a cell.
+struct du_high_unit_iab_config {
+  bool iab_support        = false;
+  bool mobile_iab_support = false;
+  bool iab_barred         = false;
+  bool mobile_iab_barred  = false;
+  bool mobile_iab_cell    = false;
+};
+
 /// Slice configuration for a cell.
 struct du_high_unit_cell_slice_config {
   /// Slice/Service Type.
@@ -1493,6 +1502,8 @@ struct du_high_unit_base_cell_config {
   du_high_unit_rlm_config rlm_cfg;
   /// RedCap configuration.
   du_high_unit_redcap_config redcap_cfg;
+  /// IAB / Mobile-IAB configuration.
+  du_high_unit_iab_config iab_cfg;
 };
 
 struct du_high_unit_test_mode_ue_config {

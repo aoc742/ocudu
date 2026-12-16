@@ -282,3 +282,93 @@ TEST_F(rrc_ue_setup, when_malformed_setup_complete_received_then_ue_deleted)
   // Verify that RRC requested UE context release.
   check_ue_release_requested();
 }
+
+/// Test RRCSetupComplete decoding of v1610 iab-NodeIndication-r16 and v1800 mobileIAB-NodeIndication-r18.
+TEST_F(rrc_ue_setup, when_rrc_setup_complete_carries_iab_and_mobile_iab_indications_then_forwarded_to_cucp_and_ngap)
+{
+  receive_setup_request();
+  ASSERT_EQ(get_srb0_pdu_type(), asn1::rrc_nr::dl_ccch_msg_type_c::c1_c_::types::rrc_setup);
+
+  asn1::rrc_nr::ul_dcch_msg_s msg        = test_helpers::create_rrc_setup_complete();
+  auto&                       setup_cmp  = msg.msg.c1().rrc_setup_complete().crit_exts.rrc_setup_complete();
+  setup_cmp.non_crit_ext_present         = true;
+  setup_cmp.non_crit_ext.iab_node_ind_r16_present = true;
+  setup_cmp.non_crit_ext.non_crit_ext_present     = true;
+  setup_cmp.non_crit_ext.non_crit_ext.non_crit_ext_present                  = true;
+  setup_cmp.non_crit_ext.non_crit_ext.non_crit_ext.non_crit_ext_present     = true;
+  setup_cmp.non_crit_ext.non_crit_ext.non_crit_ext.non_crit_ext.mobile_iab_node_ind_r18_present = true;
+
+  pdcp_ctx->handle_ul_dcch_pdu(srb_id_t::srb1, pack_rrc_setup_complete(msg));
+
+  EXPECT_TRUE(rrc_ue_cu_cp_notifier.last_amf_selection_request.iab_node_indication);
+  EXPECT_TRUE(rrc_ue_cu_cp_notifier.last_amf_selection_request.mobile_iab_node_indication);
+  ASSERT_TRUE(rrc_ue_ngap_notifier.initial_ue_msg_received);
+  EXPECT_TRUE(rrc_ue_ngap_notifier.last_init_ue_iab_indication);
+  EXPECT_TRUE(rrc_ue_ngap_notifier.last_init_ue_mobile_iab_indication);
+}
+
+/// Test RRCSetupComplete rejection for IAB / Mobile-IAB uses explicit NAS causes.
+TEST_F(rrc_ue_setup, when_iab_setup_complete_rejected_by_cucp_then_specific_nas_cause_is_used)
+{
+  receive_setup_request();
+  rrc_ue_cu_cp_notifier.next_ue_setup_complete_response = false;
+
+  asn1::rrc_nr::ul_dcch_msg_s msg       = test_helpers::create_rrc_setup_complete();
+  auto&                       setup_cmp = msg.msg.c1().rrc_setup_complete().crit_exts.rrc_setup_complete();
+  setup_cmp.non_crit_ext_present        = true;
+  setup_cmp.non_crit_ext.iab_node_ind_r16_present = true;
+
+  pdcp_ctx->handle_ul_dcch_pdu(srb_id_t::srb1, pack_rrc_setup_complete(msg));
+
+  check_ue_release_requested();
+  ASSERT_TRUE(std::holds_alternative<cause_nas_t>(rrc_ue_cu_cp_notifier.last_cu_cp_ue_context_release_request.cause));
+  EXPECT_EQ(std::get<cause_nas_t>(rrc_ue_cu_cp_notifier.last_cu_cp_ue_context_release_request.cause),
+            cause_nas_t::iab_not_authorized);
+}
+
+/// Test UL-DCCH IABOtherInformation-r16 integrity verification and IP request/report decoding.
+TEST_F(rrc_ue_setup, when_iab_other_info_received_then_requires_integrity_and_decodes_ip_info)
+{
+  receive_setup_request();
+  receive_setup_complete();
+  ASSERT_TRUE(init_security_context());
+
+  asn1::rrc_nr::ul_dcch_msg_s msg;
+  auto&                       info_r16 = msg.msg.set_msg_class_ext().set_c2().set_iab_other_info_r16();
+  auto&                       ies      = info_r16.crit_exts.set_iab_other_info_r16();
+  auto&                       req      = ies.ip_info_type_r16.set_iab_ip_request_r16();
+  req.iab_ip_v4_address_num_req_r16_present                    = true;
+  req.iab_ip_v4_address_num_req_r16.f1_c_traffic_num_req_r16_present = true;
+  req.iab_ip_v4_address_num_req_r16.f1_c_traffic_num_req_r16         = 1;
+  req.iab_ip_v4_address_num_req_r16.f1_u_traffic_num_req_r16_present = true;
+  req.iab_ip_v4_address_num_req_r16.f1_u_traffic_num_req_r16         = 2;
+
+  // Unprotected message must trigger illegal PDU release and not notify CU-CP.
+  receive_ul_dcch_msg(msg, false);
+  check_ue_release_requested();
+  EXPECT_FALSE(rrc_ue_cu_cp_notifier.last_iab_other_info.has_value());
+
+  // Integrity-verified message must be decoded and forwarded.
+  rrc_ue_cu_cp_notifier.last_cu_cp_ue_context_release_request = {};
+  receive_ul_dcch_msg(msg, true);
+  ASSERT_TRUE(rrc_ue_cu_cp_notifier.last_iab_other_info.has_value());
+  EXPECT_TRUE(rrc_ue_cu_cp_notifier.last_iab_other_info->is_ip_request);
+  EXPECT_EQ(rrc_ue_cu_cp_notifier.last_iab_other_info->ipv4_num_req_f1_c, 1);
+  EXPECT_EQ(rrc_ue_cu_cp_notifier.last_iab_other_info->ipv4_num_req_f1_u, 2);
+
+  // Also verify IAB IP address report decoding.
+  asn1::rrc_nr::ul_dcch_msg_s rep_msg;
+  auto&                       rep_ies =
+      rep_msg.msg.set_msg_class_ext().set_c2().set_iab_other_info_r16().crit_exts.set_iab_other_info_r16();
+  auto& rep                                = rep_ies.ip_info_type_r16.set_iab_ip_report_r16();
+  rep.iab_ip_v4_address_report_r16_present = true;
+  asn1::rrc_nr::iab_ip_address_r16_c ipv4;
+  ipv4.set_ip_v4_address_r16().from_number(0x0a350305U); // 10.53.3.5
+  rep.iab_ip_v4_address_report_r16.f1_c_traffic_ip_address_r16.push_back(ipv4);
+
+  receive_ul_dcch_msg(rep_msg, true);
+  ASSERT_TRUE(rrc_ue_cu_cp_notifier.last_iab_other_info.has_value());
+  EXPECT_FALSE(rrc_ue_cu_cp_notifier.last_iab_other_info->is_ip_request);
+  ASSERT_TRUE(rrc_ue_cu_cp_notifier.last_iab_other_info->reported_ipv4_address.has_value());
+  EXPECT_EQ(*rrc_ue_cu_cp_notifier.last_iab_other_info->reported_ipv4_address, (std::array<uint8_t, 4>{10, 53, 3, 5}));
+}
