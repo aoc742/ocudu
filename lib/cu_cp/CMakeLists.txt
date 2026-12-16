@@ -57,6 +57,7 @@ set(SOURCES
         routines/ue_suspend_routine.cpp
         routines/ue_transaction_info_release_routine.cpp
         routines/ue_amf_context_release_request_routine.cpp
+        routines/iab/iab_stage1_config_routine.cpp
         routines/mobility/mobility_helpers.cpp
         routines/mobility/ue_context_retrieval_helpers.cpp
         routines/mobility/ue_context_retrieval_new_node_routine.cpp

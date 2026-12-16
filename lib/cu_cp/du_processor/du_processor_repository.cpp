@@ -59,7 +59,9 @@ cu_cp_du_index_t du_processor_repository::add_du(std::unique_ptr<f1ap_message_no
                                                  .rrc_procedure_guard_time_ms    = cfg.rrc_procedure_guard_time_ms,
                                                  .rrc_reject_wait_time           = cfg.rrc_reject_wait_time,
                                                  .rrc_version                    = cfg.rrc_version,
-                                                 .f1ap                           = cfg.f1ap};
+                                                 .f1ap                           = cfg.f1ap,
+                                                 .default_bap_address            = cfg.default_bap_address,
+                                                 .f1_ip_pool_prefix              = cfg.f1_ip_pool_prefix};
   du_processor_dependencies     du_processor_deps{.cu_cp_executor           = cu_cp_executor,
                                                   .timers                   = timers,
                                                   .du_setup_notif           = du_conn_notif,

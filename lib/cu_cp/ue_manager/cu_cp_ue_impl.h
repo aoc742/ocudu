@@ -41,6 +41,12 @@ struct cu_cp_ue_context {
   std::optional<cu_cp_release_redirect_info> pending_redirect_info;
   /// Early RedCap indication received in Initial UL RRC Message Transfer.
   bool is_redcap = false;
+  /// IAB / Mobile-IAB state and Stage-1 configuration idempotency guard.
+  bool                              is_iab_node           = false;
+  bool                              is_mobile_iab_node    = false;
+  bool                              iab_authorized        = false;
+  bool                              iab_stage1_configured = false;
+  std::optional<rrc_iab_other_info> iab_other_info;
 };
 
 /// Holds the CU-CP UE handover context.

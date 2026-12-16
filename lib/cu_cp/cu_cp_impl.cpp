@@ -162,7 +162,9 @@ cu_cp_impl::cu_cp_impl(const cu_cp_configuration& config_, const cu_cp_dependenc
                              .rrc_version                    = cfg.rrc.rrc_version,
                              .enable_rrc_metrics             = cfg.metrics.layers_cfg.enable_rrc_metrics,
                              .f1ap                           = cfg.f1ap,
-                             .ntn_location_mappings          = cfg.ntn_location_mappings},
+                             .ntn_location_mappings          = cfg.ntn_location_mappings,
+                             .default_bap_address            = cfg.iab.default_bap_address,
+                             .f1_ip_pool_prefix              = cfg.iab.f1_ip_pool_prefix},
         du_repository_dependencies{.cu_cp_executor           = dependencies.cu_cp_executor,
                                    .timers                   = dependencies.timers,
                                    .cu_cp_du_handler         = *this,
@@ -518,12 +520,46 @@ bool cu_cp_impl::handle_ue_setup_complete_received(cu_cp_ue_index_t ue_index, co
 {
   amf_selection_request selection_request = request;
   if (cu_cp_ue* ue = ue_mng.find_ue(ue_index); ue != nullptr) {
-    selection_request.overload_rejecting_amfs = ue->get_ue_context().overload_rejecting_amfs;
+    auto& ue_ctxt                          = ue->get_ue_context();
+    ue_ctxt.is_iab_node                    = request.iab_node_indication || request.mobile_iab_node_indication;
+    ue_ctxt.is_mobile_iab_node             = request.mobile_iab_node_indication;
+    selection_request.overload_rejecting_amfs = ue_ctxt.overload_rejecting_amfs;
   }
+
+  // Pre-send NGAP gate: enforce local IAB / Mobile-IAB enablement before sending InitialUEMessage to AMF.
+  if (request.mobile_iab_node_indication && !(cfg.iab.enabled && cfg.iab.mobile_iab_enabled)) {
+    logger.warning("ue={}: Rejecting Mobile-IAB-MT. Cause: CU-CP iab.enabled/mobile_iab_enabled is disabled", ue_index);
+    return false;
+  }
+  if (request.iab_node_indication && !request.mobile_iab_node_indication && !cfg.iab.enabled) {
+    logger.warning("ue={}: Rejecting IAB-MT. Cause: CU-CP iab.enabled is disabled", ue_index);
+    return false;
+  }
+
   std::optional<cu_cp_amf_index_t> amf_index = controller.select_amf(selection_request);
   if (not amf_index.has_value()) {
     logger.warning("ue={}: No connected AMF for PLMN {} accepts the UE, rejecting UE", ue_index, request.plmn);
     return false;
+  }
+
+  // Enforce NGSetupResponse IAB-Supported / MobileIAB-Supported unless lab-only open5gs fallback is enabled.
+  if (request.iab_node_indication || request.mobile_iab_node_indication) {
+    if (ngap_interface* ngap = ngap_db.find_ngap(amf_index.value()); ngap != nullptr) {
+      const ngap_context_t& ngap_ctx = ngap->get_ngap_context();
+      if (request.mobile_iab_node_indication && !ngap_ctx.amf_mobile_iab_supported &&
+          !cfg.iab.iab_allow_unauth_open5gs) {
+        logger.warning("ue={}: Rejecting Mobile-IAB-MT. Cause: AMF did not advertise MobileIAB-Supported and "
+                       "iab_allow_unauth_open5gs=false",
+                       ue_index);
+        return false;
+      }
+      if (!request.mobile_iab_node_indication && !ngap_ctx.amf_iab_supported && !cfg.iab.iab_allow_unauth_open5gs) {
+        logger.warning("ue={}: Rejecting IAB-MT. Cause: AMF did not advertise IAB-Supported and "
+                       "iab_allow_unauth_open5gs=false",
+                       ue_index);
+        return false;
+      }
+    }
   }
 
   if (!ue_mng.set_plmn(ue_index, request.plmn)) {
@@ -1196,6 +1232,69 @@ void cu_cp_impl::handle_location_measurement_indication(cu_cp_ue_index_t ue_inde
       ue_index, du_db.get_du_processor(ue->get_du_index()).get_f1ap_handler(), *ue->get_rrc_ue(), logger));
 }
 
+void cu_cp_impl::handle_iab_other_info_received(cu_cp_ue_index_t ue_index, const rrc_iab_other_info& info)
+{
+  cu_cp_ue* ue = ue_mng.find_du_ue(ue_index);
+  if (ue == nullptr) {
+    logger.warning("ue={}: Dropping IABOtherInformation-r16. UE not found", ue_index);
+    return;
+  }
+
+  auto& ue_ctxt = ue->get_ue_context();
+  if (!(ue_ctxt.is_iab_node || ue_ctxt.is_mobile_iab_node) || !cfg.iab.enabled ||
+      (ue_ctxt.is_mobile_iab_node && !cfg.iab.mobile_iab_enabled)) {
+    logger.warning("ue={}: Dropping IABOtherInformation-r16 from non-IAB or disabled IAB/mIAB UE", ue_index);
+    return;
+  }
+
+  ue_ctxt.iab_other_info = info;
+  if (!ue_ctxt.iab_authorized) {
+    logger.debug("ue={}: Stored IABOtherInformation-r16 before InitialContextSetup authorization; deferring Stage-1",
+                 ue_index);
+    return;
+  }
+  if (ue_ctxt.iab_stage1_configured) {
+    logger.debug("ue={}: IAB Stage-1 already configured; ignoring duplicate trigger", ue_index);
+    return;
+  }
+
+  auto find_stage1_handler = [this](cu_cp_du_index_t du_idx) -> cu_cp_iab_stage1_handler* {
+    auto it = iab_stage1_handlers.find(du_idx);
+    return it != iab_stage1_handlers.end() ? it->second : nullptr;
+  };
+  if (find_stage1_handler(ue->get_du_index()) == nullptr) {
+    return;
+  }
+
+  ue_ctxt.iab_stage1_configured = true;
+  ue->get_task_sched().schedule_async_task(launch_async(
+      [this,
+       ue_index,
+       find_stage1_handler,
+       hdlr       = static_cast<cu_cp_iab_stage1_handler*>(nullptr),
+       mobile     = false,
+       other_info = std::optional<rrc_iab_other_info>{}](coro_context<async_task<void>>& ctx) mutable {
+        CORO_BEGIN(ctx);
+        {
+          cu_cp_ue* u = ue_mng.find_du_ue(ue_index);
+          if (u == nullptr || !u->get_ue_context().iab_authorized) {
+            logger.debug("ue={}: Skipping queued Stage-1 configuration; UE missing or unauthorized", ue_index);
+            CORO_EARLY_RETURN();
+          }
+          hdlr = find_stage1_handler(u->get_du_index());
+          if (hdlr == nullptr) {
+            u->get_ue_context().iab_stage1_configured = false;
+            logger.debug("ue={}: Skipping queued Stage-1 configuration; DU Stage-1 handler unregistered", ue_index);
+            CORO_EARLY_RETURN();
+          }
+          mobile     = u->get_ue_context().is_mobile_iab_node;
+          other_info = u->get_ue_context().iab_other_info;
+        }
+        CORO_AWAIT(hdlr->configure_iab_stage1_node(ue_index, mobile, other_info));
+        CORO_RETURN();
+      }));
+}
+
 bool cu_cp_impl::handle_handover_request(cu_cp_ue_index_t ue_index, const security::security_context& sec_ctxt)
 {
   cu_cp_ue* ue = ue_mng.find_ue(ue_index);
@@ -1232,6 +1331,41 @@ cu_cp_impl::handle_new_initial_context_setup_request(const ngap_init_context_set
         });
   }
 
+  initial_context_setup_iab_context iab_ctx;
+  iab_ctx.iab_cfg            = cfg.iab;
+  iab_ctx.du_index           = ue->get_du_index();
+  iab_ctx.is_iab_node        = ue->get_ue_context().is_iab_node;
+  iab_ctx.is_mobile_iab_node = ue->get_ue_context().is_mobile_iab_node;
+  const cu_cp_ue_index_t ue_idx = request.ue_index;
+  iab_ctx.is_ue_valid = [this, ue_idx]() { return ue_mng.find_du_ue(ue_idx) != nullptr; };
+  iab_ctx.mark_iab_authorized = [this, ue_idx]() {
+    if (cu_cp_ue* u = ue_mng.find_du_ue(ue_idx); u != nullptr) {
+      u->get_ue_context().iab_authorized = true;
+    }
+  };
+  iab_ctx.try_start_stage1 = [this, ue_idx]() {
+    if (cu_cp_ue* u = ue_mng.find_du_ue(ue_idx); u != nullptr && !u->get_ue_context().iab_stage1_configured) {
+      u->get_ue_context().iab_stage1_configured = true;
+      return true;
+    }
+    return false;
+  };
+  iab_ctx.get_other_info = [this, ue_idx]() -> std::optional<rrc_iab_other_info> {
+    if (cu_cp_ue* u = ue_mng.find_du_ue(ue_idx); u != nullptr) {
+      return u->get_ue_context().iab_other_info;
+    }
+    return std::nullopt;
+  };
+  iab_ctx.find_stage1_handler = [this](cu_cp_du_index_t du_idx) -> cu_cp_iab_stage1_handler* {
+    auto it = iab_stage1_handlers.find(du_idx);
+    return it != iab_stage1_handlers.end() ? it->second : nullptr;
+  };
+  iab_ctx.on_auth_failure_release = [this, ue_idx](const ngap_cause_t& cause) {
+    if (cu_cp_ue* u = ue_mng.find_ue(ue_idx); u != nullptr) {
+      request_ue_release(*u, cause);
+    }
+  };
+
   return launch_async<initial_context_setup_routine>(request,
                                                      *rrc_ue,
                                                      ngap->get_ngap_ue_radio_cap_management_handler(),
@@ -1240,7 +1374,8 @@ cu_cp_impl::handle_new_initial_context_setup_request(const ngap_init_context_set
                                                      ue->get_location_manager(),
                                                      du_db.get_du_processor(ue->get_du_index()).get_f1ap_handler(),
                                                      get_cu_cp_ngap_handler(),
-                                                     logger);
+                                                     logger,
+                                                     std::move(iab_ctx));
 }
 
 async_task<expected<ngap_ue_context_modification_response, ngap_ue_context_modification_failure>>
@@ -1261,6 +1396,29 @@ cu_cp_impl::handle_new_ue_context_modification_request(const ngap_ue_context_mod
             async_task<expected<ngap_ue_context_modification_response, ngap_ue_context_modification_failure>>>& ctx) {
           CORO_BEGIN(ctx);
           CORO_RETURN(make_unexpected(ngap_ue_context_modification_failure{}));
+        });
+  }
+
+  // Enforce explicit IAB / Mobile-IAB Not Authorized from UEContextModificationRequest.
+  const auto& ue_ctxt = ue->get_ue_context();
+  const bool  revoked_mobile =
+      ue_ctxt.is_mobile_iab_node && request.mobile_iab_authorized.has_value() && !*request.mobile_iab_authorized;
+  const bool revoked_iab = ue_ctxt.is_iab_node && request.iab_authorized.has_value() && !*request.iab_authorized;
+  if (revoked_mobile || revoked_iab) {
+    ue->get_ue_context().iab_authorized = false;
+    const ngap_cause_t cause = revoked_mobile ? ngap_cause_t{cause_nas_t::mobile_iab_not_authorized}
+                                              : ngap_cause_t{cause_nas_t::iab_not_authorized};
+    logger.warning("ue={}: Rejecting UEContextModificationRequest due to IAB/mIAB Not Authorized (cause={})",
+                   request.ue_index,
+                   cause);
+    request_ue_release(*ue, cause);
+    ngap_ue_context_modification_failure fail_msg{request.ue_index, cause};
+    return launch_async(
+        [fail_msg](coro_context<
+                   async_task<expected<ngap_ue_context_modification_response, ngap_ue_context_modification_failure>>>&
+                       ctx) mutable {
+          CORO_BEGIN(ctx);
+          CORO_RETURN(make_unexpected(fail_msg));
         });
   }
 
@@ -2757,8 +2915,18 @@ void cu_cp_impl::handle_du_added(cu_cp_du_index_t du_index)
   nrppa_entity->get_nrppa_du_context_handler().handle_du_addition(du_index, it->second);
 }
 
+void cu_cp_impl::register_iab_stage1_handler(cu_cp_du_index_t du_index, cu_cp_iab_stage1_handler* handler)
+{
+  if (handler == nullptr) {
+    iab_stage1_handlers.erase(du_index);
+  } else {
+    iab_stage1_handlers[du_index] = handler;
+  }
+}
+
 void cu_cp_impl::handle_du_removed(cu_cp_du_index_t du_index)
 {
+  iab_stage1_handlers.erase(du_index);
   nrppa_entity->get_nrppa_du_context_handler().handle_du_removal(du_index);
   nrppa_f1ap_ev_notifiers.erase(du_index);
 

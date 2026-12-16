@@ -24,7 +24,8 @@ initial_context_setup_routine::initial_context_setup_routine(
     ue_location_manager&                         loc_mng_,
     f1ap_ue_context_manager&                     f1ap_ue_ctxt_mng_,
     cu_cp_ngap_handler&                          pdu_session_setup_handler_,
-    ocudulog::basic_logger&                      logger_) :
+    ocudulog::basic_logger&                      logger_,
+    initial_context_setup_iab_context            iab_ctx_) :
   request(request_),
   rrc_ue(rrc_ue_),
   ngap_ue_radio_cap_handler(ngap_ue_radio_cap_handler_),
@@ -33,8 +34,54 @@ initial_context_setup_routine::initial_context_setup_routine(
   loc_mng(loc_mng_),
   f1ap_ue_ctxt_mng(f1ap_ue_ctxt_mng_),
   pdu_session_setup_handler(pdu_session_setup_handler_),
-  logger(logger_)
+  logger(logger_),
+  iab_ctx(std::move(iab_ctx_))
 {
+}
+
+static std::optional<ngap_cause_t> evaluate_iab_authorization(const ngap_init_context_setup_request&   req,
+                                                              const initial_context_setup_iab_context& ctx,
+                                                              ocudulog::basic_logger&                  logger)
+{
+  if (!ctx.is_iab_node && !ctx.is_mobile_iab_node) {
+    return std::nullopt;
+  }
+
+  if (ctx.is_mobile_iab_node) {
+    if (!ctx.iab_cfg.enabled || !ctx.iab_cfg.mobile_iab_enabled) {
+      return ngap_cause_t{cause_nas_t::mobile_iab_not_authorized};
+    }
+    if (req.mobile_iab_authorized.has_value() && !*req.mobile_iab_authorized) {
+      return ngap_cause_t{cause_nas_t::mobile_iab_not_authorized};
+    }
+    if (req.iab_authorized.has_value() && !*req.iab_authorized) {
+      return ngap_cause_t{cause_nas_t::iab_not_authorized};
+    }
+    if (!req.mobile_iab_authorized.has_value()) {
+      if (!ctx.iab_cfg.iab_allow_unauth_open5gs) {
+        return ngap_cause_t{cause_nas_t::mobile_iab_not_authorized};
+      }
+      logger.warning("ue={}: Permitting Mobile-IAB-MT without AMF MobileIAB-Authorized IE (iab_allow_unauth_open5gs=true)",
+                     req.ue_index);
+    }
+    return std::nullopt;
+  }
+
+  // Stationary / Rel-16 IAB-MT.
+  if (!ctx.iab_cfg.enabled) {
+    return ngap_cause_t{cause_nas_t::iab_not_authorized};
+  }
+  if (req.iab_authorized.has_value() && !*req.iab_authorized) {
+    return ngap_cause_t{cause_nas_t::iab_not_authorized};
+  }
+  if (!req.iab_authorized.has_value()) {
+    if (!ctx.iab_cfg.iab_allow_unauth_open5gs) {
+      return ngap_cause_t{cause_nas_t::iab_not_authorized};
+    }
+    logger.warning("ue={}: Permitting IAB-MT without AMF IAB-Authorized IE (iab_allow_unauth_open5gs=true)",
+                   req.ue_index);
+  }
+  return std::nullopt;
 }
 
 void initial_context_setup_routine::operator()(
@@ -43,6 +90,20 @@ void initial_context_setup_routine::operator()(
   CORO_BEGIN(ctx);
 
   logger.info("ue={}: \"{}\" initialized", request.ue_index, name());
+
+  // Enforce 3GPP IAB / Mobile-IAB AMF authorization before AS security activation or bearer setup.
+  if (std::optional<ngap_cause_t> auth_fail_cause = evaluate_iab_authorization(request, iab_ctx, logger);
+      auth_fail_cause.has_value()) {
+    logger.warning("ue={}: Rejecting unauthorized {} node (cause={})",
+                   request.ue_index,
+                   iab_ctx.is_mobile_iab_node ? "mobile-IAB-MT" : "IAB-MT",
+                   *auth_fail_cause);
+    handle_failure(*auth_fail_cause);
+    if (iab_ctx.on_auth_failure_release) {
+      iab_ctx.on_auth_failure_release(*auth_fail_cause);
+    }
+    CORO_EARLY_RETURN(make_unexpected(fail_msg));
+  }
 
   // Initialize security context.
   if (!security_mng.init_security_context(request.security_context)) {
@@ -184,13 +245,32 @@ void initial_context_setup_routine::operator()(
     }
   }
 
+  // Confirm IAB authorization and trigger Stage-1 configuration once per authorized IAB-MT / mobile-IAB-MT.
+  if ((iab_ctx.is_iab_node || iab_ctx.is_mobile_iab_node) && (!iab_ctx.is_ue_valid || iab_ctx.is_ue_valid())) {
+    if (iab_ctx.mark_iab_authorized) {
+      iab_ctx.mark_iab_authorized();
+    }
+    if (iab_ctx.find_stage1_handler && iab_ctx.find_stage1_handler(iab_ctx.du_index) != nullptr &&
+        iab_ctx.try_start_stage1 && iab_ctx.try_start_stage1()) {
+      CORO_AWAIT_VALUE(iab_stage1_result,
+                       iab_ctx.find_stage1_handler(iab_ctx.du_index)
+                           ->configure_iab_stage1_node(request.ue_index,
+                                                       iab_ctx.is_mobile_iab_node,
+                                                       iab_ctx.get_other_info ? iab_ctx.get_other_info()
+                                                                              : std::nullopt));
+      if (!iab_stage1_result) {
+        logger.warning("ue={}: Stage-1 IAB configuration returned failure", request.ue_index);
+      }
+    }
+  }
+
   logger.info("ue={}: \"{}\" finished successfully", request.ue_index, name());
   CORO_RETURN(resp_msg);
 }
 
 void initial_context_setup_routine::handle_failure(ngap_cause_t cause)
 {
-  fail_msg.cause = cause_protocol_t::unspecified;
+  fail_msg.cause = cause;
   // Add failed PDU Sessions.
   if (request.pdu_session_res_setup_list_cxt_req.has_value()) {
     for (const auto& pdu_session_item :

@@ -8,13 +8,29 @@
 #include "../cu_cp_impl_interface.h"
 #include "../ue_location_manager/ue_location_manager.h"
 #include "../ue_security_manager/ue_security_manager_impl.h"
+#include "ocudu/cu_cp/cu_cp_configuration.h"
+#include "ocudu/cu_cp/cu_cp_iab_stage1_handler.h"
 #include "ocudu/f1ap/cu_cp/f1ap_cu.h"
 #include "ocudu/ngap/ngap.h"
 #include "ocudu/ngap/ngap_init_context_setup.h"
 #include "ocudu/ngap/ngap_ue_radio_capability_management.h"
 #include "ocudu/rrc/rrc_ue.h"
+#include <functional>
 
 namespace ocudu::ocucp {
+
+struct initial_context_setup_iab_context {
+  cu_cp_iab_config                                           iab_cfg;
+  cu_cp_du_index_t                                           du_index           = cu_cp_du_index_t::invalid;
+  bool                                                       is_iab_node        = false;
+  bool                                                       is_mobile_iab_node = false;
+  std::function<bool()>                                      is_ue_valid;
+  std::function<void()>                                      mark_iab_authorized;
+  std::function<bool()>                                      try_start_stage1;
+  std::function<std::optional<rrc_iab_other_info>()>         get_other_info;
+  std::function<cu_cp_iab_stage1_handler*(cu_cp_du_index_t)> find_stage1_handler;
+  std::function<void(const ngap_cause_t&)>                   on_auth_failure_release;
+};
 
 /// \brief Handles the setup of PDU session resources from the RRC viewpoint.
 class initial_context_setup_routine
@@ -28,7 +44,8 @@ public:
                                 ue_location_manager&                         loc_mng_,
                                 f1ap_ue_context_manager&                     f1ap_ue_ctxt_mng_,
                                 cu_cp_ngap_handler&                          pdu_session_setup_handler_,
-                                ocudulog::basic_logger&                      logger_);
+                                ocudulog::basic_logger&                      logger_,
+                                initial_context_setup_iab_context            iab_ctx_ = {});
 
   void operator()(
       coro_context<async_task<expected<ngap_init_context_setup_response, ngap_init_context_setup_failure>>>& ctx);
@@ -50,6 +67,8 @@ private:
   f1ap_ue_context_manager&                     f1ap_ue_ctxt_mng;          // to trigger UE context setup at F1AP
   cu_cp_ngap_handler&                          pdu_session_setup_handler; // to setup PDU sessions
   ocudulog::basic_logger&                      logger;
+  initial_context_setup_iab_context            iab_ctx;
+  bool                                         iab_stage1_result = false;
 
   // (sub-)routine requests
   rrc_ue_security_mode_command_context     rrc_smc_ctxt;

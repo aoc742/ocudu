@@ -10,17 +10,20 @@
 #include "../ue_manager/ue_manager_impl.h"
 #include "du_processor.h"
 #include "du_processor_config.h"
+#include "ocudu/cu_cp/cu_cp_iab_stage1_handler.h"
+#include <unordered_set>
 
 namespace ocudu::ocucp {
 
 class du_processor_impl : public du_processor,
                           public du_processor_ue_context_removal_handler,
                           public du_metrics_handler,
-                          public du_processor_mobility_handler
+                          public du_processor_mobility_handler,
+                          public cu_cp_iab_stage1_handler
 {
 public:
   du_processor_impl(const du_processor_config& cfg_, du_processor_dependencies dependencies);
-  ~du_processor_impl() override = default;
+  ~du_processor_impl() override;
 
   // See interface for documentation.
   f1ap_cu& get_f1ap_handler() override { return *f1ap; }
@@ -73,6 +76,11 @@ public:
 
   // See interface for documentation.
   du_metrics_handler& get_metrics_handler() override { return *this; }
+
+  // See interface for documentation.
+  async_task<bool> configure_iab_stage1_node(cu_cp_ue_index_t                  ue_index,
+                                             bool                              is_mobile_iab,
+                                             std::optional<rrc_iab_other_info> other_info) override;
 
 private:
   class f1ap_du_processor_adapter;
@@ -130,6 +138,13 @@ private:
   // See interface for documentation.
   void remove_ue_context(cu_cp_ue_index_t ue_index) override;
 
+  std::optional<uint16_t> allocate_stage1_bap_address(cu_cp_ue_index_t ue_index);
+
+  f1ap_iab_tnl_address_response handle_iab_tnl_address_request(const f1ap_iab_tnl_address_request& req);
+  f1ap_iab_up_configuration_update_response
+       handle_iab_up_configuration_update(const f1ap_iab_up_configuration_update_request& req);
+  void handle_miab_f1_setup_outcome_notification(const f1ap_miab_f1_setup_outcome_notification& notif);
+
   du_processor_config cfg;
 
   du_connection_notifier&                   du_setup_notif;
@@ -156,6 +171,20 @@ private:
 
   /// RRC UE to F1AP adapters (DL path).
   std::unordered_map<cu_cp_ue_index_t, rrc_ue_f1ap_pdu_adapter> rrc_ue_f1ap_adapters;
+
+  /// Dynamically allocated 10-bit Stage-1 BAP addresses keyed by UE index (>= 2, avoiding donor BAP address).
+  std::unordered_map<cu_cp_ue_index_t, uint16_t> stage1_bap_addresses;
+  uint16_t                                       next_stage1_bap_address = 2;
+
+  /// Active DU-initiated IAB TNL address pool tracking (IPv4 octets, IPv6 host tags, IPv6 /64 prefix tags).
+  std::unordered_set<uint8_t> allocated_iab_tnl_octets;
+  uint8_t                     next_du_iab_tnl_octet = 100;
+  std::unordered_set<uint8_t> allocated_iab_tnl_ipv6_tags;
+  uint8_t                     next_du_iab_tnl_ipv6_tag = 100;
+  std::unordered_set<uint8_t> allocated_iab_tnl_ipv6_prefix_tags;
+  uint8_t                     next_du_iab_tnl_ipv6_prefix_tag = 1;
+  std::vector<f1ap_ul_up_tnl_info_to_update_item>        du_ul_up_tnl_updates;
+  std::optional<f1ap_miab_f1_setup_outcome_notification> last_miab_f1_setup_outcome;
 
   /// Components.
   std::unique_ptr<f1ap_cu> f1ap;

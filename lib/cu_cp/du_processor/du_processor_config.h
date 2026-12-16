@@ -34,6 +34,9 @@ struct du_processor_config {
   std::chrono::seconds                            rrc_reject_wait_time;
   unsigned                                        rrc_version;
   f1ap_configuration                              f1ap;
+  /// Default donor DU 10-bit BAP address and Stage-1 F1 TNL IPv4 pool prefix.
+  uint16_t                                        default_bap_address = 0x001;
+  std::string                                     f1_ip_pool_prefix   = "10.53.3.";
 };
 
 /// DU processor dependencies.

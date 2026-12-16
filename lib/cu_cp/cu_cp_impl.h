@@ -103,6 +103,7 @@ public:
   async_task<rrc_resume_request_response> handle_rrc_resume_request(const rrc_resume_request& request) override;
   void                                    handle_ran_paging_required(cu_cp_ue_index_t ue_index) override;
   void                                    handle_location_measurement_indication(cu_cp_ue_index_t ue_index) override;
+  void handle_iab_other_info_received(cu_cp_ue_index_t ue_index, const rrc_iab_other_info& info) override;
 
   // cu_cp_ue_context_manipulation_handler.
   void             handle_handover_reconfiguration_sent(const cu_cp_intra_cu_handover_target_request& request) override;
@@ -291,6 +292,8 @@ private:
 
   void handle_e_cid_measurement_failure_indication(const e_cid_measurement_failure_indication_t& ind) override;
 
+  void register_iab_stage1_handler(cu_cp_du_index_t du_index, cu_cp_iab_stage1_handler* handler) override;
+
   // NGAP UE creation handler.
   ngap_cu_cp_ue_notifier* handle_new_ngap_ue(cu_cp_ue_index_t ue_index) override;
   cu_cp_ue_index_t        handle_ue_association_transfer(ran_ue_id_t ran_ue_id, cu_cp_amf_index_t amf_index) override;
@@ -378,6 +381,10 @@ private:
 
   // NTN neighbour cell measurement info handling.
   cu_cp_ntn_ref_time_store ntn_ref_time_store;
+
+  // Per-DU Stage-1 IAB handlers registered by DU processors / F1AP orchestration. Declared before du_db so
+  // ~du_processor_repository() unregisters DU handlers before this map is destroyed.
+  std::unordered_map<cu_cp_du_index_t, cu_cp_iab_stage1_handler*> iab_stage1_handlers;
 
   // DU connections being managed by the CU-CP.
   du_processor_repository du_db;

@@ -537,6 +537,15 @@ struct cu_cp_unit_metrics_config {
   cu_cp_unit_metrics_layer_config layers_cfg;
 };
 
+/// IAB / Mobile-IAB configuration.
+struct cu_cp_unit_iab_config {
+  bool        enabled                  = false;
+  bool        mobile_iab_enabled       = false;
+  bool        iab_allow_unauth_open5gs = false;
+  uint16_t    default_bap_address      = 0x001;
+  std::string f1_ip_pool_prefix        = "10.53.3.";
+};
+
 /// CU-CP application unit configuration.
 struct cu_cp_unit_config {
   /// Node name.
@@ -603,6 +612,8 @@ struct cu_cp_unit_config {
   std::vector<ntn_satellite_config> ntn_satellites;
   /// Logical cells declared to the CU-CP, parsed from the logical_cells list of the cu_cp section.
   std::vector<cu_cp_unit_logical_cell_config> cells_cfg;
+  /// IAB / Mobile-IAB configuration.
+  cu_cp_unit_iab_config iab;
 };
 
 } // namespace ocudu

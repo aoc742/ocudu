@@ -108,6 +108,12 @@ public:
     cu_cp_handler->handle_served_cells_updated();
   }
 
+  void register_iab_stage1_handler(cu_cp_du_index_t du_index, cu_cp_iab_stage1_handler* handler) override
+  {
+    ocudu_assert(cu_cp_handler != nullptr, "CU-CP handler must not be nullptr");
+    cu_cp_handler->register_iab_stage1_handler(du_index, handler);
+  }
+
 private:
   cu_cp_du_event_handler*                cu_cp_handler       = nullptr;
   cu_cp_measurement_config_handler*      meas_config_handler = nullptr;

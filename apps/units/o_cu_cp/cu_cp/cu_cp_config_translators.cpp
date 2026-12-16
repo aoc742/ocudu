@@ -728,6 +728,12 @@ ocucp::cu_cp_configuration ocudu::generate_cu_cp_config(const cu_cp_unit_config&
 
   out_cfg.ntn_location_mappings = generate_ntn_location_mappings(cu_cfg);
 
+  out_cfg.iab.enabled                  = cu_cfg.iab.enabled;
+  out_cfg.iab.mobile_iab_enabled       = cu_cfg.iab.mobile_iab_enabled;
+  out_cfg.iab.iab_allow_unauth_open5gs = cu_cfg.iab.iab_allow_unauth_open5gs;
+  out_cfg.iab.default_bap_address      = cu_cfg.iab.default_bap_address;
+  out_cfg.iab.f1_ip_pool_prefix        = cu_cfg.iab.f1_ip_pool_prefix;
+
   if (cu_cfg.eps_fallback_config.enabled) {
     out_cfg.eps_fallback = generate_eps_fallback_conf(cu_cfg);
   }

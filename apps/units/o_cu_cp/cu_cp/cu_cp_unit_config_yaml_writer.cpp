@@ -426,6 +426,12 @@ static void fill_cu_cp_section(YAML::Node node, const cu_cp_unit_config& config)
   node["e1ap"]["procedure_timeout"] = config.e1ap_config.procedure_timeout;
 
   node["pws"]["max_warning_message_segment_size"] = config.pws_config.max_warning_message_segment_size;
+
+  node["iab"]["enabled"]                  = config.iab.enabled;
+  node["iab"]["mobile_iab_enabled"]       = config.iab.mobile_iab_enabled;
+  node["iab"]["iab_allow_unauth_open5gs"] = config.iab.iab_allow_unauth_open5gs;
+  node["iab"]["default_bap_address"]      = config.iab.default_bap_address;
+  node["iab"]["f1_ip_pool_prefix"]        = config.iab.f1_ip_pool_prefix;
 }
 
 static void fill_cu_cp_log_section(YAML::Node node, const cu_cp_unit_logger_config& config)

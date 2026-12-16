@@ -287,6 +287,9 @@ public:
 
   /// \brief Handle an E-CID measurement failure indication of the gNB-DU, as per TS 38.473 section 8.13.13.
   virtual void handle_e_cid_measurement_failure_indication(const e_cid_measurement_failure_indication_t& ind) = 0;
+
+  /// \brief Register (or clear when nullptr) the Stage-1 IAB handler for a connected DU.
+  virtual void register_iab_stage1_handler(cu_cp_du_index_t du_index, class cu_cp_iab_stage1_handler* handler) {}
 };
 
 /// Interface for an RRC UE entity to communicate with the CU-CP.
@@ -364,6 +367,9 @@ public:
   /// 5.5.6).
   /// \param[in] ue_index The index of the UE.
   virtual void handle_location_measurement_indication(cu_cp_ue_index_t ue_index) = 0;
+
+  /// \brief Handle reception of IABOtherInformation-r16 from an IAB-MT (TS 38.331 section 5.7.11).
+  virtual void handle_iab_other_info_received(cu_cp_ue_index_t ue_index, const struct rrc_iab_other_info& info) {}
 };
 
 // Request with information for the target handler of the intra cu handover.

@@ -802,6 +802,24 @@ static void configure_cli11_logical_cell_args(CLI::App& app, cu_cp_unit_logical_
       ->capture_default_str();
 }
 
+/// Configures the CLI11 IAB / Mobile-IAB arguments.
+static void configure_cli11_iab_args(CLI::App& app, cu_cp_unit_iab_config& iab_params)
+{
+  add_option(app, "--enabled", iab_params.enabled, "Enable IAB-donor CU-CP support")->capture_default_str();
+  add_option(app, "--mobile_iab_enabled", iab_params.mobile_iab_enabled, "Enable Rel-18 mobile IAB-donor support")
+      ->capture_default_str();
+  add_option(app,
+             "--iab_allow_unauth_open5gs",
+             iab_params.iab_allow_unauth_open5gs,
+             "Lab-only: allow IAB-MT/mIAB-MT when AMF omits IAB-Supported/IAB-Authorized (Open5GS compatibility)")
+      ->capture_default_str();
+  add_option(app, "--default_bap_address", iab_params.default_bap_address, "Default 10-bit BAP address for IAB-nodes")
+      ->capture_default_str()
+      ->check(CLI::Range(0, 1023));
+  add_option(app, "--f1_ip_pool_prefix", iab_params.f1_ip_pool_prefix, "IAB F1-C/F1-U IPv4 pool prefix")
+      ->capture_default_str();
+}
+
 /// Configues the CLI11 CU-CP arguments.
 static void configure_cli11_cu_cp_args(CLI::App& app, cu_cp_unit_config& cu_cp_params)
 {
@@ -916,6 +934,9 @@ static void configure_cli11_cu_cp_args(CLI::App& app, cu_cp_unit_config& cu_cp_p
 
   CLI::App* pws_subcmd = add_subcommand(app, "pws", "Public Warning System configuration");
   configure_cli11_pws_args(*pws_subcmd, cu_cp_params.pws_config);
+
+  CLI::App* iab_subcmd = add_subcommand(app, "iab", "IAB / Mobile-IAB configuration parameters");
+  configure_cli11_iab_args(*iab_subcmd, cu_cp_params.iab);
 }
 
 /// Configures the CLI11 RLC-UM arguments.

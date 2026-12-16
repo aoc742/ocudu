@@ -32,6 +32,18 @@ class xnc_connection_gateway;
 /// Defines the RRC version.
 constexpr unsigned RRC_VERSION = 2U;
 
+/// IAB / Mobile-IAB (Rel-16..18) configuration for CU-CP.
+struct cu_cp_iab_config {
+  bool        enabled                  = false;
+  bool        mobile_iab_enabled       = false;
+  /// Lab-only fallback: when true, permits AMF that omitted NGSetupResponse IAB-Supported /
+  /// InitialContextSetupRequest IAB-Authorized (e.g., stock Open5GS) while still rejecting
+  /// explicit IAB-Authorized = Not Authorized. MUST be false by default (3GPP strict).
+  bool        iab_allow_unauth_open5gs = false;
+  uint16_t    default_bap_address      = 0x001;
+  std::string f1_ip_pool_prefix        = "10.53.3.";
+};
+
 /// Parameters of the CU-CP that will report to the 5G core.
 struct ran_node_configuration {
   /// The gNodeB identifier.
@@ -221,6 +233,8 @@ struct cu_cp_configuration {
   /// Feeds the UE Location Derived TAC in NR NTN IE of TS 38.413. A cell without an entry never reports a derived
   /// TAC.
   std::vector<ntn_cell_location_mapping> ntn_location_mappings;
+  /// IAB / Mobile-IAB configuration.
+  cu_cp_iab_config iab;
 };
 
 /// Holds the CU-CP dependencies.

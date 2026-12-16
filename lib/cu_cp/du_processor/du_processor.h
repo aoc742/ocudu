@@ -10,6 +10,7 @@
 #include "du_metrics_handler.h"
 #include "du_reported_cell.h"
 #include "ocudu/cu_cp/cell_meas_manager_config.h"
+#include "ocudu/cu_cp/cu_cp_iab_stage1_handler.h"
 #include "ocudu/f1ap/cu_cp/f1ap_cu.h"
 #include "ocudu/rrc/rrc_du.h"
 
@@ -153,6 +154,13 @@ public:
 
   /// \brief Notify the CU-CP that the NR cells served by this DU changed.
   virtual void on_served_cells_updated() = 0;
+
+  /// \brief Registers/unregisters the Stage-1 IAB handler for this DU.
+  virtual void register_iab_stage1_handler(cu_cp_du_index_t du_index, cu_cp_iab_stage1_handler* handler)
+  {
+    (void)du_index;
+    (void)handler;
+  }
 };
 
 class du_processor_configuration_update_interface

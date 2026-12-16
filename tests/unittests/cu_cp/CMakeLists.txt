@@ -141,3 +141,31 @@ add_executable(cu_cp_ntn_ref_time_store_test cu_cp_ntn_ref_time_store_test.cpp)
 target_link_libraries(cu_cp_ntn_ref_time_store_test ocudu_cu_cp GTest::gtest ocudu_gtest_main)
 target_include_directories(cu_cp_ntn_ref_time_store_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(cu_cp_ntn_ref_time_store_test)
+
+add_executable(cu_cp_iab_auth_test cu_cp_iab_auth_test.cpp)
+target_link_libraries(cu_cp_iab_auth_test
+        cu_cp_test_helpers
+        ocudu_cu_cp
+        rrc_test_doubles
+        e1ap_test_doubles
+        f1ap_test_doubles
+        ngap_test_doubles
+        xnap_test_doubles
+        gtest
+        ocudu_gtest_main)
+target_include_directories(cu_cp_iab_auth_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(cu_cp_iab_auth_test)
+
+add_executable(cu_cp_iab_f1_e1_test cu_cp_iab_f1_e1_test.cpp)
+target_link_libraries(cu_cp_iab_f1_e1_test
+        cu_cp_test_helpers
+        ocudu_cu_cp
+        rrc_test_doubles
+        e1ap_test_doubles
+        f1ap_test_doubles
+        ngap_test_doubles
+        xnap_test_doubles
+        gtest
+        ocudu_gtest_main)
+target_include_directories(cu_cp_iab_f1_e1_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(cu_cp_iab_f1_e1_test)

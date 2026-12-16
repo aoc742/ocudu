@@ -4,10 +4,13 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "du_processor_impl.h"
+#include "../routines/iab/iab_stage1_config_routine.h"
 #include "ocudu/f1ap/cu_cp/f1ap_cu_factory.h"
 #include "ocudu/ran/cause/f1ap_cause_converters.h"
 #include "ocudu/rrc/rrc_du_factory.h"
+#include "ocudu/support/async/async_no_op_task.h"
 #include "ocudu/support/cpu_architecture_info.h"
+#include <arpa/inet.h>
 
 using namespace ocudu;
 using namespace ocucp;
@@ -102,6 +105,22 @@ public:
         served_cells, cu_cp_ref_time_report{info.ref_slot, *time_point, info.uncertainty, info.is_local_clock});
   }
 
+  f1ap_iab_tnl_address_response on_iab_tnl_address_request(const f1ap_iab_tnl_address_request& req) override
+  {
+    return parent.handle_iab_tnl_address_request(req);
+  }
+
+  f1ap_iab_up_configuration_update_response
+  on_iab_up_configuration_update(const f1ap_iab_up_configuration_update_request& req) override
+  {
+    return parent.handle_iab_up_configuration_update(req);
+  }
+
+  void on_miab_f1_setup_outcome_notification(const f1ap_miab_f1_setup_outcome_notification& notif) override
+  {
+    parent.handle_miab_f1_setup_outcome_notification(notif);
+  }
+
 private:
   du_processor_impl&    parent;
   async_task_scheduler& common_task_sched;
@@ -135,6 +154,12 @@ du_processor_impl::du_processor_impl(const du_processor_config& cfg_, du_process
                               .rrc_procedure_guard_time_ms    = cfg.rrc_procedure_guard_time_ms,
                               .rrc_reject_wait_time           = cfg.rrc_reject_wait_time}))
 {
+  cu_cp_notifier.register_iab_stage1_handler(cfg.du_index, this);
+}
+
+du_processor_impl::~du_processor_impl()
+{
+  cu_cp_notifier.register_iab_stage1_handler(cfg.du_index, nullptr);
 }
 
 du_setup_result du_processor_impl::handle_du_setup_request(const du_setup_request& request)
@@ -827,6 +852,257 @@ void du_processor_impl::remove_ue_context(cu_cp_ue_index_t ue_index)
   f1ap_pdcp_dcch_adapters.erase(ue_index);
   f1ap_rrc_ccch_adapters.erase(ue_index);
   rrc_ue_f1ap_adapters.erase(ue_index);
+  stage1_bap_addresses.erase(ue_index);
+}
+
+std::optional<uint16_t> du_processor_impl::allocate_stage1_bap_address(cu_cp_ue_index_t ue_index)
+{
+  if (auto it = stage1_bap_addresses.find(ue_index); it != stage1_bap_addresses.end()) {
+    return it->second;
+  }
+
+  const uint16_t donor_bap = static_cast<uint16_t>(cfg.default_bap_address & 0x3ffU);
+  for (uint16_t attempt = 0; attempt < 1022U; ++attempt) {
+    uint16_t candidate = next_stage1_bap_address;
+    next_stage1_bap_address = (next_stage1_bap_address >= 0x3ffU) ? 2U : static_cast<uint16_t>(next_stage1_bap_address + 1U);
+    if (candidate == donor_bap or candidate < 2U) {
+      continue;
+    }
+    bool in_use = false;
+    for (const auto& [existing_ue, addr] : stage1_bap_addresses) {
+      if (addr == candidate) {
+        in_use = true;
+        break;
+      }
+    }
+    if (not in_use) {
+      stage1_bap_addresses.emplace(ue_index, candidate);
+      return candidate;
+    }
+  }
+
+  logger.error("du={}: Stage-1 BAP address pool [2..1023] exhausted (active={})",
+               cfg.du_index,
+               stage1_bap_addresses.size());
+  return std::nullopt;
+}
+
+f1ap_iab_tnl_address_response du_processor_impl::handle_iab_tnl_address_request(const f1ap_iab_tnl_address_request& req)
+{
+  std::array<uint8_t, 4> prefix{10, 53, 3, 0};
+  {
+    const std::string probe = cfg.f1_ip_pool_prefix + "0";
+    struct ::in_addr  in{};
+    if (::inet_pton(AF_INET, probe.c_str(), &in) == 1) {
+      const uint32_t h = ntohl(in.s_addr);
+      prefix[0]        = static_cast<uint8_t>((h >> 24U) & 0xffU);
+      prefix[1]        = static_cast<uint8_t>((h >> 16U) & 0xffU);
+      prefix[2]        = static_cast<uint8_t>((h >> 8U) & 0xffU);
+    }
+  }
+
+  for (const auto& rem : req.tnl_addresses_to_remove) {
+    if (rem.type == f1ap_iab_tnl_address::addr_type::ipv4 and rem.ipv4_addr[0] == prefix[0] and
+        rem.ipv4_addr[1] == prefix[1] and rem.ipv4_addr[2] == prefix[2]) {
+      allocated_iab_tnl_octets.erase(rem.ipv4_addr[3]);
+    } else if (rem.type == f1ap_iab_tnl_address::addr_type::ipv6) {
+      allocated_iab_tnl_ipv6_tags.erase(rem.ipv6_addr[15]);
+    } else if (rem.type == f1ap_iab_tnl_address::addr_type::ipv6_prefix) {
+      allocated_iab_tnl_ipv6_prefix_tags.erase(rem.ipv6_prefix[7]);
+    }
+  }
+
+  std::unordered_set<uint8_t> skip_ipv4;
+  std::unordered_set<uint8_t> skip_ipv6;
+  std::unordered_set<uint8_t> skip_ipv6_prefix;
+  for (const auto& exc : req.tnl_addresses_exception) {
+    if (exc.type == f1ap_iab_tnl_address::addr_type::ipv4 and exc.ipv4_addr[0] == prefix[0] and
+        exc.ipv4_addr[1] == prefix[1] and exc.ipv4_addr[2] == prefix[2]) {
+      skip_ipv4.insert(exc.ipv4_addr[3]);
+    } else if (exc.type == f1ap_iab_tnl_address::addr_type::ipv6) {
+      skip_ipv6.insert(exc.ipv6_addr[15]);
+    } else if (exc.type == f1ap_iab_tnl_address::addr_type::ipv6_prefix) {
+      skip_ipv6_prefix.insert(exc.ipv6_prefix[7]);
+    }
+  }
+
+  f1ap_iab_tnl_address_response resp{};
+  resp.success = true;
+  std::vector<uint8_t> newly_v4;
+  std::vector<uint8_t> newly_v6;
+  std::vector<uint8_t> newly_v6_prefix;
+
+  auto rollback = [&]() {
+    for (uint8_t h : newly_v4) {
+      allocated_iab_tnl_octets.erase(h);
+    }
+    for (uint8_t t : newly_v6) {
+      allocated_iab_tnl_ipv6_tags.erase(t);
+    }
+    for (uint8_t t : newly_v6_prefix) {
+      allocated_iab_tnl_ipv6_prefix_tags.erase(t);
+    }
+    resp.allocated_tnl_addresses.clear();
+    resp.success = false;
+    resp.cause   = f1ap_cause_transport_t::transport_res_unavailable;
+  };
+
+  auto alloc_v4 = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+    for (uint16_t i = 0; i != count; ++i) {
+      std::optional<uint8_t> chosen;
+      for (unsigned attempt = 0; attempt < 240U; ++attempt) {
+        if (next_du_iab_tnl_octet < 10U or next_du_iab_tnl_octet >= 250U) {
+          next_du_iab_tnl_octet = 10U;
+        }
+        const uint8_t cand = next_du_iab_tnl_octet++;
+        if (allocated_iab_tnl_octets.count(cand) == 0 and skip_ipv4.count(cand) == 0) {
+          chosen = cand;
+          break;
+        }
+      }
+      if (not chosen.has_value()) {
+        return false;
+      }
+      allocated_iab_tnl_octets.insert(*chosen);
+      newly_v4.push_back(*chosen);
+      f1ap_iab_tnl_address addr{};
+      addr.type      = f1ap_iab_tnl_address::addr_type::ipv4;
+      addr.ipv4_addr = {prefix[0], prefix[1], prefix[2], *chosen};
+      addr.usage     = usage;
+      resp.allocated_tnl_addresses.push_back(addr);
+    }
+    return true;
+  };
+
+  auto alloc_v6 = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+    for (uint16_t i = 0; i != count; ++i) {
+      std::optional<uint8_t> chosen;
+      for (unsigned attempt = 0; attempt < 240U; ++attempt) {
+        if (next_du_iab_tnl_ipv6_tag < 10U or next_du_iab_tnl_ipv6_tag >= 250U) {
+          next_du_iab_tnl_ipv6_tag = 10U;
+        }
+        const uint8_t cand = next_du_iab_tnl_ipv6_tag++;
+        if (allocated_iab_tnl_ipv6_tags.count(cand) == 0 and skip_ipv6.count(cand) == 0) {
+          chosen = cand;
+          break;
+        }
+      }
+      if (not chosen.has_value()) {
+        return false;
+      }
+      allocated_iab_tnl_ipv6_tags.insert(*chosen);
+      newly_v6.push_back(*chosen);
+      f1ap_iab_tnl_address addr{};
+      addr.type      = f1ap_iab_tnl_address::addr_type::ipv6;
+      addr.ipv6_addr = {0xfd, 0x00, 0x00, 0x53, 0x00, 0x03, 0x00, 0x00, 0, 0, 0, 0, 0, 0, 0, *chosen};
+      addr.usage     = usage;
+      resp.allocated_tnl_addresses.push_back(addr);
+    }
+    return true;
+  };
+
+  auto alloc_v6_prefix = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+    for (uint16_t i = 0; i != count; ++i) {
+      std::optional<uint8_t> chosen;
+      for (unsigned attempt = 0; attempt < 240U; ++attempt) {
+        if (next_du_iab_tnl_ipv6_prefix_tag == 0U or next_du_iab_tnl_ipv6_prefix_tag >= 250U) {
+          next_du_iab_tnl_ipv6_prefix_tag = 1U;
+        }
+        const uint8_t cand = next_du_iab_tnl_ipv6_prefix_tag++;
+        if (allocated_iab_tnl_ipv6_prefix_tags.count(cand) == 0 and skip_ipv6_prefix.count(cand) == 0) {
+          chosen = cand;
+          break;
+        }
+      }
+      if (not chosen.has_value()) {
+        return false;
+      }
+      allocated_iab_tnl_ipv6_prefix_tags.insert(*chosen);
+      newly_v6_prefix.push_back(*chosen);
+      f1ap_iab_tnl_address addr{};
+      addr.type        = f1ap_iab_tnl_address::addr_type::ipv6_prefix;
+      addr.ipv6_prefix = {0xfd, 0x00, 0x00, 0x53, 0x00, 0x03, 0x00, *chosen};
+      addr.usage       = usage;
+      resp.allocated_tnl_addresses.push_back(addr);
+    }
+    return true;
+  };
+
+  if (req.ipv4_addresses_requested.has_value()) {
+    const auto& v4 = *req.ipv4_addresses_requested;
+    if ((v4.all_traffic.has_value() and not alloc_v4(*v4.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) or
+        (v4.f1_c.has_value() and not alloc_v4(*v4.f1_c, f1ap_iab_tnl_address_usage::f1_c)) or
+        (v4.f1_u.has_value() and not alloc_v4(*v4.f1_u, f1ap_iab_tnl_address_usage::f1_u)) or
+        (v4.non_f1.has_value() and not alloc_v4(*v4.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
+      rollback();
+      return resp;
+    }
+  }
+  if (req.ipv6_addresses_requested.has_value()) {
+    const auto& v6 = *req.ipv6_addresses_requested;
+    if ((v6.all_traffic.has_value() and not alloc_v6(*v6.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) or
+        (v6.f1_c.has_value() and not alloc_v6(*v6.f1_c, f1ap_iab_tnl_address_usage::f1_c)) or
+        (v6.f1_u.has_value() and not alloc_v6(*v6.f1_u, f1ap_iab_tnl_address_usage::f1_u)) or
+        (v6.non_f1.has_value() and not alloc_v6(*v6.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
+      rollback();
+      return resp;
+    }
+  }
+  if (req.ipv6_prefixes_requested.has_value()) {
+    const auto& p6 = *req.ipv6_prefixes_requested;
+    if ((p6.all_traffic.has_value() and not alloc_v6_prefix(*p6.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) or
+        (p6.f1_c.has_value() and not alloc_v6_prefix(*p6.f1_c, f1ap_iab_tnl_address_usage::f1_c)) or
+        (p6.f1_u.has_value() and not alloc_v6_prefix(*p6.f1_u, f1ap_iab_tnl_address_usage::f1_u)) or
+        (p6.non_f1.has_value() and not alloc_v6_prefix(*p6.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
+      rollback();
+      return resp;
+    }
+  }
+
+  return resp;
+}
+
+f1ap_iab_up_configuration_update_response
+du_processor_impl::handle_iab_up_configuration_update(const f1ap_iab_up_configuration_update_request& req)
+{
+  logger.info("du={}: Handling IABUPConfigurationUpdate (ul_up_tnl_info_items={} addr_pairs={})",
+              cfg.du_index,
+              req.ul_up_tnl_info_to_update_list.size(),
+              req.ul_up_tnl_address_to_update_list.size());
+  du_ul_up_tnl_updates = req.ul_up_tnl_info_to_update_list;
+  f1ap_iab_up_configuration_update_response resp{};
+  resp.success = true;
+  return resp;
+}
+
+void du_processor_impl::handle_miab_f1_setup_outcome_notification(
+    const f1ap_miab_f1_setup_outcome_notification& notif)
+{
+  logger.info("du={}: Recorded MIABF1SetupOutcomeNotification (success={} mapped_cells={})",
+              cfg.du_index,
+              notif.success,
+              notif.activated_cells_map_list.size());
+  last_miab_f1_setup_outcome = notif;
+}
+
+async_task<bool> du_processor_impl::configure_iab_stage1_node(cu_cp_ue_index_t                  ue_index,
+                                                              bool                              is_mobile_iab,
+                                                              std::optional<rrc_iab_other_info> other_info)
+{
+  const std::optional<uint16_t> allocated_bap = allocate_stage1_bap_address(ue_index);
+  if (not allocated_bap.has_value()) {
+    return launch_no_op_task(false);
+  }
+  return launch_async<iab_stage1_config_routine>(ue_index,
+                                                 is_mobile_iab,
+                                                 std::move(other_info),
+                                                 *allocated_bap,
+                                                 cfg.default_bap_address,
+                                                 cfg.f1_ip_pool_prefix,
+                                                 *f1ap,
+                                                 *f1ap,
+                                                 ue_mng,
+                                                 logger);
 }
 
 cu_cp_metrics_report::du_info du_processor_impl::handle_du_metrics_report_request() const

@@ -34,6 +34,9 @@ struct du_repository_config {
   f1ap_configuration                                  f1ap;
   /// Coarse UE location to TAC mappings, one entry per NTN cell.
   std::vector<ntn_cell_location_mapping> ntn_location_mappings;
+  /// Stage-1 IAB donor BAP address and F1 IP pool prefix forwarded to DU processors.
+  uint16_t    default_bap_address = 0x001;
+  std::string f1_ip_pool_prefix   = "10.53.3.";
 };
 
 /// DU processor repository dependencies.
