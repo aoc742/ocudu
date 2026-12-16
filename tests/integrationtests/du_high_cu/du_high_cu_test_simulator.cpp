@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "du_high_cu_test_simulator.h"
+#include "ocudu/asn1/ngap/ngap_pdu_contents.h"
 #include "tests/test_doubles/du/test_du_high_worker_manager.h"
 #include "tests/test_doubles/f1ap/f1ap_test_message_validators.h"
 #include "tests/test_doubles/mac/mac_test_messages.h"
@@ -77,6 +78,12 @@ du_high_cu_test_simulator::du_high_cu_test_simulator(const du_high_cu_cp_test_si
   ocucp::cu_cp_configuration cu_cfg;
   cu_cfg.ngap.amfs.push_back(
       ocucp::cu_cp_configuration::amf_configuration{{{7, {{plmn_identity::test_value(), {{slice_service_type{1}}}}}}}});
+  if (cfg.cu_cp_iab.has_value()) {
+    cu_cfg.iab                         = *cfg.cu_cp_iab;
+    cu_cfg.admission.max_nof_dus       = std::max<unsigned>(cu_cfg.admission.max_nof_dus, 8U);
+    cu_cfg.rrc.rrc_procedure_guard_time_ms = std::chrono::milliseconds{5000};
+    cu_cfg.f1ap.proc_timeout           = std::chrono::milliseconds{5000};
+  }
 
   std::vector<ocucp::n2_connection_client*> n2_gws;
   n2_gws.push_back(&n2_gw);
@@ -92,13 +99,41 @@ du_high_cu_test_simulator::du_high_cu_test_simulator(const du_high_cu_cp_test_si
   // Instantiate CU-CP.
   cu_cp_inst = create_cu_cp(cu_cfg, cu_deps);
 
-  // Start CU-CP.
-  cu_cp_inst->start();
+  ocucp::ngap_message ng_resp = ocucp::generate_ng_setup_response();
+  if (cfg.cu_cp_iab.has_value() and cfg.cu_cp_iab->enabled) {
+    auto& asn1_ng                  = ng_resp.pdu.successful_outcome().value.ng_setup_resp();
+    asn1_ng->iab_supported_present = true;
+    asn1_ng->iab_supported         = asn1::ngap::iab_supported_opts::true_value;
+    if (cfg.cu_cp_iab->mobile_iab_enabled) {
+      asn1_ng->mobile_iab_supported_present = true;
+      asn1_ng->mobile_iab_supported         = asn1::ngap::mobile_iab_supported_opts::true_value;
+    }
+  }
 
-  // Connect AMF by injecting a ng_setup_response
-  cu_cp_inst->get_ng_handler()
-      .get_ngap_message_handler(uint_to_cu_cp_amf_index(0))
-      ->handle_message(ocucp::generate_ng_setup_response());
+  struct startup_n2_handler_t : public ocucp::ngap_message_handler {
+    ocucp::cu_cp*              cu_cp_ptr = nullptr;
+    task_executor*             exec      = nullptr;
+    const ocucp::ngap_message* resp      = nullptr;
+    bool                       sent      = false;
+
+    void handle_message(const ocucp::ngap_message&) override
+    {
+      if (not sent) {
+        sent = true;
+        (void)exec->defer([cu = cu_cp_ptr, r = *resp]() {
+          cu->get_ng_handler().get_ngap_message_handler(uint_to_cu_cp_amf_index(0))->handle_message(r);
+        });
+      }
+    }
+  } startup_n2_handler;
+  startup_n2_handler.cu_cp_ptr = cu_cp_inst.get();
+  startup_n2_handler.exec      = workers.cu_cp_exec;
+  startup_n2_handler.resp      = &ng_resp;
+  n2_gw.attach_handler(&startup_n2_handler);
+
+  // Start CU-CP (blocks until initial NGSetup completes).
+  cu_cp_inst->start();
+  n2_gw.attach_handler(nullptr);
 
   // Connect F1-C to CU-CP.
   f1c_gw.attach_cu_cp_du_repo(cu_cp_inst->get_f1c_handler());
@@ -111,6 +146,13 @@ du_high_cu_test_simulator::~du_high_cu_test_simulator()
   for (auto& du : dus) {
     du->du_high_inst->stop();
   }
+  if (cu_cp_inst) {
+    cu_cp_inst->stop();
+  }
+  dus.clear();
+  cu_cp_inst.reset();
+  timer_ctrl.reset();
+  broker.reset();
 
   workers.stop();
 }
@@ -148,6 +190,9 @@ void du_high_cu_test_simulator::start_dus()
     du_hi_cfg.ran.gnb_du_name             = fmt::format("ocudu{}", du_idx + 1);
     du_hi_cfg.ran.gnb_du_id               = static_cast<gnb_du_id_t>(du_idx + 1);
     du_hi_cfg.ran.cells                   = cfg.dus[du_idx];
+    if (du_idx < cfg.du_iab_cfgs.size()) {
+      du_hi_cfg.ran.iab = cfg.du_iab_cfgs[du_idx];
+    }
     du_hi_cfg.ran.sched_cfg               = config_helpers::make_default_scheduler_expert_config();
     // Real-time timers expire before the CU-CP responds when the test runs under valgrind.
     du_hi_cfg.f1ap.f1_setup_response_timeout = std::chrono::seconds{60};

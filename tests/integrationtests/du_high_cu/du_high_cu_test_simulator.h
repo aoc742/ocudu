@@ -10,6 +10,7 @@
 #include "tests/test_doubles/mac/dummy_mac_result_notifier.h"
 #include "tests/test_doubles/mac/dummy_phy_cell_operation_controller.h"
 #include "tests/unittests/ngap/test_helpers.h"
+#include "ocudu/cu_cp/cu_cp_configuration.h"
 #include "ocudu/du/du_high/du_high.h"
 #include "ocudu/du/du_high/du_high_configuration.h"
 #include "ocudu/ran/rnti.h"
@@ -44,6 +45,8 @@ public:
 
 struct du_high_cu_cp_test_simulator_config {
   std::vector<std::vector<odu::du_cell_config>> dus;
+  std::optional<ocucp::cu_cp_iab_config>        cu_cp_iab;
+  std::vector<odu::du_iab_config>               du_iab_cfgs;
 };
 
 class du_high_cu_test_simulator

@@ -2643,7 +2643,7 @@ static void configure_cli11_redcap_args(CLI::App& app, du_high_unit_redcap_confi
       ->capture_default_str();
 }
 
-static void configure_cli11_iab_args(CLI::App& app, du_high_unit_iab_config& config)
+static void configure_cli11_cell_iab_args(CLI::App& app, du_high_unit_cell_iab_config& config)
 {
   add_option(app, "--iab_support", config.iab_support, "Broadcast SIB1 iab-Support-r16 when not barred")
       ->capture_default_str();
@@ -2884,7 +2884,7 @@ static void configure_cli11_common_cell_args(CLI::App& app, du_high_unit_base_ce
   configure_cli11_redcap_args(*redcap_subcmd, cell_params.redcap_cfg);
 
   CLI::App* iab_subcmd = add_subcommand(app, "iab", "IAB / Mobile-IAB SIB1 parameters");
-  configure_cli11_iab_args(*iab_subcmd, cell_params.iab_cfg);
+  configure_cli11_cell_iab_args(*iab_subcmd, cell_params.iab_cfg);
 }
 
 static void configure_cli11_cells_args(CLI::App& app, du_high_unit_cell_config& cell_params)
@@ -3165,6 +3165,31 @@ static void configure_cli11_custom_freq_band_args(CLI::App& app, du_high_unit_cu
   add_option(app, "--ntn", cfg.ntn, "Non-Terrestrial Network band");
 }
 
+static void configure_cli11_du_iab_args(CLI::App& app, du_high_unit_iab_config& iab_params)
+{
+  add_option(app, "--du_role", iab_params.du_role, "DU IAB role {access_du, donor_du, iab_du, miab_du}")
+      ->capture_default_str()
+      ->check(CLI::IsMember({"access_du", "donor_du", "iab_du", "miab_du"}));
+  add_option(app, "--bap_address", iab_params.bap_address, "10-bit BAP address for this DU (1..1023)")
+      ->capture_default_str()
+      ->range(1, 1023);
+  add_option(app,
+             "--bap_tun_ifname",
+             iab_params.bap_tun_ifname,
+             "Linux TUN interface name for Donor-DU IP<->BAP adaptation")
+      ->capture_default_str();
+  add_option(app,
+             "--bap_tun_ip_cidr",
+             iab_params.bap_tun_ip_cidr,
+             "IPv4/CIDR address configured on the Donor-DU BAP TUN interface")
+      ->capture_default_str();
+  add_option(app,
+             "--iab_tnl_ipv4_pool_prefix",
+             iab_params.iab_tnl_ipv4_pool_prefix,
+             "Dotted IPv4 prefix for IAB TNL address pool allocation")
+      ->capture_default_str();
+}
+
 void ocudu::configure_cli11_with_du_high_config_schema(CLI::App& app, du_high_parsed_config& parsed_cfg)
 {
   add_option(app, "--gnb_id", parsed_cfg.config.gnb_id.id, "gNodeB identifier")->capture_default_str();
@@ -3255,6 +3280,10 @@ void ocudu::configure_cli11_with_du_high_config_schema(CLI::App& app, du_high_pa
   // Test mode section.
   CLI::App* test_mode_subcmd = add_subcommand(app, "test_mode", "Test mode configuration")->configurable();
   configure_cli11_test_mode_args(*test_mode_subcmd, parsed_cfg.config.test_mode_cfg);
+
+  // DU-level IAB / Mobile-IAB section.
+  CLI::App* du_iab_subcmd = add_subcommand(app, "iab", "DU-level IAB / Mobile-IAB configuration")->configurable();
+  configure_cli11_du_iab_args(*du_iab_subcmd, parsed_cfg.config.iab);
 }
 
 /// \brief Returns the identifier of the cell reference beam holding the given coordinates.

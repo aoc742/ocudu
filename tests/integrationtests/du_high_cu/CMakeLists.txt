@@ -25,3 +25,25 @@ target_link_libraries(cu_du_test ocudu_cu_cp
         ocudu_gtest_main)
 target_include_directories(cu_du_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(cu_du_test)
+
+add_executable(du_high_cu_iab_routing_test du_high_cu_iab_routing_test.cpp du_high_cu_test_simulator.cpp)
+target_link_libraries(du_high_cu_iab_routing_test ocudu_cu_cp
+        ocudu_du_high
+        du_high_worker_manager
+        ocudu_f1ap_cu
+        mac_test_doubles
+        f1ap_test_doubles
+        du_test_doubles
+        cu_cp_test_helpers
+        rrc_test_doubles
+        ocudu_rrc
+        ocudu_support
+        ocudulog
+        ngap_test_helpers
+        f1ap_asn1
+        ngap_asn1
+        rrc_nr_asn1
+        gtest
+        ocudu_gtest_main)
+target_include_directories(du_high_cu_iab_routing_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(du_high_cu_iab_routing_test)

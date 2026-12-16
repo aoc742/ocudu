@@ -10,6 +10,7 @@
 #include "ocudu/ran/nr_cgi.h"
 #include "ocudu/ran/pdcp/pdcp_t_reordering.h"
 #include "ocudu/rlc/rlc_config.h"
+#include <arpa/inet.h>
 #include <map>
 #include <set>
 #include <sstream>
@@ -857,6 +858,34 @@ static bool validate_ntn_location_mapping_appconfig(const cu_cp_unit_config& con
   return true;
 }
 
+static bool validate_cu_cp_iab_appconfig(const cu_cp_unit_iab_config& config)
+{
+  if (!config.enabled) {
+    return true;
+  }
+
+  if (config.default_bap_address < 1U || config.default_bap_address > 1023U) {
+    fmt::print("Invalid cu_cp.iab.default_bap_address={}. Expected value in [1..1023].\n", config.default_bap_address);
+    return false;
+  }
+
+  if (config.f1_ip_pool_prefix.empty() || config.f1_ip_pool_prefix.back() != '.') {
+    fmt::print("Invalid cu_cp.iab.f1_ip_pool_prefix='{}'. Expected dotted IPv4 prefix (e.g. 10.53.3.).\n",
+               config.f1_ip_pool_prefix);
+    return false;
+  }
+  struct in_addr    addr{};
+  const std::string probe_ip = config.f1_ip_pool_prefix + "1";
+  if (::inet_pton(AF_INET, probe_ip.c_str(), &addr) != 1) {
+    fmt::print("Invalid cu_cp.iab.f1_ip_pool_prefix='{}'. '{}' is not a valid IPv4 address.\n",
+               config.f1_ip_pool_prefix,
+               probe_ip);
+    return false;
+  }
+
+  return true;
+}
+
 static bool validate_cu_cp_appconfig(const gnb_id_t gnb_id, const cu_cp_unit_config& config)
 {
   // validate AMF config
@@ -904,6 +933,10 @@ static bool validate_cu_cp_appconfig(const gnb_id_t gnb_id, const cu_cp_unit_con
   }
 
   if (!validate_cells_appconfig(gnb_id, config.cells_cfg)) {
+    return false;
+  }
+
+  if (!validate_cu_cp_iab_appconfig(config.iab)) {
     return false;
   }
 

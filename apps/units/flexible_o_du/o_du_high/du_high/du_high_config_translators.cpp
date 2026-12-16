@@ -1637,6 +1637,34 @@ generate_ntn_configuration(const du_high_unit_config& du_high_unit_cfg)
   return ntn;
 }
 
+static odu::du_iab_role parse_du_iab_role(const std::string& role)
+{
+  if (role == "donor_du") {
+    return odu::du_iab_role::donor_du;
+  }
+  if (role == "iab_du") {
+    return odu::du_iab_role::iab_du;
+  }
+  if (role == "miab_du") {
+    return odu::du_iab_role::miab_du;
+  }
+  if (role == "access_du") {
+    return odu::du_iab_role::access_du;
+  }
+  report_error("Invalid du_role={}\n", role);
+}
+
+static odu::du_iab_config generate_du_iab_config(const du_high_unit_iab_config& cfg)
+{
+  odu::du_iab_config out;
+  out.role                     = parse_du_iab_role(cfg.du_role);
+  out.bap_address              = cfg.bap_address;
+  out.bap_tun_ifname           = cfg.bap_tun_ifname;
+  out.bap_tun_ip_cidr          = cfg.bap_tun_ip_cidr;
+  out.iab_tnl_ipv4_pool_prefix = cfg.iab_tnl_ipv4_pool_prefix;
+  return out;
+}
+
 odu::du_high_configuration ocudu::generate_du_high_config(const du_high_unit_config& du_high_unit_cfg)
 {
   return odu::du_high_configuration{
@@ -1657,7 +1685,8 @@ odu::du_high_configuration ocudu::generate_du_high_config(const du_high_unit_con
                                      .srbs        = generate_du_srb_config(du_high_unit_cfg),
                                      .qos         = generate_du_qos_config(du_high_unit_cfg),
                                      .mac_cfg     = generate_mac_expert_config(du_high_unit_cfg),
-                                     .sched_cfg   = generate_scheduler_expert_config(du_high_unit_cfg)},
+                                     .sched_cfg   = generate_scheduler_expert_config(du_high_unit_cfg),
+                                     .iab         = generate_du_iab_config(du_high_unit_cfg.iab)},
       .f1ap =
           odu::du_high_configuration::f1ap_config{
               .retry_tnl_connection      = du_high_unit_cfg.retry_f1c_connection,

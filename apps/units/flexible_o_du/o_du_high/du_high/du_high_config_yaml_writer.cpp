@@ -1244,6 +1244,17 @@ static YAML::Node build_du_high_testmode_section(const du_high_unit_test_mode_co
   return node;
 }
 
+static YAML::Node build_du_high_iab_section(const du_high_unit_iab_config& config)
+{
+  YAML::Node node;
+  node["du_role"]                  = config.du_role;
+  node["bap_address"]              = config.bap_address;
+  node["bap_tun_ifname"]           = config.bap_tun_ifname;
+  node["bap_tun_ip_cidr"]          = config.bap_tun_ip_cidr;
+  node["iab_tnl_ipv4_pool_prefix"] = config.iab_tnl_ipv4_pool_prefix;
+  return node;
+}
+
 void ocudu::fill_du_high_config_in_yaml_schema(YAML::Node& node, const du_high_parsed_config& parsed_cfg)
 {
   const du_high_unit_config& config = parsed_cfg.config;
@@ -1272,4 +1283,5 @@ void ocudu::fill_du_high_config_in_yaml_schema(YAML::Node& node, const du_high_p
   build_du_high_cells_section(node, config.cells_cfg);
   build_du_high_srb_section(node, config.srb_cfg);
   fill_ntn_satellites_in_yaml_schema(node, config.ntn_satellites);
+  node["iab"] = build_du_high_iab_section(config.iab);
 }

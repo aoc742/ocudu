@@ -1383,7 +1383,7 @@ struct du_high_unit_redcap_config {
 };
 
 /// IAB / Mobile-IAB (Rel-16..18) SIB1 broadcast configuration for a cell.
-struct du_high_unit_iab_config {
+struct du_high_unit_cell_iab_config {
   bool iab_support        = false;
   bool mobile_iab_support = false;
   bool iab_barred         = false;
@@ -1503,7 +1503,7 @@ struct du_high_unit_base_cell_config {
   /// RedCap configuration.
   du_high_unit_redcap_config redcap_cfg;
   /// IAB / Mobile-IAB configuration.
-  du_high_unit_iab_config iab_cfg;
+  du_high_unit_cell_iab_config iab_cfg;
 };
 
 struct du_high_unit_test_mode_ue_config {
@@ -1761,6 +1761,20 @@ struct du_high_unit_rlc_config {
   std::size_t pdu_recycler_size           = 524288;
 };
 
+/// DU-level IAB / Mobile-IAB BAP adaptation and backhaul TNL configuration.
+struct du_high_unit_iab_config {
+  /// DU IAB role: {"access_du", "donor_du", "iab_du", "miab_du"}.
+  std::string du_role = "access_du";
+  /// 10-bit BAP address for this DU (1..1023).
+  uint16_t bap_address = 0x001;
+  /// Linux TUN interface name for Donor-DU IP<->BAP adaptation.
+  std::string bap_tun_ifname = "ocudubap0";
+  /// IPv4/CIDR address configured on the Donor-DU BAP TUN interface.
+  std::string bap_tun_ip_cidr = "10.53.3.1/24";
+  /// Dotted IPv4 prefix for IAB TNL address pool allocation.
+  std::string iab_tnl_ipv4_pool_prefix = "10.53.3.";
+};
+
 /// DU high configuration.
 struct du_high_unit_config {
   bool warn_on_drop = false;
@@ -1768,6 +1782,8 @@ struct du_high_unit_config {
   gnb_id_t gnb_id = {411, 22};
   /// DU identifier.
   gnb_du_id_t gnb_du_id = gnb_du_id_t::min;
+  /// DU-level IAB / Mobile-IAB configuration.
+  du_high_unit_iab_config iab;
   /// PCAPs.
   du_high_unit_pcap_config pcaps;
   /// Metrics.
