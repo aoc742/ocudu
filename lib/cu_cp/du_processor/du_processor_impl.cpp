@@ -1162,6 +1162,14 @@ async_task<bool> du_processor_impl::configure_iab_stage1_node(cu_cp_ue_index_t  
     const uint16_t donor_bap = iab_topo_mng->donor_bap_address();
     const uint16_t parent_bap =
         iab_topo_mng->find_bap_by_du_index(cfg.du_index).value_or(donor_bap);
+    // 3GPP TS 38.473 §8.14.1: Proc 34 (IABTNLAddressRequest) terminates at the IAB-donor-DU, while UE-associated
+    // BH-RLC configuration (f1ap_ue_ctxt_mng) runs on the serving parent DU.
+    f1ap_interface_management_handler* donor_f1ap_if_mng = f1ap.get();
+    if (donor_f1ap_lookup) {
+      if (f1ap_interface_management_handler* resolved = donor_f1ap_lookup(); resolved != nullptr) {
+        donor_f1ap_if_mng = resolved;
+      }
+    }
     return launch_async<iab_integration_routine>(ue_index,
                                                  cfg.du_index,
                                                  is_mobile_iab,
@@ -1170,7 +1178,7 @@ async_task<bool> du_processor_impl::configure_iab_stage1_node(cu_cp_ue_index_t  
                                                  parent_bap,
                                                  donor_bap,
                                                  cfg.f1_ip_pool_prefix,
-                                                 *f1ap,
+                                                 *donor_f1ap_if_mng,
                                                  *f1ap,
                                                  ue_mng,
                                                  iab_topo_mng,

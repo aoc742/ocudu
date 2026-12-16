@@ -85,11 +85,16 @@ public:
                                              bool                              is_mobile_iab,
                                              std::optional<rrc_iab_other_info> other_info) override;
 
+  using donor_f1ap_if_lookup_fn = std::function<f1ap_interface_management_handler*()>;
+
   /// Attaches the CU-CP-wide dynamic IAB topology manager and route-dirty notification callback.
-  void attach_iab_topology_manager(iab_topology_manager* topo_mng_, std::function<void()> on_routes_dirty_)
+  void attach_iab_topology_manager(iab_topology_manager*   topo_mng_,
+                                   std::function<void()>   on_routes_dirty_,
+                                   donor_f1ap_if_lookup_fn donor_f1ap_lookup_ = {})
   {
     iab_topo_mng        = topo_mng_;
     on_iab_routes_dirty = std::move(on_routes_dirty_);
+    donor_f1ap_lookup   = std::move(donor_f1ap_lookup_);
   }
 
 private:
@@ -196,8 +201,9 @@ private:
   std::vector<f1ap_ul_up_tnl_info_to_update_item>        du_ul_up_tnl_updates;
   std::optional<f1ap_miab_f1_setup_outcome_notification> last_miab_f1_setup_outcome;
 
-  iab_topology_manager* iab_topo_mng = nullptr;
-  std::function<void()> on_iab_routes_dirty;
+  iab_topology_manager*   iab_topo_mng = nullptr;
+  std::function<void()>   on_iab_routes_dirty;
+  donor_f1ap_if_lookup_fn donor_f1ap_lookup;
 
   /// Components.
   std::unique_ptr<f1ap_cu> f1ap;

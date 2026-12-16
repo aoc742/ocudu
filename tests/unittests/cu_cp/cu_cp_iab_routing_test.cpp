@@ -26,6 +26,7 @@
 #include "ocudu/e1ap/common/e1ap_message.h"
 #include "ocudu/f1ap/f1ap_message.h"
 #include "ocudu/ngap/ngap_message.h"
+#include "ocudu/security/security.h"
 #include "ocudu/support/executors/task_worker.h"
 #include <gtest/gtest.h>
 #include <set>
@@ -251,7 +252,8 @@ public:
                             gnb_du_ue_f1ap_id_t        du_ue_id,
                             rnti_t                     crnti,
                             amf_ue_id_t                amf_ue_id,
-                            uint32_t                   allocated_ipv4_u32)
+                            uint32_t                   allocated_ipv4_u32,
+                            std::optional<size_t>      proc34_du_slot = std::nullopt)
   {
     f1ap_message init_ul = test_helpers::generate_init_ul_rrc_message_transfer(du_ue_id, crnti);
     init_ul.pdu.init_msg().value.init_ul_rrc_msg_transfer()->nr_cgi = cgi_to_asn1(cgi);
@@ -312,8 +314,9 @@ public:
     ASSERT_TRUE(wait_f1ap_tx(du_slot, f1ap_pdu));
     ASSERT_TRUE(test_helpers::is_valid_dl_rrc_message_transfer(f1ap_pdu));
 
-    // Proc 34 IABTNLAddressRequest.
-    ASSERT_TRUE(wait_f1ap_tx(du_slot, f1ap_pdu));
+    // Proc 34 IABTNLAddressRequest terminates on the Donor-DU (proc34_du_slot), not on intermediate parent DUs.
+    const size_t proc34_slot = proc34_du_slot.value_or(du_slot);
+    ASSERT_TRUE(wait_f1ap_tx(proc34_slot, f1ap_pdu));
     ASSERT_EQ(f1ap_pdu.pdu.init_msg().value.type().value,
               asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::iab_tnl_address_request);
     {
@@ -330,7 +333,7 @@ public:
       auto& asn_resp           = tnl_resp_pdu.pdu.successful_outcome().value.iab_tnl_address_resp();
       asn_resp->transaction_id = f1ap_pdu.pdu.init_msg().value.iab_tnl_address_request()->transaction_id;
       fill_asn1_iab_tnl_address_response(*asn_resp, resp_data);
-      dus[du_slot]->push_ul_pdu(tnl_resp_pdu);
+      dus[proc34_slot]->push_ul_pdu(tnl_resp_pdu);
     }
 
     // UEContextModificationRequest (BH-RLC setup).
@@ -800,13 +803,14 @@ TEST(cu_cp_iab_routing_test, live_cu_cp_dispatches_proc32_only_to_bap_capable_du
       return env.cu_cp->get_iab_topology_manager()->find_committed_plan(0x002U) != nullptr;
     }));
 
-    // Hop-2 IAB-MT (bap=0x003, IP=10.53.3.11) attaches via Hop-1 DU.
+    // Hop-2 IAB-MT (bap=0x003, IP=10.53.3.11) attaches via Hop-1 DU, while Proc 34 goes to Donor-DU.
     env.attach_iab_mt_stage1(hop1_slot,
                              nr_cell_global_id_t{hop1_cell.plmn_id, hop1_cell.nci},
                              int_to_gnb_du_ue_f1ap_id(20),
                              to_rnti(0x4602),
                              uint_to_amf_ue_id(101),
-                             ipv4_u32(10, 53, 3, 11));
+                             ipv4_u32(10, 53, 3, 11),
+                             donor_slot);
 
     // Donor receives Proc 32 for Hop-2 (bap=3, next_hop=2, IP=10.53.3.11).
     ASSERT_TRUE(env.wait_f1ap_tx(donor_slot, pdu));
@@ -1058,4 +1062,392 @@ TEST(cu_cp_iab_routing_test, fallback_ipv4_pool_exhaustion_returns_nullopt_witho
     EXPECT_FALSE(env.wait_f1ap_tx(donor_slot, unexpected_rrc, std::chrono::milliseconds{100}));
     EXPECT_EQ(topo->find_node(0x002U), nullptr);
   }
+}
+
+TEST(cu_cp_iab_routing_test, migrate_iab_mt_parent_preserves_subtree_and_prevents_old_ue_removal_drop)
+{
+  iab_topology_manager topo(0x001U, "10.53.3.");
+  const uint32_t       donor_ip  = ipv4_u32(10, 53, 3, 1);
+  const uint32_t       p_a_ip    = ipv4_u32(10, 53, 3, 10);
+  const uint32_t       p_b_ip    = ipv4_u32(10, 53, 3, 11);
+  const uint32_t       iab2_ip   = ipv4_u32(10, 53, 3, 12);
+  const uint32_t       child3_ip = ipv4_u32(10, 53, 3, 13);
+
+  ASSERT_TRUE(topo.register_donor_du(uint_to_cu_cp_du_index(0), int_to_gnb_du_id(0x11), 0x001U, {&donor_ip, 1}, true));
+  ASSERT_TRUE(topo.register_iab_mt(
+      uint_to_ue_index(1), uint_to_cu_cp_du_index(0), 0x002U, 0x001U, false, {&p_a_ip, 1}, {}, 1U));
+  EXPECT_TRUE(topo.bind_child_iab_du(uint_to_cu_cp_du_index(1), int_to_gnb_du_id(0x22), 0x002U, {&p_a_ip, 1}).matched);
+  ASSERT_TRUE(topo.register_iab_mt(
+      uint_to_ue_index(2), uint_to_cu_cp_du_index(0), 0x004U, 0x001U, false, {&p_b_ip, 1}, {}, 1U));
+  EXPECT_TRUE(topo.bind_child_iab_du(uint_to_cu_cp_du_index(2), int_to_gnb_du_id(0x44), 0x004U, {&p_b_ip, 1}).matched);
+
+  // Register Hop-2 IAB2 (bap=0x003, ue=3) under Parent A (0x002), and Hop-3 child (bap=0x005, ue=4) under IAB2 (0x003).
+  ASSERT_TRUE(topo.register_iab_mt(
+      uint_to_ue_index(3), uint_to_cu_cp_du_index(1), 0x003U, 0x002U, true, {&iab2_ip, 1}, {}, 1U));
+  EXPECT_TRUE(topo.bind_child_iab_du(uint_to_cu_cp_du_index(3), int_to_gnb_du_id(0x33), 0x003U, {&iab2_ip, 1}).matched);
+  ASSERT_TRUE(topo.register_iab_mt(
+      uint_to_ue_index(4), uint_to_cu_cp_du_index(3), 0x005U, 0x003U, false, {&child3_ip, 1}, {}, 1U));
+
+  const iab_route_calculation_result before = iab_route_calculator::calculate(topo.snapshot(), 4U);
+  EXPECT_TRUE(has_route_entry(before.node_plans.at(0x001U), 0x003U, 0U, 0x002U));
+  EXPECT_TRUE(has_route_entry(before.node_plans.at(0x001U), 0x005U, 0U, 0x002U));
+
+  // Migrate IAB2 (old_ue=3 -> new_ue=30) to Parent B (du=2, bap=0x004).
+  ASSERT_TRUE(topo.migrate_iab_mt_parent(
+      uint_to_ue_index(3), uint_to_ue_index(30), uint_to_cu_cp_du_index(2), 0x004U, 1U));
+
+  // Removing old_ue=3 must now be a safe no-op that preserves 0x003, its DU, TNL IP, and child 0x005.
+  EXPECT_FALSE(topo.on_ue_removed(uint_to_ue_index(3)));
+  const iab_node_record* iab2 = topo.find_node(0x003U);
+  ASSERT_NE(iab2, nullptr);
+  EXPECT_EQ(iab2->mt_ue_index, uint_to_ue_index(30));
+  EXPECT_EQ(iab2->parent_du_index, uint_to_cu_cp_du_index(2));
+  EXPECT_EQ(iab2->parent_bap_address, 0x004U);
+  EXPECT_EQ(iab2->du_index, uint_to_cu_cp_du_index(3));
+  EXPECT_EQ(iab2->tnl_ipv4_addrs, (std::vector<uint32_t>{iab2_ip}));
+  ASSERT_NE(topo.find_node(0x005U), nullptr);
+  EXPECT_EQ(topo.find_bap_by_ue_index(uint_to_ue_index(30)), 0x003U);
+  EXPECT_FALSE(topo.find_bap_by_ue_index(uint_to_ue_index(3)).has_value());
+
+  const iab_route_calculation_result after = iab_route_calculator::calculate(topo.snapshot(), 4U);
+  EXPECT_TRUE(has_route_entry(after.node_plans.at(0x001U), 0x003U, 0U, 0x004U));
+  EXPECT_TRUE(has_route_entry(after.node_plans.at(0x001U), 0x005U, 0U, 0x004U));
+  EXPECT_FALSE(has_route_entry(after.node_plans.at(0x001U), 0x003U, 0U, 0x002U));
+  EXPECT_TRUE(has_transit_map_entry(after.node_plans.at(0x004U), 0x001U, 1U, 0x003U, 1U));
+  EXPECT_TRUE(has_transit_map_entry(after.node_plans.at(0x003U), 0x004U, 1U, 0x005U, 1U));
+}
+
+TEST(cu_cp_iab_routing_test, live_intra_cu_inter_du_iab_mt_handover_migrates_parent_and_updates_routes)
+{
+  live_iab_routing_env                env;
+  test_helpers::served_cell_item_info donor_cell;
+  f1ap_message                        f1_resp;
+  const size_t donor_slot =
+      env.connect_du(int_to_gnb_du_id(0x11), donor_cell, /*bap_addr=*/0x001U, "10.53.3.1", f1_resp);
+
+  auto ack_pending_proc32 = [&](size_t slot) {
+    f1ap_message pdu;
+    while (env.wait_f1ap_tx(slot, pdu, std::chrono::milliseconds{150})) {
+      if (pdu.pdu.type().value == asn1::f1ap::f1ap_pdu_c::types_opts::init_msg &&
+          pdu.pdu.init_msg().value.type().value == asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::bap_map_cfg) {
+        env.dus[slot]->push_ul_pdu(make_bap_mapping_ack(pdu.pdu.init_msg().value.bap_map_cfg()->transaction_id));
+      } else {
+        break;
+      }
+    }
+  };
+
+  // Attach Parent A IAB-MT (bap=0x002) and connect Parent A DU.
+  env.attach_iab_mt_stage1(donor_slot,
+                           nr_cell_global_id_t{donor_cell.plmn_id, donor_cell.nci},
+                           int_to_gnb_du_ue_f1ap_id(10),
+                           to_rnti(0x4601),
+                           uint_to_amf_ue_id(100),
+                           ipv4_u32(10, 53, 3, 10));
+  ack_pending_proc32(donor_slot);
+
+  test_helpers::served_cell_item_info hop1a_cell;
+  hop1a_cell.nci = nr_cell_identity::create(gnb_id_t{411, 22}, 1U).value();
+  hop1a_cell.pci = 1;
+  f1ap_message hop1a_resp;
+  const size_t hop1a_slot =
+      env.connect_du(int_to_gnb_du_id(0x22), hop1a_cell, /*bap_addr=*/0x002U, "10.53.3.10", hop1a_resp);
+  ack_pending_proc32(hop1a_slot);
+
+  // Attach Parent B IAB-MT (bap=0x003) and connect Parent B DU.
+  env.attach_iab_mt_stage1(donor_slot,
+                           nr_cell_global_id_t{donor_cell.plmn_id, donor_cell.nci},
+                           int_to_gnb_du_ue_f1ap_id(11),
+                           to_rnti(0x4602),
+                           uint_to_amf_ue_id(101),
+                           ipv4_u32(10, 53, 3, 11));
+  ack_pending_proc32(donor_slot);
+
+  test_helpers::served_cell_item_info hop1b_cell;
+  hop1b_cell.nci = nr_cell_identity::create(gnb_id_t{411, 22}, 2U).value();
+  hop1b_cell.pci = 2;
+  f1ap_message hop1b_resp;
+  const size_t hop1b_slot =
+      env.connect_du(int_to_gnb_du_id(0x33), hop1b_cell, /*bap_addr=*/0x003U, "10.53.3.11", hop1b_resp);
+  ack_pending_proc32(donor_slot);
+  ack_pending_proc32(hop1a_slot);
+  ack_pending_proc32(hop1b_slot);
+
+  // Attach mobile IAB-MT (bap=0x004) under Parent A (0x002) with 0 DRBs (Proc 34 goes to Donor-DU).
+  env.attach_iab_mt_stage1(hop1a_slot,
+                           nr_cell_global_id_t{hop1a_cell.plmn_id, hop1a_cell.nci},
+                           int_to_gnb_du_ue_f1ap_id(20),
+                           to_rnti(0x4603),
+                           uint_to_amf_ue_id(102),
+                           ipv4_u32(10, 53, 3, 12),
+                           donor_slot);
+  ack_pending_proc32(donor_slot);
+  ack_pending_proc32(hop1a_slot);
+  ack_pending_proc32(hop1b_slot);
+
+  iab_topology_manager* topo = env.cu_cp->get_iab_topology_manager();
+  ASSERT_NE(topo, nullptr);
+  ASSERT_NE(topo->find_node(0x004U), nullptr);
+  EXPECT_EQ(topo->find_node(0x004U)->parent_bap_address, 0x002U);
+
+  // Trigger intra-CU inter-DU handover of mobile IAB-MT (PCI 1 -> PCI 2).
+  ASSERT_TRUE(env.cu_cp->get_mobility_command_handler().trigger_handover(
+      hop1a_cell.pci, to_rnti(0x4603), hop1b_cell.pci, plmn_identity::test_value(), 7));
+
+  // Source DU receives gNB-DU Configuration Query (UEContextModificationRequest with empty change set).
+  f1ap_message src_pdu;
+  ASSERT_TRUE(env.wait_f1ap_tx(hop1a_slot, src_pdu));
+  ASSERT_EQ(src_pdu.pdu.init_msg().value.type().value,
+            asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::ue_context_mod_request);
+  {
+    const auto& mod_req = src_pdu.pdu.init_msg().value.ue_context_mod_request();
+    env.dus[hop1a_slot]->push_ul_pdu(test_helpers::generate_ue_context_modification_response(
+        int_to_gnb_du_ue_f1ap_id(mod_req->gnb_du_ue_f1ap_id),
+        int_to_gnb_cu_ue_f1ap_id(mod_req->gnb_cu_ue_f1ap_id),
+        to_rnti(0x4603),
+        {},
+        {},
+        generate_container_with_cell_group_config()));
+  }
+
+  // Target DU (Parent B) receives UEContextSetupRequest carrying BAP address 0x004 and BH-RLC channel 1.
+  f1ap_message tgt_setup;
+  ASSERT_TRUE(env.wait_f1ap_tx(hop1b_slot, tgt_setup));
+  ASSERT_EQ(tgt_setup.pdu.init_msg().value.type().value,
+            asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::ue_context_setup_request);
+  const auto& asn_setup = tgt_setup.pdu.init_msg().value.ue_context_setup_request();
+  EXPECT_TRUE(asn_setup->bh_chs_to_be_setup_list_present);
+  ASSERT_EQ(asn_setup->bh_chs_to_be_setup_list.size(), 1U);
+
+  const gnb_cu_ue_f1ap_id_t tgt_cu_id = int_to_gnb_cu_ue_f1ap_id(asn_setup->gnb_cu_ue_f1ap_id);
+  const gnb_du_ue_f1ap_id_t tgt_du_id = int_to_gnb_du_ue_f1ap_id(30);
+  const byte_buffer tgt_ho_cell_group_cfg =
+      make_byte_buffer(
+          "5c04c00604b0701f00811a0f020001273b8c02692f30004d25e24040008c8040a26418d6d8d76006e08040000101000083446a"
+          "48d802692f1200000464e35b63224f80b0664abff0124e9106e28dc61b8e372c6fbf56c70eb00442c0680182c4602c02052100"
+          "4930b2a0003fe00000000060dc210800078059402830000002068c080a28500071c48000133557c841c001040c2050c1c9c48a"
+          "163068e1e408800044280004045a8000860428000c605a80010064280014065a800185e428001c5e5a80020084280024588240"
+          "a1620a02c5882c0c1620c034588340e1620e03c0e8201003a090440e829024b92a4a1814388e8acf1379343e9041e2efc0c10e"
+          "000000131ffacc46a9aae502c0000432ec0000000000000000002108ad5450047001004082000e21009c400e0208108001c420"
+          "138401c081041000388402708038182042000710804e18070404104000e21009c300080000008218081018201c1a0001c71000"
+          "000080100020180020240088029800008c40089c72018000")
+          .value();
+  env.dus[hop1b_slot]->push_ul_pdu(test_helpers::generate_ue_context_setup_response(
+      tgt_cu_id, tgt_du_id, to_rnti(0x4604), tgt_ho_cell_group_cfg.copy()));
+
+  // Source DU receives RRCReconfiguration HO Command containing bap-Config-r16 with donor_bap=0x001 (NOT target parent).
+  ASSERT_TRUE(env.wait_f1ap_tx(hop1a_slot, src_pdu));
+  ASSERT_EQ(src_pdu.pdu.init_msg().value.type().value,
+            asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::ue_context_mod_request);
+  {
+    const auto&                   mod_req = src_pdu.pdu.init_msg().value.ue_context_mod_request();
+    const byte_buffer             dl_dcch_bytes = test_helpers::extract_dl_dcch_msg(mod_req->rrc_container);
+    asn1::cbit_ref                bref(dl_dcch_bytes);
+    asn1::rrc_nr::dl_dcch_msg_s   dl_dcch;
+    ASSERT_EQ(asn1::unpack(dl_dcch, bref), asn1::OCUDUASN_SUCCESS);
+    const auto& rrc_recfg = dl_dcch.msg.c1().rrc_recfg();
+    const auto& v1610     = rrc_recfg.crit_exts.rrc_recfg().non_crit_ext.non_crit_ext.non_crit_ext.non_crit_ext;
+    ASSERT_TRUE(v1610.bap_cfg_r16_present);
+    EXPECT_EQ(v1610.bap_cfg_r16.setup().bap_address_r16.to_number(), 0x004U);
+    EXPECT_EQ(v1610.bap_cfg_r16.setup().default_ul_bap_routing_id_r16.bap_address_r16.to_number(), 0x001U);
+    EXPECT_EQ(v1610.bap_cfg_r16.setup().default_ul_bap_routing_id_r16.bap_path_id_r16.to_number(), 0U);
+    EXPECT_EQ(v1610.bap_cfg_r16.setup().default_ul_bh_rlc_ch_r16.to_number(), 1U);
+
+    env.dus[hop1a_slot]->push_ul_pdu(test_helpers::generate_ue_context_modification_response(
+        int_to_gnb_du_ue_f1ap_id(mod_req->gnb_du_ue_f1ap_id),
+        int_to_gnb_cu_ue_f1ap_id(mod_req->gnb_cu_ue_f1ap_id),
+        to_rnti(0x4603)));
+
+    // Target DU receives RRCReconfigurationComplete from the IAB-MT (PDCP SN resets to 0, key derived per TS 33.501
+    // §6.9.2.3.1 for hop1b_cell).
+    security::security_context sec_ctxt;
+    const byte_buffer          k_gnb =
+        make_byte_buffer("fe0d9f168ecba3379d8d9a1830b8230a07f827ac3c35c8a2a8b2c80e1118dd66").value();
+    std::copy(k_gnb.begin(), k_gnb.end(), sec_ctxt.k.begin());
+    sec_ctxt.sel_algos = {true, security::integrity_algorithm::nia2, security::ciphering_algorithm::nea0};
+    sec_ctxt.horizontal_key_derivation(hop1b_cell.pci, hop1b_cell.meas_timing_cfg.carrier_freq);
+    const security::sec_128_key target_k_int = sec_ctxt.get_128_as_config(security::sec_domain::rrc).k_128_int.value();
+    env.dus[hop1b_slot]->push_ul_pdu(test_helpers::generate_ul_rrc_message_transfer(
+        tgt_du_id,
+        tgt_cu_id,
+        srb_id_t::srb1,
+        generate_protected_ul_dcch_pdu(
+            test_helpers::create_rrc_reconfiguration_complete(rrc_recfg.rrc_transaction_id), 0, target_k_int)));
+  }
+
+  // Target DU receives UEContextModificationRequest(rrc_recfg_complete_ind=true) and responds so handover completes.
+  f1ap_message tgt_mod;
+  ASSERT_TRUE(env.wait_f1ap_tx(hop1b_slot, tgt_mod));
+  ASSERT_EQ(tgt_mod.pdu.init_msg().value.type().value,
+            asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::ue_context_mod_request);
+  env.dus[hop1b_slot]->push_ul_pdu(
+      test_helpers::generate_ue_context_modification_response(tgt_du_id, tgt_cu_id, to_rnti(0x4604)));
+
+  // Source DU receives UEContextReleaseCommand (possibly after a Proc 32 route update); complete release and verify
+  // 0x004 remains migrated to parent 0x003.
+  while (true) {
+    ASSERT_TRUE(env.wait_f1ap_tx(hop1a_slot, src_pdu));
+    if (src_pdu.pdu.type().value == asn1::f1ap::f1ap_pdu_c::types_opts::init_msg &&
+        src_pdu.pdu.init_msg().value.type().value == asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::bap_map_cfg) {
+      env.dus[hop1a_slot]->push_ul_pdu(make_bap_mapping_ack(src_pdu.pdu.init_msg().value.bap_map_cfg()->transaction_id));
+      continue;
+    }
+    break;
+  }
+  ASSERT_EQ(src_pdu.pdu.init_msg().value.type().value,
+            asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::ue_context_release_cmd);
+  env.dus[hop1a_slot]->push_ul_pdu(test_helpers::generate_ue_context_release_complete(src_pdu));
+  ack_pending_proc32(donor_slot);
+  ack_pending_proc32(hop1a_slot);
+  ack_pending_proc32(hop1b_slot);
+
+  ASSERT_TRUE(env.tick_until(std::chrono::milliseconds{500}, [&]() {
+    const auto* node = topo->find_node(0x004U);
+    return node != nullptr && node->parent_bap_address == 0x003U;
+  }));
+  const iab_node_record* migrated = topo->find_node(0x004U);
+  ASSERT_NE(migrated, nullptr);
+  EXPECT_EQ(migrated->parent_bap_address, 0x003U);
+}
+
+TEST(cu_cp_iab_routing_test, live_zero_drb_iab_mt_rrc_reestablishment_succeeds_and_updates_routes)
+{
+  live_iab_routing_env                env;
+  test_helpers::served_cell_item_info donor_cell;
+  f1ap_message                        f1_resp;
+  const size_t donor_slot =
+      env.connect_du(int_to_gnb_du_id(0x11), donor_cell, /*bap_addr=*/0x001U, "10.53.3.1", f1_resp);
+
+  const gnb_du_ue_f1ap_id_t old_du_id = int_to_gnb_du_ue_f1ap_id(10);
+  const rnti_t              old_crnti = to_rnti(0x4601);
+  env.attach_iab_mt_stage1(donor_slot,
+                           nr_cell_global_id_t{donor_cell.plmn_id, donor_cell.nci},
+                           old_du_id,
+                           old_crnti,
+                           uint_to_amf_ue_id(100),
+                           ipv4_u32(10, 53, 3, 10));
+
+  f1ap_message pdu;
+  ASSERT_TRUE(env.wait_f1ap_tx(donor_slot, pdu));
+  ASSERT_EQ(pdu.pdu.init_msg().value.type().value,
+            asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::bap_map_cfg);
+  env.dus[donor_slot]->push_ul_pdu(make_bap_mapping_ack(pdu.pdu.init_msg().value.bap_map_cfg()->transaction_id));
+
+  iab_topology_manager* topo = env.cu_cp->get_iab_topology_manager();
+  ASSERT_NE(topo, nullptr);
+  const auto old_ue_idx = topo->find_node(0x002U)->mt_ue_index;
+
+  // Send RRCReestablishmentRequest for the 0-DRB integrated IAB-MT.
+  const gnb_du_ue_f1ap_id_t new_du_id = int_to_gnb_du_ue_f1ap_id(11);
+  const rnti_t              new_crnti = to_rnti(0x4602);
+  byte_buffer               rrc_container = test_helpers::pack_ul_ccch_msg(
+      test_helpers::create_rrc_reestablishment_request(old_crnti, donor_cell.pci, "1111010001000010"));
+  f1ap_message reest_init = test_helpers::generate_init_ul_rrc_message_transfer(
+      new_du_id, new_crnti, donor_cell.plmn_id, {}, std::move(rrc_container));
+  reest_init.pdu.init_msg().value.init_ul_rrc_msg_transfer()->nr_cgi =
+      cgi_to_asn1(nr_cell_global_id_t{donor_cell.plmn_id, donor_cell.nci});
+  env.dus[donor_slot]->push_ul_pdu(reest_init);
+
+  // CU-CP accepts 0-DRB IAB-MT reestablishment and sends RRCReestablishment on SRB1 (NOT RRCSetup on SRB0).
+  f1ap_message dl_rrc_msg;
+  ASSERT_TRUE(env.wait_f1ap_tx(donor_slot, dl_rrc_msg));
+  ASSERT_TRUE(test_helpers::is_valid_dl_rrc_message_transfer_with_msg4(dl_rrc_msg));
+  const auto& asn_dl = *dl_rrc_msg.pdu.init_msg().value.dl_rrc_msg_transfer();
+  EXPECT_EQ(asn_dl.srb_id, 1U);
+  const gnb_cu_ue_f1ap_id_t new_cu_id = int_to_gnb_cu_ue_f1ap_id(asn_dl.gnb_cu_ue_f1ap_id);
+
+  // Send RRCReestablishmentComplete and verify UEContextModificationRequest carries BAP + BH-RLC ch 1.
+  byte_buffer reest_comp = test_helpers::pack_ul_dcch_msg(test_helpers::create_rrc_reestablishment_complete());
+  ASSERT_TRUE(reest_comp.prepend(std::array<uint8_t, 2>{0x00U, 0x00U}));
+  ASSERT_TRUE(reest_comp.append(std::array<uint8_t, 4>{0x85, 0xc1, 0x04, 0xf1}));
+  env.dus[donor_slot]->push_ul_pdu(test_helpers::generate_ul_rrc_message_transfer(
+      new_du_id, new_cu_id, srb_id_t::srb1, std::move(reest_comp)));
+
+  f1ap_message mod_req_pdu;
+  ASSERT_TRUE(env.wait_f1ap_tx(donor_slot, mod_req_pdu));
+  ASSERT_EQ(mod_req_pdu.pdu.init_msg().value.type().value,
+            asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::ue_context_mod_request);
+  const auto& mod_req = mod_req_pdu.pdu.init_msg().value.ue_context_mod_request();
+  EXPECT_TRUE(mod_req->bh_chs_to_be_setup_mod_list_present);
+  ASSERT_EQ(mod_req->bh_chs_to_be_setup_mod_list.size(), 1U);
+
+  env.dus[donor_slot]->push_ul_pdu(test_helpers::generate_ue_context_modification_response(
+      new_du_id, new_cu_id, new_crnti, {}, {}, generate_container_with_cell_group_config()));
+
+  // RRCReconfiguration carries bap-Config-r16 for BAP 0x002 -> Donor 0x001.
+  f1ap_message recfg_pdu;
+  ASSERT_TRUE(env.wait_f1ap_tx(donor_slot, recfg_pdu));
+  ASSERT_TRUE(test_helpers::is_valid_dl_rrc_message_transfer(recfg_pdu));
+  const byte_buffer           dl_dcch_bytes = test_helpers::extract_dl_dcch_msg(test_helpers::get_rrc_container(recfg_pdu));
+  asn1::cbit_ref              bref(dl_dcch_bytes);
+  asn1::rrc_nr::dl_dcch_msg_s dl_dcch;
+  ASSERT_EQ(asn1::unpack(dl_dcch, bref), asn1::OCUDUASN_SUCCESS);
+  const auto& rrc_recfg = dl_dcch.msg.c1().rrc_recfg();
+  const auto& v1610     = rrc_recfg.crit_exts.rrc_recfg().non_crit_ext.non_crit_ext.non_crit_ext.non_crit_ext;
+  ASSERT_TRUE(v1610.bap_cfg_r16_present);
+  EXPECT_EQ(v1610.bap_cfg_r16.setup().bap_address_r16.to_number(), 0x002U);
+
+  // Confirm new UE index is bound to 0x002 while old_ue_idx is decoupled safely.
+  const iab_node_record* node = topo->find_node(0x002U);
+  ASSERT_NE(node, nullptr);
+  EXPECT_TRUE(node->mt_ue_index.has_value());
+  EXPECT_NE(node->mt_ue_index, old_ue_idx);
+}
+
+// 3GPP TS 38.473 §8.14.1: Multi-hop IAB-MT-2 attaching to parent IAB-DU-1 (du=1) MUST send F1AP Proc 34
+// (IABTNLAddressRequest) to Donor-DU (du=0), while BH-RLC setup (UEContextModificationRequest) targets parent IAB-DU-1.
+TEST(cu_cp_iab_routing_test, multihop_iab_mt_routes_proc34_to_donor_du_not_parent_iab_du)
+{
+  live_iab_routing_env                env;
+  test_helpers::served_cell_item_info donor_cell;
+  f1ap_message                        f1_resp;
+  const size_t donor_slot =
+      env.connect_du(int_to_gnb_du_id(0x11), donor_cell, /*bap_addr=*/0x001U, "10.53.3.1", f1_resp);
+
+  auto ack_pending_proc32 = [&](size_t slot) {
+    f1ap_message pdu;
+    while (env.wait_f1ap_tx(slot, pdu, std::chrono::milliseconds{150})) {
+      if (pdu.pdu.type().value == asn1::f1ap::f1ap_pdu_c::types_opts::init_msg &&
+          pdu.pdu.init_msg().value.type().value == asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::bap_map_cfg) {
+        env.dus[slot]->push_ul_pdu(make_bap_mapping_ack(pdu.pdu.init_msg().value.bap_map_cfg()->transaction_id));
+      } else {
+        break;
+      }
+    }
+  };
+
+  // Attach IAB-MT-1 (0x002) on Donor-DU and connect Parent IAB-DU-1 (du=1, bap=0x002).
+  env.attach_iab_mt_stage1(donor_slot,
+                           nr_cell_global_id_t{donor_cell.plmn_id, donor_cell.nci},
+                           int_to_gnb_du_ue_f1ap_id(10),
+                           to_rnti(0x4601),
+                           uint_to_amf_ue_id(100),
+                           ipv4_u32(10, 53, 3, 10));
+  ack_pending_proc32(donor_slot);
+
+  test_helpers::served_cell_item_info hop1_cell;
+  hop1_cell.nci = nr_cell_identity::create(gnb_id_t{411, 22}, 1U).value();
+  hop1_cell.pci = 1;
+  f1ap_message hop1_resp;
+  const size_t hop1_slot =
+      env.connect_du(int_to_gnb_du_id(0x22), hop1_cell, /*bap_addr=*/0x002U, "10.53.3.10", hop1_resp);
+  ack_pending_proc32(donor_slot);
+  ack_pending_proc32(hop1_slot);
+
+  // Attach IAB-MT-2 on Parent IAB-DU-1 (hop1_slot): Proc 34 must land on donor_slot (du=0), NOT hop1_slot (du=1)!
+  env.attach_iab_mt_stage1(hop1_slot,
+                           nr_cell_global_id_t{hop1_cell.plmn_id, hop1_cell.nci},
+                           int_to_gnb_du_ue_f1ap_id(20),
+                           to_rnti(0x4602),
+                           uint_to_amf_ue_id(101),
+                           ipv4_u32(10, 53, 3, 11),
+                           donor_slot);
+
+  iab_topology_manager* topo = env.cu_cp->get_iab_topology_manager();
+  ASSERT_NE(topo, nullptr);
+  const iab_node_record* node2 = topo->find_node(0x003U);
+  ASSERT_NE(node2, nullptr);
+  EXPECT_EQ(node2->parent_bap_address, 0x002U);
+  ASSERT_EQ(node2->tnl_ipv4_addrs.size(), 1U);
+  EXPECT_EQ(node2->tnl_ipv4_addrs[0], ipv4_u32(10, 53, 3, 11));
 }

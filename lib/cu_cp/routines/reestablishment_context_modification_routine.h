@@ -15,11 +15,26 @@
 
 namespace ocudu::ocucp {
 
+class iab_topology_manager;
+
 /// \brief Handles the modification of an existing PDU session resources.
 /// TODO Add seqdiag
 class reestablishment_context_modification_routine
 {
 public:
+  reestablishment_context_modification_routine(cu_cp_ue_index_t                      ue_index_,
+                                               const ocudu::security::sec_as_config& security_cfg_,
+                                               e1ap_bearer_context_manager*          e1ap_bearer_ctxt_mng_,
+                                               f1ap_ue_context_manager&              f1ap_ue_ctxt_mng_,
+                                               rrc_ue_interface*                     rrc_ue_,
+                                               cu_cp_rrc_ue_interface&               cu_cp_notifier_,
+                                               ue_task_scheduler&                    ue_task_sched_,
+                                               up_resource_manager&                  up_resource_mng_,
+                                               cu_cp_location_manager_handler&       loc_mng_handler_,
+                                               ocudulog::basic_logger&               logger_,
+                                               iab_topology_manager*                 iab_topo_mng_ = nullptr,
+                                               bool                                  is_iab_node_  = false);
+
   reestablishment_context_modification_routine(cu_cp_ue_index_t                      ue_index_,
                                                const ocudu::security::sec_as_config& security_cfg_,
                                                e1ap_bearer_context_manager&          e1ap_bearer_ctxt_mng_,
@@ -29,7 +44,19 @@ public:
                                                ue_task_scheduler&                    ue_task_sched_,
                                                up_resource_manager&                  up_resource_mng_,
                                                cu_cp_location_manager_handler&       loc_mng_handler_,
-                                               ocudulog::basic_logger&               logger_);
+                                               ocudulog::basic_logger&               logger_) :
+    reestablishment_context_modification_routine(ue_index_,
+                                                 security_cfg_,
+                                                 &e1ap_bearer_ctxt_mng_,
+                                                 f1ap_ue_ctxt_mng_,
+                                                 rrc_ue_,
+                                                 cu_cp_notifier_,
+                                                 ue_task_sched_,
+                                                 up_resource_mng_,
+                                                 loc_mng_handler_,
+                                                 logger_)
+  {
+  }
 
   void operator()(coro_context<async_task<bool>>& ctx);
 
@@ -50,14 +77,17 @@ private:
 
   cu_cp_ue_index_t                ue_index = cu_cp_ue_index_t::invalid;
   security::sec_as_config         security_cfg;
-  e1ap_bearer_context_manager&    e1ap_bearer_ctxt_mng; // to trigger bearer context setup at CU-UP
-  f1ap_ue_context_manager&        f1ap_ue_ctxt_mng;     // to trigger UE context modification at DU
-  rrc_ue_interface*               rrc_ue;               // to trigger RRC Reconfiguration at UE
-  cu_cp_rrc_ue_interface&         cu_cp_notifier;       // to trigger UE release at CU-CP
-  ue_task_scheduler&              ue_task_sched;        // to schedule UE release request
-  up_resource_manager&            up_resource_mng;      // to get RRC DRB config
-  cu_cp_location_manager_handler& loc_mng_handler;      // to send location update
+  e1ap_bearer_context_manager*    e1ap_bearer_ctxt_mng = nullptr; // to trigger bearer context setup at CU-UP
+  f1ap_ue_context_manager&        f1ap_ue_ctxt_mng;               // to trigger UE context modification at DU
+  rrc_ue_interface*               rrc_ue;                         // to trigger RRC Reconfiguration at UE
+  cu_cp_rrc_ue_interface&         cu_cp_notifier;                 // to trigger UE release at CU-CP
+  ue_task_scheduler&              ue_task_sched;                  // to schedule UE release request
+  up_resource_manager&            up_resource_mng;                // to get RRC DRB config
+  cu_cp_location_manager_handler& loc_mng_handler;                // to send location update
   ocudulog::basic_logger&         logger;
+  iab_topology_manager*           iab_topo_mng = nullptr;
+  bool                            is_iab_node  = false;
+  std::optional<uint16_t>         iab_bap_address;
 
   // (sub-)routine requests
   e1ap_bearer_context_modification_request bearer_context_modification_request;

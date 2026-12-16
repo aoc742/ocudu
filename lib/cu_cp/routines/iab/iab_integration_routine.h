@@ -48,7 +48,7 @@ public:
 
 private:
   f1ap_iab_tnl_address_request                         build_tnl_request() const;
-  f1ap_ue_context_modification_request                 build_ue_ctxt_mod_request() const;
+  f1ap_ue_context_modification_request                 build_ue_ctxt_mod_request();
   std::optional<rrc_reconfiguration_procedure_request> build_rrc_reconfig_request();
 
   cu_cp_ue_index_t                   ue_index;

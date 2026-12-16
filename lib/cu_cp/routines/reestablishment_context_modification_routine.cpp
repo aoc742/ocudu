@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "reestablishment_context_modification_routine.h"
+#include "../iab/iab_topology_manager.h"
 #include "pdu_session_routine_helpers.h"
 #include "ocudu/adt/format.h"
 #include "ocudu/e1ap/cu_cp/e1ap_cu_cp_bearer_context_update.h"
@@ -16,14 +17,16 @@ using namespace asn1::rrc_nr;
 reestablishment_context_modification_routine::reestablishment_context_modification_routine(
     cu_cp_ue_index_t                      ue_index_,
     const ocudu::security::sec_as_config& security_cfg_,
-    e1ap_bearer_context_manager&          e1ap_bearer_ctxt_mng_,
+    e1ap_bearer_context_manager*          e1ap_bearer_ctxt_mng_,
     f1ap_ue_context_manager&              f1ap_ue_ctxt_mng_,
     rrc_ue_interface*                     rrc_ue_,
     cu_cp_rrc_ue_interface&               cu_cp_notifier_,
     ue_task_scheduler&                    ue_task_sched_,
     up_resource_manager&                  up_resource_mng_,
     cu_cp_location_manager_handler&       loc_mng_handler_,
-    ocudulog::basic_logger&               logger_) :
+    ocudulog::basic_logger&               logger_,
+    iab_topology_manager*                 iab_topo_mng_,
+    bool                                  is_iab_node_) :
   ue_index(ue_index_),
   security_cfg(security_cfg_),
   e1ap_bearer_ctxt_mng(e1ap_bearer_ctxt_mng_),
@@ -33,7 +36,9 @@ reestablishment_context_modification_routine::reestablishment_context_modificati
   ue_task_sched(ue_task_sched_),
   up_resource_mng(up_resource_mng_),
   loc_mng_handler(loc_mng_handler_),
-  logger(logger_)
+  logger(logger_),
+  iab_topo_mng(iab_topo_mng_),
+  is_iab_node(is_iab_node_)
 {
 }
 
@@ -43,14 +48,22 @@ void reestablishment_context_modification_routine::operator()(coro_context<async
 
   logger.debug("ue={}: \"{}\" started...", ue_index, name());
 
-  {
+  if (iab_topo_mng != nullptr) {
+    iab_bap_address = iab_topo_mng->find_bap_by_ue_index(ue_index);
+  }
+
+  if (not up_resource_mng.get_pdu_sessions().empty()) {
+    if (e1ap_bearer_ctxt_mng == nullptr) {
+      logger.warning("ue={}: \"{}\" missing E1AP bearer context manager for PDU sessions", ue_index, name());
+      CORO_EARLY_RETURN(false);
+    }
     // Prepare first BearerContextModificationRequest.
     generate_bearer_context_modification_request_for_new_ul_tnl();
 
     // Call E1AP procedure and wait for BearerContextModificationResponse.
     CORO_AWAIT_VALUE(
         bearer_context_modification_response,
-        e1ap_bearer_ctxt_mng.handle_bearer_context_modification_request(bearer_context_modification_request));
+        e1ap_bearer_ctxt_mng->handle_bearer_context_modification_request(bearer_context_modification_request));
 
     // Handle BearerContextModificationResponse and fill subsequent UE context modification.
     if (!generate_ue_context_modification_request(
@@ -71,18 +84,43 @@ void reestablishment_context_modification_routine::operator()(coro_context<async
       ue_context_mod_request.cu_to_du_rrc_info.emplace().ie_exts.emplace().location_meas_info =
           std::move(location_meas_info);
     }
+    if (byte_buffer packed_meas_cfg = rrc_ue->get_packed_meas_config(); !packed_meas_cfg.empty()) {
+      if (not ue_context_mod_request.cu_to_du_rrc_info.has_value()) {
+        ue_context_mod_request.cu_to_du_rrc_info.emplace();
+      }
+      ue_context_mod_request.cu_to_du_rrc_info->meas_cfg = std::move(packed_meas_cfg);
+    }
+    ue_context_mod_request.serving_cell_mo = rrc_ue->get_serving_cell_mo();
+
+    if ((is_iab_node or iab_bap_address.has_value()) and iab_bap_address.has_value()) {
+      ue_context_mod_request.cfg_bap_address = *iab_bap_address;
+      f1ap_bh_ch_to_setup bh_ch;
+      bh_ch.bh_rlc_ch_id = 1;
+      bh_ch.mode         = rlc_mode::am;
+      bh_ch.bap_layer_bh_rlc_map_to_add.push_back(
+          {.mapping_info_idx = 0, .next_hop_bap_address = *iab_bap_address, .egress_bh_rlc_ch_id = 1});
+      ue_context_mod_request.bh_chs_to_be_setup_mod_list.push_back(std::move(bh_ch));
+    }
 
     CORO_AWAIT_VALUE(ue_context_modification_response,
                      f1ap_ue_ctxt_mng.handle_ue_context_modification_request(ue_context_mod_request));
 
-    // Handle UE Context Modification Response.
-    if (!generate_bearer_context_modification(bearer_context_modification_request,
-                                              bearer_context_modification_response,
-                                              ue_context_modification_response,
-                                              up_resource_mng,
-                                              true)) {
-      logger.warning("ue={}: \"{}\" failed to modify UE context at DU", ue_index, name());
+    if (not ue_context_modification_response.success or
+        not ue_context_modification_response.bh_chs_failed_to_be_setup_mod_list.empty()) {
+      logger.warning("ue={}: \"{}\" failed to modify UE context/BH-RLC at DU", ue_index, name());
       CORO_EARLY_RETURN(false);
+    }
+
+    if (not up_resource_mng.get_pdu_sessions().empty()) {
+      // Handle UE Context Modification Response.
+      if (!generate_bearer_context_modification(bearer_context_modification_request,
+                                                bearer_context_modification_response,
+                                                ue_context_modification_response,
+                                                up_resource_mng,
+                                                true)) {
+        logger.warning("ue={}: \"{}\" failed to modify UE context at DU", ue_index, name());
+        CORO_EARLY_RETURN(false);
+      }
     }
 
     // Store updated cell group config.
@@ -90,14 +128,14 @@ void reestablishment_context_modification_routine::operator()(coro_context<async
   }
 
   // Inform CU-UP about the new TEID for UL F1u traffic.
-  {
+  if (not up_resource_mng.get_pdu_sessions().empty()) {
     // Add remaining fields to BearerContextModificationRequest.
     bearer_context_modification_request.ue_index = ue_index;
 
     // Call E1AP procedure and wait for BearerContextModificationResponse.
     CORO_AWAIT_VALUE(
         bearer_context_modification_response,
-        e1ap_bearer_ctxt_mng.handle_bearer_context_modification_request(bearer_context_modification_request));
+        e1ap_bearer_ctxt_mng->handle_bearer_context_modification_request(bearer_context_modification_request));
 
     // Handle BearerContextModificationResponse.
     if (!generate_ue_context_modification_request(
@@ -110,11 +148,15 @@ void reestablishment_context_modification_routine::operator()(coro_context<async
   {
     // Prepare RRC Reconfiguration and call RRC UE notifier.
     {
-      // Add SRB2 again.
+      // Add SRB2 again if the UE had PDU sessions or SRB2 set up (0-DRB IAB-MTs may only have SRB1).
       std::vector<f1ap_srb_to_setup> srbs_to_setup_list;
-      f1ap_srb_to_setup              srb_to_setup = {};
-      srb_to_setup.srb_id                         = srb_id_t::srb2;
-      srbs_to_setup_list.push_back(srb_to_setup);
+      const auto                     existing_srbs = rrc_ue->get_srbs();
+      if (not up_resource_mng.get_pdu_sessions().empty() or
+          std::find(existing_srbs.begin(), existing_srbs.end(), srb_id_t::srb2) != existing_srbs.end()) {
+        f1ap_srb_to_setup srb_to_setup = {};
+        srb_to_setup.srb_id            = srb_id_t::srb2;
+        srbs_to_setup_list.push_back(srb_to_setup);
+      }
 
       // Convert pdu session context.
       std::map<pdu_session_id_t, up_pdu_session_context_update> pdu_sessions_to_setup_list;
@@ -133,7 +175,7 @@ void reestablishment_context_modification_routine::operator()(coro_context<async
                                   {} /* No DRB to be removed */,
                                   ue_context_modification_response.du_to_cu_rrc_info,
                                   {},
-                                  {} /* TODO: include meas config in context*/,
+                                  rrc_ue->generate_meas_config(std::nullopt),
                                   true /* Reestablish SRBs */,
                                   true /* Reestablish DRBs */,
                                   std::nullopt /* don't update keys */,
@@ -142,6 +184,15 @@ void reestablishment_context_modification_routine::operator()(coro_context<async
                                   logger)) {
         logger.warning("ue={}: \"{}\" Failed to fill RrcReconfiguration", ue_index, name());
         CORO_EARLY_RETURN(false);
+      }
+
+      if ((is_iab_node or iab_bap_address.has_value()) and iab_bap_address.has_value() and iab_topo_mng != nullptr) {
+        rrc_bap_config bap_cfg;
+        bap_cfg.bap_address               = *iab_bap_address;
+        bap_cfg.default_ul_bap_routing_id = rrc_bap_routing_id{iab_topo_mng->donor_bap_address(), 0};
+        bap_cfg.default_ul_bh_rlc_channel = 1;
+        bap_cfg.flow_ctrl_feedback_type   = rrc_bap_config::flow_ctrl_feedback_type_t::per_bh_rlc_ch;
+        rrc_reconfig_args.bap_cfg_r16     = bap_cfg;
       }
     }
 
@@ -162,6 +213,10 @@ void reestablishment_context_modification_routine::operator()(coro_context<async
 
   // Send a location report if needed.
   loc_mng_handler.handle_location_update(ue_index);
+
+  if (is_iab_node or iab_bap_address.has_value()) {
+    cu_cp_notifier.on_iab_reestablishment_complete(ue_index);
+  }
 
   logger.debug("ue={}: \"{}\" finished successfully...", ue_index, name());
 

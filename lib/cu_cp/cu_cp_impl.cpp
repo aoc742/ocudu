@@ -716,18 +716,20 @@ rrc_ue_reestablishment_context_response cu_cp_impl::handle_rrc_reestablishment_r
     old_ue->get_cho_context()->clear();
   }
 
-  // Check if a DRB and SRB2 were set up.
-  if (old_ue->get_up_resource_manager().get_drbs().empty()) {
-    logger.debug("ue={}: No DRB setup for this UE - rejecting RRC reestablishment", old_ue_index);
-    reest_context.ue_index = old_ue_index;
-    return reest_context;
-  }
+  // Normal UEs require a DRB and SRB2 for RRC reestablishment; 0-DRB IAB-MTs only require SRB1 + IAB context.
+  if (not old_ue->get_ue_context().is_iab_node) {
+    if (old_ue->get_up_resource_manager().get_drbs().empty()) {
+      logger.debug("ue={}: No DRB setup for this UE - rejecting RRC reestablishment", old_ue_index);
+      reest_context.ue_index = old_ue_index;
+      return reest_context;
+    }
 
-  auto srbs = old_ue->get_rrc_ue()->get_srbs();
-  if (std::find(srbs.begin(), srbs.end(), srb_id_t::srb2) == srbs.end()) {
-    logger.debug("ue={}: SRB2 not setup for this UE - rejecting RRC reestablishment", old_ue_index);
-    reest_context.ue_index = old_ue_index;
-    return reest_context;
+    auto srbs = old_ue->get_rrc_ue()->get_srbs();
+    if (std::find(srbs.begin(), srbs.end(), srb_id_t::srb2) == srbs.end()) {
+      logger.debug("ue={}: SRB2 not setup for this UE - rejecting RRC reestablishment", old_ue_index);
+      reest_context.ue_index = old_ue_index;
+      return reest_context;
+    }
   }
 
   auto* rrc_ue = old_ue->get_rrc_ue();
@@ -810,20 +812,31 @@ async_task<bool> cu_cp_impl::handle_rrc_reestablishment_context_modification_req
         logger);
   }
 
-  ocudu_assert(
-      ue->get_cu_up_index() != cu_cp_cu_up_index_t::invalid, "ue={}: could not find CU-UP of the UE", ue_index);
+  e1ap_bearer_context_manager* e1ap_bearer_mng = nullptr;
+  if (ue->get_cu_up_index() != cu_cp_cu_up_index_t::invalid) {
+    if (auto* cu_up_proc = cu_up_db.find_cu_up_processor(ue->get_cu_up_index()); cu_up_proc != nullptr) {
+      e1ap_bearer_mng = &cu_up_proc->get_e1ap_bearer_context_manager();
+    }
+  }
+  const bool allow_no_cu_up =
+      ue->get_ue_context().is_iab_node and ue->get_up_resource_manager().get_nof_pdu_sessions() == 0;
+  ocudu_assert(e1ap_bearer_mng != nullptr or allow_no_cu_up,
+               "ue={}: could not find CU-UP of the UE",
+               ue_index);
 
   return launch_async<reestablishment_context_modification_routine>(
       ue_index,
       ue->get_security_manager().get_up_as_config(),
-      cu_up_db.find_cu_up_processor(ue->get_cu_up_index())->get_e1ap_bearer_context_manager(),
+      e1ap_bearer_mng,
       du_db.get_du_processor(ue->get_du_index()).get_f1ap_handler(),
       ue->get_rrc_ue(),
       get_cu_cp_rrc_ue_interface(),
       ue->get_task_sched(),
       ue->get_up_resource_manager(),
       get_cu_cp_location_manager_handler(),
-      logger);
+      logger,
+      iab_topo_mng.get(),
+      ue->get_ue_context().is_iab_node);
 }
 
 void cu_cp_impl::handle_rrc_reestablishment_failure(const cu_cp_ue_context_release_request& request)
@@ -844,14 +857,6 @@ void cu_cp_impl::handle_rrc_reestablishment_complete(cu_cp_ue_index_t old_ue_ind
 
 async_task<bool> cu_cp_impl::handle_ue_context_transfer(cu_cp_ue_index_t ue_index, cu_cp_ue_index_t old_ue_index)
 {
-  if (cu_up_db.get_nof_cu_ups() == 0) {
-    logger.warning("No CU-UP connected");
-    return launch_async([](coro_context<async_task<bool>>& ctx) {
-      CORO_BEGIN(ctx);
-      CORO_RETURN(false);
-    });
-  }
-
   if (ue_mng.find_ue(ue_index) == nullptr) {
     logger.warning("ue={} not found", ue_index);
     return launch_async([](coro_context<async_task<bool>>& ctx) {
@@ -869,6 +874,16 @@ async_task<bool> cu_cp_impl::handle_ue_context_transfer(cu_cp_ue_index_t ue_inde
     });
   }
 
+  const bool old_is_zero_drb_iab =
+      old_ue->get_ue_context().is_iab_node and old_ue->get_up_resource_manager().get_nof_pdu_sessions() == 0;
+  if (cu_up_db.get_nof_cu_ups() == 0 and not old_is_zero_drb_iab) {
+    logger.warning("No CU-UP connected");
+    return launch_async([](coro_context<async_task<bool>>& ctx) {
+      CORO_BEGIN(ctx);
+      CORO_RETURN(false);
+    });
+  }
+
   // Cancel all ongoing RRC transactions of the old UE.
   old_ue->get_rrc_ue()->get_rrc_ue_control_message_handler().cancel_all_transactions();
 
@@ -879,8 +894,10 @@ async_task<bool> cu_cp_impl::handle_ue_context_transfer(cu_cp_ue_index_t ue_inde
       return false;
     }
 
-    auto* source_ue = ue_mng.find_du_ue(old_ue_index);
-    if (source_ue->get_cu_up_index() == cu_cp_cu_up_index_t::invalid) {
+    auto*      source_ue = ue_mng.find_du_ue(old_ue_index);
+    const bool is_zero_drb_iab =
+        source_ue->get_ue_context().is_iab_node and source_ue->get_up_resource_manager().get_nof_pdu_sessions() == 0;
+    if (not is_zero_drb_iab and source_ue->get_cu_up_index() == cu_cp_cu_up_index_t::invalid) {
       logger.warning("ue={}: could not find CU-UP of the old UE", old_ue_index);
       return false;
     }
@@ -908,8 +925,13 @@ async_task<bool> cu_cp_impl::handle_ue_context_transfer(cu_cp_ue_index_t ue_inde
       return false;
     }
 
-    // Transfer CU-UP index.
-    ue->set_cu_up_index(source_ue->get_cu_up_index());
+    // Transfer CU-UP index (only UEs with PDU sessions have an E1AP UE context).
+    if (source_ue->get_up_resource_manager().get_nof_pdu_sessions() != 0 and
+        source_ue->get_cu_up_index() != cu_cp_cu_up_index_t::invalid) {
+      ue->set_cu_up_index(source_ue->get_cu_up_index());
+    } else {
+      ue->set_cu_up_index(cu_cp_cu_up_index_t::invalid);
+    }
 
     // Transfer source F1AP UE context to F1AP.
     if (source_ue->get_du_index() == ue->get_du_index()) {
@@ -931,8 +953,10 @@ async_task<bool> cu_cp_impl::handle_ue_context_transfer(cu_cp_ue_index_t ue_inde
       return false;
     }
 
-    // Transfer E1AP UE Context to new UE and remove old context.
-    cu_up_db.find_cu_up_processor(source_ue->get_cu_up_index())->update_ue_index(ue_index, old_ue_index);
+    // Transfer E1AP UE Context to new UE and remove old context if present.
+    if (ue->get_cu_up_index() != cu_cp_cu_up_index_t::invalid) {
+      cu_up_db.find_cu_up_processor(source_ue->get_cu_up_index())->update_ue_index(ue_index, old_ue_index);
+    }
 
     // Transfer NRPPA UE Context (if any) to new UE and remove old context.
     nrppa_entity->get_nrppa_ue_context_removal_handler().update_ue_index(
@@ -943,6 +967,19 @@ async_task<bool> cu_cp_impl::handle_ue_context_transfer(cu_cp_ue_index_t ue_inde
 
     // Transfer UE AMBR from source UE to new UE.
     ue->set_ue_ambr(source_ue->get_ue_ambr());
+
+    // Transfer IAB state and migrate parent topology binding before old_ue_index is deleted.
+    ue->get_ue_context().is_iab_node           = source_ue->get_ue_context().is_iab_node;
+    ue->get_ue_context().is_mobile_iab_node    = source_ue->get_ue_context().is_mobile_iab_node;
+    ue->get_ue_context().iab_authorized        = source_ue->get_ue_context().iab_authorized;
+    ue->get_ue_context().iab_stage1_configured = source_ue->get_ue_context().iab_stage1_configured;
+    ue->get_ue_context().iab_other_info        = source_ue->get_ue_context().iab_other_info;
+    if (source_ue->get_ue_context().is_iab_node and iab_topo_mng != nullptr) {
+      const cu_cp_du_index_t new_parent_du_idx = ue->get_du_index();
+      const uint16_t         new_parent_bap =
+          iab_topo_mng->find_bap_by_du_index(new_parent_du_idx).value_or(iab_topo_mng->donor_bap_address());
+      (void)iab_topo_mng->migrate_iab_mt_parent(old_ue_index, ue_index, new_parent_du_idx, new_parent_bap, 1);
+    }
 
     return true;
   };
@@ -1063,6 +1100,13 @@ async_task<bool> cu_cp_impl::handle_handover_ue_context_push(cu_cp_ue_index_t so
     // Transfer location reporting configuration and UE AMBR from source UE to target UE.
     ue->get_location_manager().set_config(source_ue->get_location_manager().get_config());
     ue->set_ue_ambr(source_ue->get_ue_ambr());
+
+    // Transfer IAB metadata from source UE to target UE.
+    ue->get_ue_context().is_iab_node           = source_ue->get_ue_context().is_iab_node;
+    ue->get_ue_context().is_mobile_iab_node    = source_ue->get_ue_context().is_mobile_iab_node;
+    ue->get_ue_context().iab_authorized        = source_ue->get_ue_context().iab_authorized;
+    ue->get_ue_context().iab_stage1_configured = source_ue->get_ue_context().iab_stage1_configured;
+    ue->get_ue_context().iab_other_info        = source_ue->get_ue_context().iab_other_info;
 
     return true;
   };
@@ -2940,7 +2984,20 @@ void cu_cp_impl::handle_du_added(cu_cp_du_index_t du_index)
 {
   if (iab_topo_mng != nullptr) {
     auto& du_impl = static_cast<du_processor_impl&>(du_db.get_du_processor(du_index));
-    du_impl.attach_iab_topology_manager(iab_topo_mng.get(), [this]() { schedule_iab_route_update(); });
+    du_impl.attach_iab_topology_manager(
+        iab_topo_mng.get(),
+        [this]() { schedule_iab_route_update(); },
+        [this]() -> f1ap_interface_management_handler* {
+          if (iab_topo_mng == nullptr or stopped.load(std::memory_order_acquire)) {
+            return nullptr;
+          }
+          const iab_node_record* donor = iab_topo_mng->find_node(iab_topo_mng->donor_bap_address());
+          if (donor == nullptr or not donor->du_index.has_value()) {
+            return nullptr;
+          }
+          du_processor* donor_du = du_db.find_du_processor(*donor->du_index);
+          return donor_du != nullptr ? &donor_du->get_f1ap_handler() : nullptr;
+        });
   }
 
   // Give NRPPa a route to the DU's F1AP, so that the positioning procedures can reach it.
@@ -2969,6 +3026,36 @@ void cu_cp_impl::handle_du_removed(cu_cp_du_index_t du_index)
   nrppa_f1ap_ev_notifiers.erase(du_index);
 
   cell_ctrl.handle_du_removed(du_index);
+}
+
+void cu_cp_impl::on_iab_reestablishment_complete(cu_cp_ue_index_t ue_index)
+{
+  if (iab_topo_mng == nullptr or stopped.load(std::memory_order_acquire)) {
+    return;
+  }
+  cu_cp_ue* ue = ue_mng.find_du_ue(ue_index);
+  if (ue == nullptr or not ue->get_ue_context().is_iab_node) {
+    return;
+  }
+  schedule_iab_route_update();
+}
+
+void cu_cp_impl::on_intra_cu_iab_handover_complete(cu_cp_ue_index_t source_ue_index,
+                                                   cu_cp_ue_index_t target_ue_index)
+{
+  if (iab_topo_mng == nullptr or stopped.load(std::memory_order_acquire)) {
+    return;
+  }
+  cu_cp_ue* target_ue = ue_mng.find_du_ue(target_ue_index);
+  if (target_ue == nullptr or not target_ue->get_ue_context().is_iab_node) {
+    return;
+  }
+  const cu_cp_du_index_t new_parent_du_idx = target_ue->get_du_index();
+  const uint16_t         new_parent_bap =
+      iab_topo_mng->find_bap_by_du_index(new_parent_du_idx).value_or(iab_topo_mng->donor_bap_address());
+  if (iab_topo_mng->migrate_iab_mt_parent(source_ue_index, target_ue_index, new_parent_du_idx, new_parent_bap, 1)) {
+    schedule_iab_route_update();
+  }
 }
 
 void cu_cp_impl::schedule_iab_route_update()

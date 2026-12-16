@@ -146,6 +146,9 @@ void intra_cu_handover_target_routine::operator()(coro_context<async_task<void>>
   // Send a location report if needed.
   loc_mng_handler.handle_location_update(request.target_ue_index);
 
+  // Migrate IAB-MT parent and schedule BAP route / E1 UP TNL updates before releasing source UE context.
+  cu_cp_handler.on_intra_cu_iab_handover_complete(request.source_ue_index, request.target_ue_index);
+
   schedule_source_release_on_source_task_sched(request.source_ue_index);
 
   logger.info("ue={}: \"{}\" finished successfully", request.target_ue_index, name());

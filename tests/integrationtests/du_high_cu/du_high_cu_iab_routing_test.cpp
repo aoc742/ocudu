@@ -678,13 +678,18 @@ public:
   }
 
   /// Attaches an IAB-MT Stage-1 through a child mock IAB-DU (Hop >= 2).
+  /// Proc 34 (IABTNLAddressAllocation) is routed by CU-CP to the real Donor-DU per TS 38.401 §8.16.1.
   void attach_iab_mt_on_child_du(ocucp::mock_du&        du,
                                  const child_cell_desc& cell,
                                  gnb_du_ue_f1ap_id_t    du_ue_id,
                                  rnti_t                 crnti,
                                  amf_ue_id_t            amf_ue_id,
-                                 uint32_t               alloc_ip_u32)
+                                 uint32_t               expected_alloc_ip_u32)
   {
+    size_t donor_rx_cur = 0;
+    size_t donor_tx_cur = 0;
+    get_donor_pdu_counts(donor_rx_cur, donor_tx_cur);
+
     f1ap_message init_ul = test_helpers::generate_init_ul_rrc_message_transfer(du_ue_id, crnti, cell.plmn_id);
     init_ul.pdu.init_msg().value.init_ul_rrc_msg_transfer()->nr_cgi.nr_cell_id.from_number(cell.nci.value());
     init_ul.pdu.init_msg().value.init_ul_rrc_msg_transfer()->nr_cgi.plmn_id = cell.plmn_id.to_bytes();
@@ -743,29 +748,15 @@ public:
 
     ASSERT_TRUE(wait_child_du_f1ap(du, f1ap_pdu));
 
-    ASSERT_TRUE(wait_child_du_f1ap(du, f1ap_pdu));
-    ASSERT_EQ(f1ap_pdu.pdu.init_msg().value.type().value,
-              asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::iab_tnl_address_request);
-    const uint8_t tnl_tx_id = f1ap_pdu.pdu.init_msg().value.iab_tnl_address_request()->transaction_id;
+    // Verify CU-CP routed Proc 34 (IABTNLAddressRequest) to real Donor-DU and received its autonomous response.
+    f1ap_message tnl_req_pdu;
+    ASSERT_TRUE(wait_donor_tx_msg(
+        donor_tx_cur, asn1::f1ap::f1ap_pdu_c::types_opts::init_msg, ASN1_F1AP_ID_IAB_TNL_ADDRESS_ALLOC, tnl_req_pdu));
+    f1ap_message tnl_resp_pdu;
+    ASSERT_TRUE(wait_donor_rx_msg(
+        donor_rx_cur, asn1::f1ap::f1ap_pdu_c::types_opts::successful_outcome, ASN1_F1AP_ID_IAB_TNL_ADDRESS_ALLOC, tnl_resp_pdu));
 
-    f1ap_message                  tnl_resp_pdu;
-    f1ap_iab_tnl_address_response resp_data;
-    resp_data.success = true;
-    f1ap_iab_tnl_address addr;
-    addr.type      = f1ap_iab_tnl_address::addr_type::ipv4;
-    addr.ipv4_addr = {static_cast<uint8_t>((alloc_ip_u32 >> 24U) & 0xffU),
-                      static_cast<uint8_t>((alloc_ip_u32 >> 16U) & 0xffU),
-                      static_cast<uint8_t>((alloc_ip_u32 >> 8U) & 0xffU),
-                      static_cast<uint8_t>(alloc_ip_u32 & 0xffU)};
-    addr.usage     = f1ap_iab_tnl_address_usage::f1_c;
-    resp_data.allocated_tnl_addresses.push_back(addr);
-
-    tnl_resp_pdu.pdu.set_successful_outcome().load_info_obj(ASN1_F1AP_ID_IAB_TNL_ADDRESS_ALLOC);
-    auto& asn_resp           = tnl_resp_pdu.pdu.successful_outcome().value.iab_tnl_address_resp();
-    asn_resp->transaction_id = tnl_tx_id;
-    fill_asn1_iab_tnl_address_response(*asn_resp, resp_data);
-    du.push_ul_pdu(tnl_resp_pdu);
-
+    // Child DU receives UEContextModificationRequest directly (BH-RLC CH 1 + BAP config).
     ASSERT_TRUE(wait_child_du_f1ap(du, f1ap_pdu));
     ASSERT_EQ(f1ap_pdu.pdu.init_msg().value.type().value,
               asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::ue_context_mod_request);
@@ -780,6 +771,13 @@ public:
     asn1::rrc_nr::dl_dcch_msg_s dl_dcch;
     ASSERT_EQ(asn1::unpack(dl_dcch, bref), asn1::OCUDUASN_SUCCESS);
     const auto& rrc_recfg = dl_dcch.msg.c1().rrc_recfg();
+    const auto& v1610     = rrc_recfg.crit_exts.rrc_recfg().non_crit_ext.non_crit_ext.non_crit_ext.non_crit_ext;
+    ASSERT_TRUE(v1610.iab_ip_address_cfg_list_r16_present);
+    ASSERT_GT(v1610.iab_ip_address_cfg_list_r16.iab_ip_address_to_add_mod_list_r16.size(), 0U);
+    EXPECT_EQ(v1610.iab_ip_address_cfg_list_r16.iab_ip_address_to_add_mod_list_r16[0]
+                  .iab_ip_address_r16.ip_v4_address_r16()
+                  .to_number(),
+              expected_alloc_ip_u32);
     du.push_ul_pdu(test_helpers::generate_ul_rrc_message_transfer(
         du_ue_id,
         cu_ue_id,

@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "intra_cu_handover_routine.h"
+#include "../../iab/iab_topology_manager.h"
 #include "../../mobility_manager/mobility_manager_helpers.h"
 #include "../pdu_session_routine_helpers.h"
 #include "handover_reconfiguration_routine.h"
@@ -232,6 +233,19 @@ void intra_cu_handover_routine::operator()(coro_context<async_task<cu_cp_intra_c
       if (target_ue_context_setup_response.full_cfg.value_or(false)) {
         rrc_reconfig_args.non_crit_ext.value().full_cfg_present = true;
       }
+      if (source_ue->get_ue_context().is_iab_node) {
+        if (iab_topology_manager* topo = cu_cp_handler.get_iab_topology_manager(); topo != nullptr) {
+          if (std::optional<uint16_t> bap_opt = topo->find_bap_by_ue_index(source_ue->get_ue_index());
+              bap_opt.has_value()) {
+            rrc_bap_config bap_cfg;
+            bap_cfg.bap_address               = *bap_opt;
+            bap_cfg.default_ul_bap_routing_id = rrc_bap_routing_id{topo->donor_bap_address(), 0};
+            bap_cfg.default_ul_bh_rlc_channel = 1;
+            bap_cfg.flow_ctrl_feedback_type   = rrc_bap_config::flow_ctrl_feedback_type_t::per_bh_rlc_ch;
+            rrc_reconfig_args.bap_cfg_r16     = bap_cfg;
+          }
+        }
+      }
     }
 
     if (not is_cho_preparation) {
@@ -352,6 +366,20 @@ bool intra_cu_handover_routine::generate_ue_context_setup_request(f1ap_ue_contex
       drb_item.pdcp_sn_len       = drb_context.pdcp_cfg.tx.sn_size;
 
       setup_request.drbs_to_be_setup_list.push_back(drb_item);
+    }
+  }
+
+  if (source_ue != nullptr and source_ue->get_ue_context().is_iab_node) {
+    if (iab_topology_manager* topo = cu_cp_handler.get_iab_topology_manager(); topo != nullptr) {
+      if (std::optional<uint16_t> bap_opt = topo->find_bap_by_ue_index(source_ue->get_ue_index()); bap_opt.has_value()) {
+        setup_request.cfg_bap_address = *bap_opt;
+        f1ap_bh_ch_to_setup bh_ch;
+        bh_ch.bh_rlc_ch_id = 1;
+        bh_ch.mode         = rlc_mode::am;
+        bh_ch.bap_layer_bh_rlc_map_to_add.push_back(
+            {.mapping_info_idx = 0, .next_hop_bap_address = *bap_opt, .egress_bh_rlc_ch_id = 1});
+        setup_request.bh_chs_to_be_setup_list.push_back(std::move(bh_ch));
+      }
     }
   }
 

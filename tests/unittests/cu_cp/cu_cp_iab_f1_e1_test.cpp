@@ -65,10 +65,12 @@ byte_buffer create_iab_rrc_setup_complete(bool is_mobile_iab)
   return test_helpers::pack_ul_dcch_msg(msg);
 }
 
+enum class iab_test_meas_mode { periodic_only, event_a3, none };
+
 class cu_cp_iab_f1_e1_test_env
 {
 public:
-  cu_cp_iab_f1_e1_test_env() :
+  explicit cu_cp_iab_f1_e1_test_env(iab_test_meas_mode meas_mode = iab_test_meas_mode::periodic_only) :
     timers(64),
     amf_stub(create_mock_amf())
   {
@@ -94,12 +96,44 @@ public:
 
     // Cell meas config for cell 0.
     cell_meas_manager_config meas_mng_cfg;
-    {
+    if (meas_mode != iab_test_meas_mode::none) {
+      nr_cell_identity nci0 = nr_cell_identity::create(cu_cp_cfg.node.gnb_id, 0).value();
       cell_meas_config cell_cfg;
       cell_cfg.periodic_report_cfg_id             = uint_to_report_cfg_id(1);
       cell_cfg.serving_cell_cfg.gnb_id_bit_length = cu_cp_cfg.node.gnb_id.bit_length;
-      cell_cfg.serving_cell_cfg.nci               = nr_cell_identity::create(cu_cp_cfg.node.gnb_id, 0).value();
-      meas_mng_cfg.cells.emplace(cell_cfg.serving_cell_cfg.nci, cell_cfg);
+      cell_cfg.serving_cell_cfg.nci               = nci0;
+      if (meas_mode == iab_test_meas_mode::event_a3) {
+        nr_cell_identity nci1 = nr_cell_identity::create(cu_cp_cfg.node.gnb_id, 1).value();
+        cell_cfg.ncells.push_back({nci1, {uint_to_report_cfg_id(2)}});
+
+        cell_meas_config ncell_cfg;
+        ncell_cfg.periodic_report_cfg_id             = uint_to_report_cfg_id(1);
+        ncell_cfg.serving_cell_cfg.gnb_id_bit_length = cu_cp_cfg.node.gnb_id.bit_length;
+        ncell_cfg.serving_cell_cfg.nci               = nci1;
+        ncell_cfg.serving_cell_cfg.pci               = 2;
+        ncell_cfg.serving_cell_cfg.plmn              = plmn_identity::test_value();
+        ncell_cfg.serving_cell_cfg.tac               = 7;
+        ncell_cfg.serving_cell_cfg.ssb_arfcn         = 632628;
+        ncell_cfg.serving_cell_cfg.band              = nr_band::n78;
+        ncell_cfg.serving_cell_cfg.ssb_scs           = subcarrier_spacing::kHz30;
+        ncell_cfg.serving_cell_cfg.ssb_mtc = rrc_ssb_mtc{{rrc_periodicity_and_offset::periodicity_t::sf20, 0}, 5};
+        meas_mng_cfg.cells.emplace(nci1, ncell_cfg);
+
+        rrc_event_trigger_cfg event_trigger_cfg = {};
+        event_trigger_cfg.event_id.id           = rrc_event_id::event_id_t::a3;
+        event_trigger_cfg.event_id.meas_trigger_quant_thres_or_offset.emplace().rsrp.emplace() = 6;
+        event_trigger_cfg.event_id.hysteresis                                                = 0;
+        event_trigger_cfg.event_id.time_to_trigger                                           = 100;
+        event_trigger_cfg.event_id.use_allowed_cell_list                                     = false;
+        event_trigger_cfg.rs_type                                                            = rrc_nr_rs_type::ssb;
+        event_trigger_cfg.report_interv                                                      = 1024;
+        event_trigger_cfg.report_amount                                                      = -1;
+        event_trigger_cfg.report_quant_cell = {.rsrp = true, .rsrq = true, .sinr = true};
+        event_trigger_cfg.max_report_cells  = 4;
+        event_trigger_cfg.include_beam_meass = true;
+        meas_mng_cfg.report_config_ids.emplace(uint_to_report_cfg_id(2), rrc_report_cfg_nr{event_trigger_cfg});
+      }
+      meas_mng_cfg.cells.emplace(nci0, cell_cfg);
 
       rrc_periodical_report_cfg periodical_cfg;
       periodical_cfg.rs_type               = rrc_nr_rs_type::ssb;
@@ -207,7 +241,9 @@ public:
                              bool                is_mobile_iab,
                              bool                du_allocates_tnl,
                              uint16_t            expected_bap_addr,
-                             uint32_t            expected_ipv4_u32)
+                             uint32_t            expected_ipv4_u32,
+                             bool                expect_meas_cfg  = true,
+                             bool                expect_event_a3  = false)
   {
     // 1. RRC Setup + RRCSetupComplete with IAB / mobile-IAB indication.
     du_stub->push_ul_pdu(test_helpers::generate_init_ul_rrc_message_transfer(du_ue_id, crnti));
@@ -330,6 +366,13 @@ public:
     ASSERT_EQ(add_map.size(), 1U);
     ASSERT_TRUE(add_map[0].next_hop_bap_address_present);
     EXPECT_EQ(add_map[0].next_hop_bap_address.to_number(), expected_bap_addr);
+    if (expect_meas_cfg) {
+      EXPECT_TRUE(mod_req_asn->cu_to_du_rrc_info_present);
+      EXPECT_GT(mod_req_asn->cu_to_du_rrc_info.meas_cfg.size(), 0U);
+      EXPECT_TRUE(mod_req_asn->serving_cell_mo_present);
+    } else if (mod_req_asn->cu_to_du_rrc_info_present) {
+      EXPECT_EQ(mod_req_asn->cu_to_du_rrc_info.meas_cfg.size(), 0U);
+    }
 
     byte_buffer du_cell_group = generate_container_with_cell_group_config();
     du_stub->push_ul_pdu(test_helpers::generate_ue_context_modification_response(
@@ -350,6 +393,30 @@ public:
     const auto& ies = rrc_recfg.crit_exts.rrc_recfg();
     ASSERT_TRUE(ies.non_crit_ext_present);
     EXPECT_EQ(ies.non_crit_ext.master_cell_group.copy(), du_cell_group);
+
+    EXPECT_EQ(ies.meas_cfg_present, expect_meas_cfg);
+    if (expect_meas_cfg) {
+      EXPECT_GT(ies.meas_cfg.meas_obj_to_add_mod_list.size(), 0U);
+      EXPECT_GT(ies.meas_cfg.meas_id_to_add_mod_list.size(), 0U);
+      EXPECT_GT(ies.meas_cfg.report_cfg_to_add_mod_list.size(), 0U);
+      EXPECT_EQ(ies.meas_cfg.meas_obj_to_rem_list.size(), 0U);
+      EXPECT_EQ(ies.meas_cfg.meas_id_to_rem_list.size(), 0U);
+      EXPECT_EQ(ies.meas_cfg.report_cfg_to_rem_list.size(), 0U);
+      if (expect_event_a3) {
+        bool has_event_a3 = false;
+        for (const auto& rep : ies.meas_cfg.report_cfg_to_add_mod_list) {
+          if (rep.report_cfg.type().value == asn1::rrc_nr::report_cfg_to_add_mod_s::report_cfg_c_::types_opts::report_cfg_nr &&
+              rep.report_cfg.report_cfg_nr().report_type.type().value ==
+                  asn1::rrc_nr::report_cfg_nr_s::report_type_c_::types_opts::event_triggered &&
+              rep.report_cfg.report_cfg_nr().report_type.event_triggered().event_id.type().value ==
+                  asn1::rrc_nr::event_trigger_cfg_s::event_id_c_::types_opts::event_a3) {
+            has_event_a3 = true;
+            break;
+          }
+        }
+        EXPECT_TRUE(has_event_a3);
+      }
+    }
 
     ASSERT_TRUE(ies.non_crit_ext.non_crit_ext_present);
     ASSERT_TRUE(ies.non_crit_ext.non_crit_ext.non_crit_ext_present);
@@ -609,4 +676,36 @@ TEST(cu_cp_iab_f1_e1_test, child_du_f1_setup_triggers_e1ap_iab_up_tnl_address_up
 
   std::this_thread::sleep_for(std::chrono::milliseconds(20));
   child_du.reset();
+}
+
+TEST(cu_cp_iab_f1_e1_test, stage1_iab_mt_rrc_reconfig_includes_event_a3_meas_cfg)
+{
+  cu_cp_iab_f1_e1_test_env env(iab_test_meas_mode::event_a3);
+  env.start_with_ng_and_f1_and_e1(/*iab_supported=*/true, /*mobile_iab_supported=*/true);
+
+  env.run_iab_stage1_attach(int_to_gnb_du_ue_f1ap_id(10),
+                            to_rnti(0x4601),
+                            uint_to_amf_ue_id(100),
+                            /*is_mobile_iab=*/true,
+                            /*du_allocates_tnl=*/true,
+                            /*expected_bap_addr=*/2U,
+                            ipv4_u32(10, 53, 3, 10),
+                            /*expect_meas_cfg=*/true,
+                            /*expect_event_a3=*/true);
+}
+
+TEST(cu_cp_iab_f1_e1_test, stage1_iab_mt_rrc_reconfig_handles_unconfigured_meas_cfg)
+{
+  cu_cp_iab_f1_e1_test_env env(iab_test_meas_mode::none);
+  env.start_with_ng_and_f1_and_e1(/*iab_supported=*/true, /*mobile_iab_supported=*/true);
+
+  env.run_iab_stage1_attach(int_to_gnb_du_ue_f1ap_id(10),
+                            to_rnti(0x4601),
+                            uint_to_amf_ue_id(100),
+                            /*is_mobile_iab=*/true,
+                            /*du_allocates_tnl=*/true,
+                            /*expected_bap_addr=*/2U,
+                            ipv4_u32(10, 53, 3, 10),
+                            /*expect_meas_cfg=*/false,
+                            /*expect_event_a3=*/false);
 }

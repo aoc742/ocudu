@@ -122,11 +122,18 @@ f1ap_iab_tnl_address_request iab_integration_routine::build_tnl_request() const
   return req;
 }
 
-f1ap_ue_context_modification_request iab_integration_routine::build_ue_ctxt_mod_request() const
+f1ap_ue_context_modification_request iab_integration_routine::build_ue_ctxt_mod_request()
 {
   f1ap_ue_context_modification_request req;
   req.ue_index        = ue_index;
   req.cfg_bap_address = bap_address;
+
+  if (cu_cp_ue* ue = ue_mng.find_du_ue(ue_index); ue != nullptr && ue->get_rrc_ue() != nullptr) {
+    if (byte_buffer packed_meas_cfg = ue->get_rrc_ue()->get_packed_meas_config(); !packed_meas_cfg.empty()) {
+      req.cu_to_du_rrc_info.emplace().meas_cfg = std::move(packed_meas_cfg);
+    }
+    req.serving_cell_mo = ue->get_rrc_ue()->get_serving_cell_mo();
+  }
 
   f1ap_bh_ch_to_setup bh_ch;
   bh_ch.bh_rlc_ch_id = 1;
@@ -201,6 +208,9 @@ std::optional<rrc_reconfiguration_procedure_request> iab_integration_routine::bu
     ip_list.to_add_mod_list.push_back(fallback);
   }
   req.iab_ip_addr_cfg_list_r16 = std::move(ip_list);
+  if (cu_cp_ue* ue = ue_mng.find_du_ue(ue_index); ue != nullptr && ue->get_rrc_ue() != nullptr) {
+    req.meas_cfg = ue->get_rrc_ue()->generate_meas_config(std::nullopt);
+  }
   return req;
 }
 

@@ -106,6 +106,7 @@ public:
   void                                    handle_ran_paging_required(cu_cp_ue_index_t ue_index) override;
   void                                    handle_location_measurement_indication(cu_cp_ue_index_t ue_index) override;
   void handle_iab_other_info_received(cu_cp_ue_index_t ue_index, const rrc_iab_other_info& info) override;
+  void on_iab_reestablishment_complete(cu_cp_ue_index_t ue_index) override;
 
   // cu_cp_ue_context_manipulation_handler.
   void             handle_handover_reconfiguration_sent(const cu_cp_intra_cu_handover_target_request& request) override;
@@ -120,6 +121,8 @@ public:
                                             const cu_cp_ue_context_release_request& ue_context_release_request) override;
   void initialize_rna_update_timer(cu_cp_ue_index_t ue_index) override;
   void initialize_cho_execution_timer(cu_cp_ue_index_t source_ue_index, std::chrono::milliseconds timeout) override;
+  void on_intra_cu_iab_handover_complete(cu_cp_ue_index_t source_ue_index,
+                                         cu_cp_ue_index_t target_ue_index) override;
 
   // cu_cp_location_manager_handler.
   void handle_location_update(cu_cp_ue_index_t ue_index) override;
@@ -270,7 +273,7 @@ public:
   cu_cp_amf_reconnection_handler&        get_cu_cp_amf_reconnection_handler() override { return *this; }
   cu_cp_xnap_handler&                    get_cu_cp_xnap_handler() override { return *this; }
   cu_configurator&                       get_cu_configurator() override { return cu_cp_cfgtr; }
-  iab_topology_manager*                  get_iab_topology_manager() { return iab_topo_mng.get(); }
+  iab_topology_manager*                  get_iab_topology_manager() override { return iab_topo_mng.get(); }
   const iab_topology_manager*            get_iab_topology_manager() const { return iab_topo_mng.get(); }
 
 private:

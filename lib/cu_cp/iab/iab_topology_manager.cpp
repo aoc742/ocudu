@@ -436,6 +436,75 @@ bool iab_topology_manager::register_iab_mt(cu_cp_ue_index_t     ue_idx,
   return true;
 }
 
+bool iab_topology_manager::migrate_iab_mt_parent(cu_cp_ue_index_t old_ue_index,
+                                                 cu_cp_ue_index_t new_ue_index,
+                                                 cu_cp_du_index_t new_parent_du_index,
+                                                 uint16_t         new_parent_bap_addr,
+                                                 uint16_t         default_bh_ch_id)
+{
+  const std::optional<uint16_t> bap_opt = find_bap_by_ue_index(old_ue_index);
+  if (not bap_opt.has_value()) {
+    if (auto res_it = reserved_ue_bap_addrs.find(old_ue_index); res_it != reserved_ue_bap_addrs.end()) {
+      const uint16_t bap = res_it->second;
+      reserved_ue_bap_addrs.erase(res_it);
+      reserved_ue_bap_addrs[new_ue_index] = bap;
+      return true;
+    }
+    return false;
+  }
+
+  auto node_it = nodes.find(*bap_opt);
+  if (node_it == nodes.end() or node_it->second.role == iab_node_role::donor_du) {
+    return false;
+  }
+
+  const uint16_t child_bap        = node_it->second.bap_address;
+  const uint16_t clean_parent_bap = static_cast<uint16_t>(new_parent_bap_addr & 0x3ffU);
+  if (clean_parent_bap == 0U or clean_parent_bap == child_bap) {
+    logger.warning("ue={} -> {}: Refusing to migrate IAB-MT bap=0x{:03x} to invalid parent_bap=0x{:03x}",
+                   old_ue_index,
+                   new_ue_index,
+                   child_bap,
+                   clean_parent_bap);
+    return false;
+  }
+
+  reserved_ue_bap_addrs.erase(old_ue_index);
+  reserved_ue_bap_addrs.erase(new_ue_index);
+
+  node_it->second.mt_ue_index        = new_ue_index;
+  node_it->second.parent_du_index    = new_parent_du_index;
+  node_it->second.parent_bap_address = clean_parent_bap;
+
+  for (auto it = links.begin(); it != links.end();) {
+    if (it->child_mt_ue_index == old_ue_index or it->child_mt_ue_index == new_ue_index) {
+      it = links.erase(it);
+    } else {
+      ++it;
+    }
+  }
+
+  iab_bh_link link;
+  link.parent_bap_addr   = clean_parent_bap;
+  link.child_bap_addr    = child_bap;
+  link.parent_du_index   = new_parent_du_index;
+  link.child_mt_ue_index = new_ue_index;
+  link.default_bh_rlc_ch = default_bh_ch_id;
+  link.active_bh_rlc_chs = {default_bh_ch_id};
+  link.metric            = 1;
+  link.active            = true;
+  add_or_update_bh_link(link);
+
+  logger.info("Migrated {} (old_ue={} -> new_ue={} bap=0x{:03x} new_parent_bap=0x{:03x} new_parent_du={})",
+              node_it->second.role == iab_node_role::mobile_iab_node ? "mobile-IAB-MT" : "IAB-MT",
+              old_ue_index,
+              new_ue_index,
+              child_bap,
+              clean_parent_bap,
+              new_parent_du_index);
+  return true;
+}
+
 bool iab_topology_manager::add_or_update_bh_link(const iab_bh_link& link)
 {
   if (link.parent_bap_addr == 0U or link.child_bap_addr == 0U or link.parent_bap_addr == link.child_bap_addr) {

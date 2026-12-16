@@ -123,6 +123,14 @@ public:
                        uint16_t             default_bh_rlc_ch = 1,
                        uint32_t             link_metric       = 1);
 
+  /// Atomically migrates an integrated IAB-MT / mIAB-MT to a new serving UE context and parent DU/BAP,
+  /// preserving its BAP address, DU identity, TNL IPs, and downstream subtree links.
+  bool migrate_iab_mt_parent(cu_cp_ue_index_t old_ue_index,
+                             cu_cp_ue_index_t new_ue_index,
+                             cu_cp_du_index_t new_parent_du_index,
+                             uint16_t         new_parent_bap_addr,
+                             uint16_t         default_bh_ch_id = 1);
+
   /// Adds or updates an additional BH link (e.g. dual-parent / diamond topology). Returns true if topology changed.
   bool add_or_update_bh_link(const iab_bh_link& link);
 

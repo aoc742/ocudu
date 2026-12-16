@@ -22,6 +22,8 @@
 
 namespace ocudu::ocucp {
 
+class iab_topology_manager;
+
 class cu_cp_ue_context_release_handler
 {
 public:
@@ -370,6 +372,9 @@ public:
 
   /// \brief Handle reception of IABOtherInformation-r16 from an IAB-MT (TS 38.331 section 5.7.11).
   virtual void handle_iab_other_info_received(cu_cp_ue_index_t ue_index, const struct rrc_iab_other_info& info) {}
+
+  /// \brief Notifies CU-CP that RRC reestablishment context modification completed for an IAB-MT.
+  virtual void on_iab_reestablishment_complete(cu_cp_ue_index_t ue_index) {}
 };
 
 // Request with information for the target handler of the intra cu handover.
@@ -456,6 +461,10 @@ public:
   /// \param[in] source_ue_index Index of the source UE.
   /// \param[in] timeout Duration; 0ms disables the timer (no-op).
   virtual void initialize_cho_execution_timer(cu_cp_ue_index_t source_ue_index, std::chrono::milliseconds timeout) = 0;
+
+  /// \brief Migrates IAB topology parent and triggers route updates after intra-CU IAB-MT handover completes.
+  virtual void on_intra_cu_iab_handover_complete(cu_cp_ue_index_t source_ue_index,
+                                                 cu_cp_ue_index_t target_ue_index) {}
 };
 
 /// Methods used by CU-CP to transfer the RRC UE context e.g. for RRC Reestablishments.
@@ -635,6 +644,7 @@ public:
   virtual cu_cp_ue_removal_handler&              get_cu_cp_ue_removal_handler()         = 0;
   virtual cu_cp_amf_reconnection_handler&        get_cu_cp_amf_reconnection_handler()   = 0;
   virtual cu_cp_xnap_handler&                    get_cu_cp_xnap_handler()               = 0;
+  virtual iab_topology_manager*                  get_iab_topology_manager() { return nullptr; }
 };
 
 } // namespace ocudu::ocucp
