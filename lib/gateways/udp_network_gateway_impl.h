@@ -6,11 +6,14 @@
 
 #include "udp_network_gateway_logger.h"
 #include "ocudu/adt/batched_dispatch_queue.h"
+#include "ocudu/adt/span.h"
 #include "ocudu/gateways/udp_network_gateway.h"
 #include "ocudu/support/executors/task_executor.h"
 #include "ocudu/support/io/unique_fd.h"
+#include <array>
 #include <atomic>
 #include <netdb.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 
 namespace ocudu {
@@ -18,8 +21,9 @@ namespace ocudu {
 constexpr uint32_t network_gateway_udp_max_len = 9100;
 
 struct udp_tx_pdu_t {
-  byte_buffer      pdu;
-  sockaddr_storage dst_addr;
+  byte_buffer       pdu;
+  sockaddr_storage  dst_addr;
+  udp_tx_qos_params qos_params{};
 };
 
 /// Receive context used by the recvmmsg syscall.
@@ -34,17 +38,21 @@ struct receive_context {
 
 /// Transmit context used by the sendmmsg syscall.
 struct transmit_context {
+  static constexpr size_t cmsg_buf_size = CMSG_SPACE(sizeof(int));
+
   explicit transmit_context(unsigned tx_max_mmsg, unsigned tx_max_segments)
   {
     mmsg.resize(tx_max_mmsg);
     msgs.resize(tx_max_mmsg);
+    cmsg_bufs.resize(tx_max_mmsg);
     for (unsigned i = 0; i < tx_max_mmsg; i++) {
       msgs[i].resize(tx_max_segments);
     }
   }
 
-  std::vector<::mmsghdr>            mmsg;
-  std::vector<std::vector<::iovec>> msgs;
+  std::vector<::mmsghdr>                       mmsg;
+  std::vector<std::vector<::iovec>>            msgs;
+  std::vector<std::array<uint8_t, cmsg_buf_size>> cmsg_bufs;
 };
 
 class udp_network_gateway_impl final : public udp_network_gateway
@@ -60,11 +68,19 @@ public:
 
   bool subscribe_to(io_broker& broker) override;
 
+  /// Populate msghdr (plus optional IPv6 sin6_flowinfo and DSCP ancillary cmsg) without heap allocation.
+  static void build_tx_msghdr(udp_tx_pdu_t&    pdu,
+                              span<::iovec>    iovs,
+                              unsigned         iov_len,
+                              ::msghdr&        hdr,
+                              span<uint8_t>    cmsg_buf);
+
 private:
   bool set_sockopts();
 
   // udp_network_gateway_data_handler interface, called from CU-UP executor.
   void handle_pdu(byte_buffer pdu, const sockaddr_storage& dest_addr) override;
+  void handle_pdu(byte_buffer pdu, const sockaddr_storage& dest_addr, udp_tx_qos_params qos_params) override;
 
   // Actual PDU handling, shall run in IO executor.
   void handle_pdu_impl(span<udp_tx_pdu_t> pdus);

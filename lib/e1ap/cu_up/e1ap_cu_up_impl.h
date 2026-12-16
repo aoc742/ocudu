@@ -97,6 +97,12 @@ private:
   /// \param[in] msg The received outcome message.
   void handle_cu_up_e1ap_reset(const asn1::e1ap::reset_s& msg);
 
+  /// \brief Handle a Rel-16+ IAB-UPTNLAddressUpdate request.
+  void handle_iab_up_tnl_address_update(const asn1::e1ap::iab_up_tnl_address_upd_s& msg);
+
+  /// \brief Handle a Rel-17+ IABPSKNotification.
+  void handle_iab_psk_notification(const asn1::e1ap::iabpsk_notif_s& msg);
+
   /// \brief Notify about the reception of a successful outcome.
   /// \param[in] outcome The received successful outcome message.
   void handle_successful_outcome(const asn1::e1ap::successful_outcome_s& outcome);

@@ -132,6 +132,9 @@ public:
 
   void attach_dl_teid(const up_transport_layer_info& ul_up_tnl_info,
                       const up_transport_layer_info& dl_up_tnl_info) override;
+  void attach_dl_teid(const up_transport_layer_info& ul_up_tnl_info,
+                      const up_transport_layer_info& dl_up_tnl_info,
+                      udp_tx_qos_params              qos_params) override;
 
   void disconnect_cu_bearer(const up_transport_layer_info& ul_up_tnl_info) override;
 

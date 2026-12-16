@@ -44,7 +44,7 @@ public:
 protected:
   gtpu_tunnel_logger logger;
 
-  void send_pdu(byte_buffer buf, const ::sockaddr_storage& peer_sockaddr)
+  void send_pdu(byte_buffer buf, const ::sockaddr_storage& peer_sockaddr, udp_tx_qos_params qos_params = {})
   {
     if (gtpu_pcap.is_write_enabled()) {
       auto buf_copy = buf.deep_copy();
@@ -55,7 +55,7 @@ protected:
       }
     }
 
-    upper_dn.on_new_pdu(std::move(buf), peer_sockaddr);
+    upper_dn.on_new_pdu(std::move(buf), peer_sockaddr, qos_params);
   }
 
 private:

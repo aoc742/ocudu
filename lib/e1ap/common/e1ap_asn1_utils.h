@@ -70,6 +70,8 @@ inline std::optional<uint8_t> get_transaction_id(const asn1::e1ap::init_msg_s& o
       return out.value.res_status_request()->transaction_id;
     case init_type::iab_up_tnl_address_upd:
       return out.value.iab_up_tnl_address_upd()->transaction_id;
+    case init_type::iabpsk_notif:
+      return out.value.iabpsk_notif()->transaction_id;
     case init_type::error_ind:
       return out.value.error_ind()->transaction_id;
       // TODO: Remaining cases.
@@ -120,6 +122,8 @@ inline std::optional<uint8_t> get_transaction_id(const asn1::e1ap::unsuccessful_
       return out.value.gnb_cu_cp_cfg_upd_fail()->transaction_id;
     case e1ap_elem_procs_o::unsuccessful_outcome_c::types_opts::gnb_cu_up_cfg_upd_fail:
       return out.value.gnb_cu_up_cfg_upd_fail()->transaction_id;
+    case e1ap_elem_procs_o::unsuccessful_outcome_c::types_opts::iab_up_tnl_address_upd_fail:
+      return out.value.iab_up_tnl_address_upd_fail()->transaction_id;
       // TODO: Remaining cases.
     default:
       break;

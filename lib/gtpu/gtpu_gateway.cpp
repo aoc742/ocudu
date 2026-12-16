@@ -60,6 +60,11 @@ public:
     udp_gw->handle_pdu(std::move(pdu), dest_addr);
   }
 
+  void handle_pdu(byte_buffer pdu, const sockaddr_storage& dest_addr, udp_tx_qos_params qos_params) override
+  {
+    udp_gw->handle_pdu(std::move(pdu), dest_addr, qos_params);
+  }
+
   void on_new_pdu(byte_buffer pdu, const sockaddr_storage& src_addr) override
   {
     // Forward PDU to data notifier.

@@ -8,6 +8,7 @@
 #include "../common/log_helpers.h"
 #include "cu_cp/procedures/cu_cp_e1_reset_procedure.h"
 #include "cu_cp/procedures/e1_release_procedure.h"
+#include "cu_cp/procedures/e1ap_cu_cp_iab_procedures.h"
 #include "cu_cp/procedures/e1ap_stop_procedure.h"
 #include "e1ap_cu_cp_asn1_helpers.h"
 #include "procedures/bearer_context_modification_procedure.h"
@@ -107,6 +108,23 @@ void e1ap_cu_cp_impl::handle_cu_up_e1_setup_response(const cu_up_e1_setup_respon
     // Send response.
     pdu_notifier.on_new_message(e1ap_msg);
   }
+}
+
+async_task<e1ap_iab_up_tnl_address_update_response>
+e1ap_cu_cp_impl::handle_iab_up_tnl_address_update(const e1ap_iab_up_tnl_address_update_request& request)
+{
+  return launch_async<e1ap_cu_cp_iab_up_tnl_address_update_procedure>(
+      e1ap_cfg, request, pdu_notifier, ev_mng, logger);
+}
+
+void e1ap_cu_cp_impl::handle_iab_psk_notification(const e1ap_iab_psk_notification& notif)
+{
+  e1ap_message e1ap_msg;
+  e1ap_msg.pdu.set_init_msg().load_info_obj(ASN1_E1AP_ID_I_ABPSK_NOTIF);
+  auto& msg           = e1ap_msg.pdu.init_msg().value.iabpsk_notif();
+  msg->transaction_id = 0;
+  fill_asn1_iab_psk_notification(*msg, notif);
+  pdu_notifier.on_new_message(e1ap_msg);
 }
 
 async_task<e1ap_bearer_context_setup_response>

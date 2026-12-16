@@ -401,11 +401,8 @@ make_e1ap_bearer_context_setup_response(const asn1::e1ap::bearer_context_setup_r
 
         // Fill UL UP transport params.
         for (const auto& asn1_ul_up_transport_param : asn1_drb_setup_item.ul_up_transport_params) {
-          e1ap_up_params_item ue_params_item;
-          ue_params_item.up_tnl_info   = asn1_to_up_transport_layer_info(asn1_ul_up_transport_param.up_tnl_info);
-          ue_params_item.cell_group_id = asn1_ul_up_transport_param.cell_group_id;
-
-          drb_setup_item.ul_up_transport_params.push_back(ue_params_item);
+          drb_setup_item.ul_up_transport_params.push_back(
+              details::e1ap_asn1_to_up_params_item(asn1_ul_up_transport_param));
         }
 
         // Fill flow setup list.
@@ -560,10 +557,8 @@ inline void fill_asn1_bearer_context_modification_request(asn1::e1ap::bearer_con
           }
 
           for (const auto& dl_up_param : drb_to_mod_item.dl_up_params) {
-            asn1::e1ap::up_params_item_s asn1_dl_up_param;
-            up_transport_layer_info_to_asn1(asn1_dl_up_param.up_tnl_info, dl_up_param.up_tnl_info);
-            asn1_dl_up_param.cell_group_id = dl_up_param.cell_group_id;
-            asn1_drb_to_mod_item.dl_up_params.push_back(asn1_dl_up_param);
+            asn1_drb_to_mod_item.dl_up_params.push_back(
+                details::e1ap_up_param_to_asn1(dl_up_param, dl_up_param.cell_group_id));
           }
 
           if (drb_to_mod_item.pdcp_cfg.has_value()) {
@@ -748,11 +743,8 @@ inline void fill_asn1_bearer_context_modification_request(asn1::e1ap::bearer_con
 
             // Fill UL UP transport params.
             for (const auto& asn1_ul_up_transport_param : asn1_drb_setup_item.ul_up_transport_params) {
-              e1ap_up_params_item ue_params_item;
-              ue_params_item.up_tnl_info   = asn1_to_up_transport_layer_info(asn1_ul_up_transport_param.up_tnl_info);
-              ue_params_item.cell_group_id = asn1_ul_up_transport_param.cell_group_id;
-
-              drb_setup_item.ul_up_transport_params.push_back(ue_params_item);
+              drb_setup_item.ul_up_transport_params.push_back(
+                  details::e1ap_asn1_to_up_params_item(asn1_ul_up_transport_param));
             }
 
             // Fill flow setup list.
@@ -837,11 +829,8 @@ inline void fill_asn1_bearer_context_modification_request(asn1::e1ap::bearer_con
 
             // Fill UL UP transport params.
             for (const auto& asn1_ul_up_transport_param : asn1_drb_setup_item.ul_up_transport_params) {
-              e1ap_up_params_item ue_params_item;
-              ue_params_item.up_tnl_info   = asn1_to_up_transport_layer_info(asn1_ul_up_transport_param.up_tnl_info);
-              ue_params_item.cell_group_id = asn1_ul_up_transport_param.cell_group_id;
-
-              drb_setup_item.ul_up_transport_params.push_back(ue_params_item);
+              drb_setup_item.ul_up_transport_params.push_back(
+                  details::e1ap_asn1_to_up_params_item(asn1_ul_up_transport_param));
             }
 
             // Fill flow setup list.
@@ -887,11 +876,8 @@ inline void fill_asn1_bearer_context_modification_request(asn1::e1ap::bearer_con
 
             // Fill UL UP transport params.
             for (const auto& asn1_ul_up_transport_param : asn1_drb_mod_item.ul_up_transport_params) {
-              e1ap_up_params_item ue_params_item;
-              ue_params_item.up_tnl_info   = asn1_to_up_transport_layer_info(asn1_ul_up_transport_param.up_tnl_info);
-              ue_params_item.cell_group_id = asn1_ul_up_transport_param.cell_group_id;
-
-              drb_mod_item.ul_up_transport_params.push_back(ue_params_item);
+              drb_mod_item.ul_up_transport_params.push_back(
+                  details::e1ap_asn1_to_up_params_item(asn1_ul_up_transport_param));
             }
 
             // Fill flow setup list.

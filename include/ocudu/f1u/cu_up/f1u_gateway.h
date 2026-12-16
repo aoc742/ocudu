@@ -8,6 +8,7 @@
 #include "ocudu/f1u/cu_up/f1u_bearer.h"
 #include "ocudu/f1u/cu_up/f1u_config.h"
 #include "ocudu/f1u/cu_up/f1u_tx_pdu_notifier.h"
+#include "ocudu/gateways/udp_network_gateway.h"
 #include "ocudu/gateways/udp_network_gateway_metrics.h"
 #include "ocudu/ran/qos/five_qi.h"
 #include "ocudu/ran/rb_id.h"
@@ -60,6 +61,14 @@ public:
 
   virtual void attach_dl_teid(const up_transport_layer_info& ul_up_tnl_info,
                               const up_transport_layer_info& dl_up_tnl_info) = 0;
+
+  virtual void attach_dl_teid(const up_transport_layer_info& ul_up_tnl_info,
+                              const up_transport_layer_info& dl_up_tnl_info,
+                              udp_tx_qos_params              qos_params)
+  {
+    (void)qos_params;
+    attach_dl_teid(ul_up_tnl_info, dl_up_tnl_info);
+  }
 
   virtual void stop() = 0;
 };

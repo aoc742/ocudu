@@ -667,9 +667,13 @@ pdu_session_manager_impl::modify_pdu_session(const e1ap_pdu_session_res_to_modif
         continue;
       }
 
+      drb_iter->second->f1u_tx_qos_params.dscp            = drb_to_mod.dl_up_params[0].dscp;
+      drb_iter->second->f1u_tx_qos_params.ipv6_flow_label = drb_to_mod.dl_up_params[0].ipv6_flow_label;
+
       f1u_gw.attach_dl_teid(up_transport_layer_info(transport_layer_address::create_from_string(bind_addr.value()),
                                                     drb_iter->second->f1u_ul_teid),
-                            drb_to_mod.dl_up_params[0].up_tnl_info);
+                            drb_to_mod.dl_up_params[0].up_tnl_info,
+                            drb_iter->second->f1u_tx_qos_params);
 
       drb_iter->second->pdcp_to_f1u_adapter.connect_f1u(drb_iter->second->f1u->get_tx_sdu_handler());
     }

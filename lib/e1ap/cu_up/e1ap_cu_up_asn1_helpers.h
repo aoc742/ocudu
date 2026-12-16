@@ -565,10 +565,7 @@ make_e1ap_bearer_context_modification_request(const asn1::e1ap::bearer_context_m
               asn1_drb_to_mod_item.ie_exts_present and asn1_drb_to_mod_item.ie_exts.pdcp_count_reset_present;
           // Fill DL UP params.
           for (const auto& asn1_dl_up_param : asn1_drb_to_mod_item.dl_up_params) {
-            e1ap_up_params_item dl_up_params{.up_tnl_info =
-                                                 asn1_to_up_transport_layer_info(asn1_dl_up_param.up_tnl_info),
-                                             .cell_group_id = asn1_dl_up_param.cell_group_id};
-            drb_to_mod_item.dl_up_params.push_back(dl_up_params);
+            drb_to_mod_item.dl_up_params.push_back(details::e1ap_asn1_to_up_params_item(asn1_dl_up_param));
           }
           // Fill cell group to add.
           for (const auto& asn1_cell_group_item_to_add : asn1_drb_to_mod_item.cell_group_to_add) {
@@ -798,9 +795,8 @@ inline void fill_asn1_bearer_context_modification_response(asn1::e1ap::sys_beare
 
         // Fill UL UP transport params.
         for (const auto& ul_up_transport_param : drb_modified_item.ul_up_transport_params) {
-          asn1::e1ap::up_params_item_s asn1_up_transport_param;
-          up_transport_layer_info_to_asn1(asn1_up_transport_param.up_tnl_info, ul_up_transport_param.up_tnl_info);
-          asn1_drb_modified_item.ul_up_transport_params.push_back(asn1_up_transport_param);
+          asn1_drb_modified_item.ul_up_transport_params.push_back(
+              details::e1ap_up_param_to_asn1(ul_up_transport_param, ul_up_transport_param.cell_group_id));
         }
 
         // Fill PDCP SN status info.

@@ -6,6 +6,7 @@
 #pragma once
 
 #include "ocudu/adt/byte_buffer.h"
+#include "ocudu/gateways/udp_network_gateway.h"
 
 struct sockaddr_storage;
 
@@ -48,6 +49,13 @@ public:
   /// \brief Interface for the GTP-U to pass PDUs to the IO gateway
   /// \param sdu PDU to be transmitted.
   virtual void on_new_pdu(byte_buffer buf, const sockaddr_storage& addr) = 0;
+
+  /// \brief Interface for the GTP-U to pass PDUs with per-PDU DSCP and IPv6 Flow Label to the IO gateway.
+  virtual void on_new_pdu(byte_buffer buf, const sockaddr_storage& addr, udp_tx_qos_params qos_params)
+  {
+    (void)qos_params;
+    on_new_pdu(std::move(buf), addr);
+  }
 };
 
 } // namespace ocudu

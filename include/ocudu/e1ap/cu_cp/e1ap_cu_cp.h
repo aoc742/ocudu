@@ -7,10 +7,12 @@
 
 #include "ocudu/e1ap/common/e1_setup_messages.h"
 #include "ocudu/e1ap/common/e1ap_common.h"
+#include "ocudu/e1ap/common/e1ap_iab_types.h"
 #include "ocudu/e1ap/cu_cp/e1ap_cu_cp_bearer_context_update.h"
 #include "ocudu/e1ap/cu_cp/inactivity_notification.h"
 #include "ocudu/ran/cu_cp_types.h"
 #include "ocudu/ran/cu_cp_ue_context_release.h"
+#include "ocudu/support/async/async_no_op_task.h"
 #include "ocudu/support/async/async_task.h"
 
 namespace ocudu::ocucp {
@@ -29,6 +31,17 @@ public:
   /// \param[in] msg The cu_up_e1_setup_response to transmit.
   /// \remark The CU-CP transmits the E1SetupResponse/E1SetupFailure as per TS 38.463 section 8.2.3.
   virtual void handle_cu_up_e1_setup_response(const cu_up_e1_setup_response& msg) = 0;
+
+  /// \brief Initiates the Rel-16+ IAB-UPTNLAddressUpdate procedure (proc 24, TS 37.483).
+  virtual async_task<e1ap_iab_up_tnl_address_update_response>
+  handle_iab_up_tnl_address_update(const e1ap_iab_up_tnl_address_update_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(e1ap_iab_up_tnl_address_update_response{});
+  }
+
+  /// \brief Sends a Rel-17+ IABPSKNotification message to the CU-UP (proc 28, Class 2, TS 37.483).
+  virtual void handle_iab_psk_notification(const e1ap_iab_psk_notification& notif) { (void)notif; }
 };
 
 /// Handle E1AP bearer context management procedures as defined in TS 38.463 section 8.3.

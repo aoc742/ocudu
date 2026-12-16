@@ -10,7 +10,9 @@
 #include "ocudu/support/io/sockets.h"
 #include <algorithm>
 #include <arpa/inet.h>
+#include <cstring>
 #include <fcntl.h>
+#include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -66,12 +68,64 @@ bool udp_network_gateway_impl::subscribe_to(io_broker& broker)
 
 void udp_network_gateway_impl::handle_pdu(byte_buffer pdu, const sockaddr_storage& dest_addr)
 {
-  if (not batched_queue.try_push(udp_tx_pdu_t{std::move(pdu), dest_addr})) {
+  handle_pdu(std::move(pdu), dest_addr, udp_tx_qos_params{});
+}
+
+void udp_network_gateway_impl::handle_pdu(byte_buffer             pdu,
+                                          const sockaddr_storage& dest_addr,
+                                          udp_tx_qos_params       qos_params)
+{
+  if (not batched_queue.try_push(udp_tx_pdu_t{std::move(pdu), dest_addr, qos_params})) {
     counters.nof_tx_dropped_pdus.fetch_add(1, std::memory_order_relaxed);
     if (!config.warn_on_drop) {
       logger.log_info("Dropped PDU, queue is full.");
     } else {
       logger.log_warning("Dropped PDU, queue is full.");
+    }
+  }
+}
+
+void udp_network_gateway_impl::build_tx_msghdr(udp_tx_pdu_t& pdu,
+                                               span<::iovec> iovs,
+                                               unsigned      iov_len,
+                                               ::msghdr&     hdr,
+                                               span<uint8_t> cmsg_buf)
+{
+  if (pdu.dst_addr.ss_family == AF_INET6 && pdu.qos_params.ipv6_flow_label.has_value()) {
+    auto* sin6          = reinterpret_cast<::sockaddr_in6*>(&pdu.dst_addr);
+    sin6->sin6_flowinfo = htonl(*pdu.qos_params.ipv6_flow_label & 0xfffffU);
+  }
+
+  hdr.msg_iov        = iovs.data();
+  hdr.msg_iovlen     = iov_len;
+  hdr.msg_name       = static_cast<void*>(&pdu.dst_addr);
+  hdr.msg_namelen    = sizeof(pdu.dst_addr);
+  hdr.msg_control    = nullptr;
+  hdr.msg_controllen = 0;
+  hdr.msg_flags      = 0;
+
+  if (pdu.qos_params.dscp.has_value() && cmsg_buf.size() >= transmit_context::cmsg_buf_size &&
+      (pdu.dst_addr.ss_family == AF_INET || pdu.dst_addr.ss_family == AF_INET6)) {
+    std::memset(cmsg_buf.data(), 0, transmit_context::cmsg_buf_size);
+    hdr.msg_control    = cmsg_buf.data();
+    hdr.msg_controllen = transmit_context::cmsg_buf_size;
+
+    ::cmsghdr* cmsg = CMSG_FIRSTHDR(&hdr);
+    if (cmsg != nullptr) {
+      int tos = static_cast<int>((*pdu.qos_params.dscp & 0x3fU) << 2U);
+      if (pdu.dst_addr.ss_family == AF_INET) {
+        cmsg->cmsg_level = IPPROTO_IP;
+        cmsg->cmsg_type  = IP_TOS;
+      } else {
+        cmsg->cmsg_level = IPPROTO_IPV6;
+        cmsg->cmsg_type  = IPV6_TCLASS;
+      }
+      cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+      std::memcpy(CMSG_DATA(cmsg), &tos, sizeof(int));
+      hdr.msg_controllen = CMSG_SPACE(sizeof(int));
+    } else {
+      hdr.msg_control    = nullptr;
+      hdr.msg_controllen = 0;
     }
   }
 }
@@ -87,7 +141,7 @@ void udp_network_gateway_impl::handle_pdu_impl(span<udp_tx_pdu_t> pdus)
 
   unsigned msg_index     = 0;
   unsigned segment_index = 0;
-  for (const auto& pdu : pdus) {
+  for (auto& pdu : pdus) {
     if (pdu.pdu.length() > network_gateway_udp_max_len) {
       logger.log_error(
           "PDU of {} bytes exceeds maximum length of {} bytes", pdu.pdu.length(), network_gateway_udp_max_len);
@@ -105,13 +159,8 @@ void udp_network_gateway_impl::handle_pdu_impl(span<udp_tx_pdu_t> pdus)
       }
     }
 
-    tx_ctx.mmsg[msg_index].msg_hdr.msg_iov        = tx_ctx.msgs[msg_index].data();
-    tx_ctx.mmsg[msg_index].msg_hdr.msg_iovlen     = segment_index;
-    tx_ctx.mmsg[msg_index].msg_hdr.msg_name       = (void*)&pdu.dst_addr;
-    tx_ctx.mmsg[msg_index].msg_hdr.msg_namelen    = sizeof(pdu.dst_addr);
-    tx_ctx.mmsg[msg_index].msg_hdr.msg_control    = nullptr;
-    tx_ctx.mmsg[msg_index].msg_hdr.msg_controllen = 0;
-    tx_ctx.mmsg[msg_index].msg_hdr.msg_flags      = 0;
+    build_tx_msghdr(
+        pdu, tx_ctx.msgs[msg_index], segment_index, tx_ctx.mmsg[msg_index].msg_hdr, tx_ctx.cmsg_bufs[msg_index]);
 
     segment_index = 0;
     msg_index++;
@@ -429,6 +478,14 @@ bool udp_network_gateway_impl::set_sockopts()
       return false;
     }
   }
+#ifdef IPV6_FLOWINFO_SEND
+  if (local_addr.ss_family == AF_INET6) {
+    int one = 1;
+    if (::setsockopt(sock_fd.value(), IPPROTO_IPV6, IPV6_FLOWINFO_SEND, &one, sizeof(one)) != 0) {
+      logger.log_debug("IPV6_FLOWINFO_SEND not enabled on IPv6 UDP socket: {}", ::strerror(errno));
+    }
+  }
+#endif
   logger.log_debug("Successfully set socket options");
   return true;
 }

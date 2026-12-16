@@ -771,6 +771,65 @@ TEST_F(cu_up_test, dl_data_forwarding)
   ::close(upf_info.sock_fd);
 }
 
+TEST_F(cu_up_test, when_bearer_context_mod_contains_qos_map_info_then_f1u_gw_receives_dscp_and_flow_label)
+{
+  cu_up_config cfg = get_default_cu_up_config();
+  upf_info_t   upf_info = init_upf();
+  ASSERT_GE(upf_info.sock_fd, 0);
+  cfg.ngu_cfg.upf_port = ntohs(upf_info.upf_addr.sin_port);
+  init(cfg, get_default_cu_up_dependencies());
+
+  e1ap_message asn1_setup = generate_bearer_context_setup_request(9);
+  std::optional<e1ap_bearer_context_setup_request> setup_req = make_e1ap_bearer_context_setup_request(
+      asn1_setup.pdu.init_msg().value.bearer_context_setup_request(), cu_up_e1_index_t::min, test_logger);
+  ASSERT_TRUE(setup_req.has_value());
+  setup_req->e1_index = cu_up_e1_index_t{0};
+  e1ap_bearer_context_setup_response setup_resp =
+      cu_up->get_cu_up_manager()->handle_bearer_context_setup_request(*setup_req);
+  ASSERT_TRUE(setup_resp.success);
+  ASSERT_FALSE(setup_resp.pdu_session_resource_setup_list.empty());
+  const auto& pdu_setup = *setup_resp.pdu_session_resource_setup_list.begin();
+  ASSERT_FALSE(pdu_setup.drb_setup_list_ng_ran.empty());
+  const drb_id_t drb_id = pdu_setup.drb_setup_list_ng_ran.begin()->drb_id;
+
+  e1ap_bearer_context_modification_request mod_req;
+  mod_req.ue_index = setup_resp.ue_index;
+  auto& ng_mod     = mod_req.ng_ran_bearer_context_mod_request.emplace();
+  e1ap_pdu_session_res_to_modify_item pdu_mod;
+  pdu_mod.pdu_session_id = pdu_setup.pdu_session_id;
+  e1ap_drb_to_modify_item_ng_ran drb_mod;
+  drb_mod.drb_id = drb_id;
+  e1ap_up_params_item dl_param;
+  dl_param.up_tnl_info     = {transport_layer_address::create_from_string("10.53.2.12"), int_to_gtpu_teid(0x33)};
+  dl_param.cell_group_id   = 0;
+  dl_param.dscp            = 46;
+  dl_param.ipv6_flow_label = 0x54321;
+  drb_mod.dl_up_params.push_back(dl_param);
+  pdu_mod.drb_to_modify_list_ng_ran.emplace(drb_id, std::move(drb_mod));
+  ng_mod.pdu_session_res_to_modify_list.emplace(pdu_setup.pdu_session_id, std::move(pdu_mod));
+
+  std::promise<e1ap_bearer_context_modification_response> done;
+  auto                                                   fut = done.get_future();
+  ASSERT_TRUE(cu_up->get_cu_up_manager()->schedule_ue_async_task(
+      setup_resp.ue_index,
+      launch_async([this, mod_req = std::move(mod_req), &done](coro_context<async_task<void>>& ctx) mutable {
+        CORO_BEGIN(ctx);
+        CORO_AWAIT_VALUE(e1ap_bearer_context_modification_response res,
+                         cu_up->get_cu_up_manager()->handle_bearer_context_modification_request(mod_req));
+        done.set_value(std::move(res));
+        CORO_RETURN();
+      })));
+
+  ASSERT_TRUE(wait_until([&fut]() { return fut.wait_for(std::chrono::milliseconds{0}) == std::future_status::ready; },
+                         std::chrono::milliseconds{5000}));
+  e1ap_bearer_context_modification_response mod_resp = fut.get();
+  ASSERT_TRUE(mod_resp.success);
+  EXPECT_EQ(f1u_gw->last_qos_params.dscp, 46U);
+  EXPECT_EQ(f1u_gw->last_qos_params.ipv6_flow_label, 0x54321U);
+
+  ::close(upf_info.sock_fd);
+}
+
 int main(int argc, char** argv)
 {
   ::testing::InitGoogleTest(&argc, argv);

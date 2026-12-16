@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "ocudu/gateways/udp_network_gateway.h"
 #include "ocudu/ran/gtpu/gtpu_logical_interface.h"
 #include "ocudu/ran/gtpu/gtpu_teid.h"
 #include "ocudu/ran/pdcp/pdcp_sn_size.h"
@@ -66,6 +67,7 @@ struct gtpu_tunnel_nru_config {
     gtpu_teid_t            peer_teid;
     std::string            peer_addr;
     uint16_t               peer_port;
+    udp_tx_qos_params      qos_params{};
   } tx;
 };
 

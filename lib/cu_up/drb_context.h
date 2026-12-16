@@ -11,6 +11,7 @@
 #include "adapters/pdcp_adapters.h"
 #include "qos_flow_context.h"
 #include "ocudu/f1u/cu_up/f1u_config.h"
+#include "ocudu/gateways/udp_network_gateway.h"
 #include "ocudu/gtpu/gtpu_teid_pool.h"
 #include "ocudu/gtpu/gtpu_tunnel_pdcp.h"
 #include "ocudu/pcap/dlt_pcap.h"
@@ -64,9 +65,10 @@ struct drb_context {
 
   bool stopped = false;
 
-  drb_id_t    drb_id;
-  gtpu_teid_t f1u_ul_teid;
-  f1u_config  f1u_cfg;
+  drb_id_t          drb_id;
+  gtpu_teid_t       f1u_ul_teid;
+  f1u_config        f1u_cfg;
+  udp_tx_qos_params f1u_tx_qos_params{};
 
   /// Local endpoint of the DL data forwarding tunnel of this DRB, where the target receives the forwarded data.
   /// Allocated when the gNB-CU-CP requests DRB level data forwarding (TS 37.483 section 9.3.2.5).

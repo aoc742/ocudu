@@ -280,6 +280,14 @@ public:
     attached_ul_teid_list.push_back(ul_up_tnl_info.gtp_teid);
   }
 
+  void attach_dl_teid(const up_transport_layer_info& ul_up_tnl_info,
+                      const up_transport_layer_info& dl_up_tnl_info,
+                      udp_tx_qos_params              qos_params) override
+  {
+    last_qos_params = qos_params;
+    attached_ul_teid_list.push_back(ul_up_tnl_info.gtp_teid);
+  }
+
   void disconnect_cu_bearer(const up_transport_layer_info& ul_up_tnl_info) override
   {
     removed_ul_teid_list.push_back(ul_up_tnl_info.gtp_teid);
@@ -288,6 +296,7 @@ public:
   std::list<gtpu_teid_t> created_ul_teid_list  = {};
   std::list<gtpu_teid_t> attached_ul_teid_list = {};
   std::list<gtpu_teid_t> removed_ul_teid_list  = {};
+  udp_tx_qos_params      last_qos_params{};
 };
 
 class dummy_gtpu_gateway final : public gtpu_tnl_pdu_session

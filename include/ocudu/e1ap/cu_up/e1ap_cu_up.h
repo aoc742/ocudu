@@ -8,6 +8,7 @@
 #include "ocudu/cu_up/cu_up_types.h"
 #include "ocudu/e1ap/common/e1_setup_messages.h"
 #include "ocudu/e1ap/common/e1ap_common.h"
+#include "ocudu/e1ap/common/e1ap_iab_types.h"
 #include "ocudu/e1ap/cu_up/e1ap_cu_up_bearer_context_update.h"
 #include "ocudu/support/async/async_task.h"
 
@@ -99,6 +100,19 @@ public:
 
   /// \brief Schedules async task on UE.
   [[nodiscard]] virtual bool on_schedule_ue_async_task(cu_up_ue_index_t ue_index, async_task<void> task) = 0;
+
+  /// \brief Notifies the CU-UP manager of an IAB-UPTNLAddressUpdate request (proc 24).
+  virtual e1ap_iab_up_tnl_address_update_response
+  on_iab_up_tnl_address_update_received(const e1ap_iab_up_tnl_address_update_request& msg)
+  {
+    (void)msg;
+    e1ap_iab_up_tnl_address_update_response resp;
+    resp.success = true;
+    return resp;
+  }
+
+  /// \brief Notifies the CU-UP manager of an IABPSKNotification (proc 28).
+  virtual void on_iab_psk_notification_received(const e1ap_iab_psk_notification& msg) { (void)msg; }
 };
 
 /// Methods used by E1AP to notify the CU-UP manager of connection drops.

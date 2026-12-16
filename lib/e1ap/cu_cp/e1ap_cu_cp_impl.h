@@ -34,6 +34,9 @@ public:
   // e1ap_connection_manager functions.
   async_task<void> handle_cu_cp_e1_reset_message(const cu_cp_reset& reset) override;
   void             handle_cu_up_e1_setup_response(const cu_up_e1_setup_response& msg) override;
+  async_task<e1ap_iab_up_tnl_address_update_response>
+  handle_iab_up_tnl_address_update(const e1ap_iab_up_tnl_address_update_request& request) override;
+  void handle_iab_psk_notification(const e1ap_iab_psk_notification& notif) override;
 
   // e1ap_bearer_context_manager functions
   async_task<e1ap_bearer_context_setup_response>

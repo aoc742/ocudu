@@ -181,6 +181,18 @@ public:
 
   void on_connection_loss(cu_up_e1_index_t e1_index) override {}
 
+  e1ap_iab_up_tnl_address_update_response
+  on_iab_up_tnl_address_update_received(const e1ap_iab_up_tnl_address_update_request& msg) override
+  {
+    last_iab_up_tnl_update = msg;
+    return next_iab_up_tnl_update_resp;
+  }
+
+  void on_iab_psk_notification_received(const e1ap_iab_psk_notification& msg) override
+  {
+    last_iab_psk_notif = msg.copy();
+  }
+
   void set_ue_index(uint16_t ue_index_) { ue_index = int_to_ue_index(ue_index_); }
 
   bool ue_task_scheduling_fails = false;
@@ -188,6 +200,9 @@ public:
   ocuup::e1ap_bearer_context_release_command      last_bearer_context_release_command;
   ocuup::e1ap_bearer_context_modification_request last_bearer_context_modification_request;
   ocuup::e1ap_bearer_context_setup_request        last_bearer_context_setup_request;
+  std::optional<e1ap_iab_up_tnl_address_update_request> last_iab_up_tnl_update;
+  e1ap_iab_up_tnl_address_update_response               next_iab_up_tnl_update_resp{.success = true};
+  std::optional<e1ap_iab_psk_notification>              last_iab_psk_notif;
 
 private:
   ocudulog::basic_logger& logger;

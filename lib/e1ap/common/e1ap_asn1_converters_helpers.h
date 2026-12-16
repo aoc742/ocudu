@@ -744,6 +744,49 @@ e1ap_asn1_to_data_forwarding_qos_flow_ids(const asn1::e1ap::data_forwarding_info
                                                 e1ap_data_forwarding_ie_exts_to_asn1(span<const qos_flow_id_t>{})};
 }
 
+/// Converts a single \c e1ap_up_params_item to an E1AP ASN.1 \c up_params_item_s, including Rel-16+ QoS-Mapping-Info.
+[[nodiscard]] inline asn1::e1ap::up_params_item_s e1ap_up_param_to_asn1(const e1ap_up_params_item& param,
+                                                                        uint8_t                    cell_group_id)
+{
+  asn1::e1ap::qos_map_info_s qos_map{};
+  const bool                 has_qos_map = param.dscp.has_value() or param.ipv6_flow_label.has_value();
+  if (param.dscp.has_value()) {
+    qos_map.dscp_present = true;
+    qos_map.dscp.from_number(*param.dscp & 0x3fU);
+  }
+  if (param.ipv6_flow_label.has_value()) {
+    qos_map.flow_label_present = true;
+    qos_map.flow_label.from_number(*param.ipv6_flow_label & 0xfffffU);
+  }
+
+  return asn1::e1ap::up_params_item_s{
+      .ie_exts_present = has_qos_map,
+      .up_tnl_info     = up_transport_layer_info_to_e1ap_asn1(param.up_tnl_info),
+      .cell_group_id   = cell_group_id,
+      .ie_exts         = asn1::e1ap::up_params_item_ext_ies_container{
+                  .qos_map_info_present      = has_qos_map,
+                  .indirect_path_ind_present = false,
+                  .qos_map_info              = qos_map,
+                  .indirect_path_ind         = asn1::e1ap::indirect_path_ind_e{}}};
+}
+
+/// Converts an E1AP ASN.1 \c up_params_item_s to \c e1ap_up_params_item, extracting QoS-Mapping-Info when present.
+[[nodiscard]] inline e1ap_up_params_item e1ap_asn1_to_up_params_item(const asn1::e1ap::up_params_item_s& asn1_item)
+{
+  e1ap_up_params_item item;
+  item.up_tnl_info   = asn1_to_up_transport_layer_info(asn1_item.up_tnl_info);
+  item.cell_group_id = asn1_item.cell_group_id;
+  if (asn1_item.ie_exts_present and asn1_item.ie_exts.qos_map_info_present) {
+    if (asn1_item.ie_exts.qos_map_info.dscp_present) {
+      item.dscp = static_cast<uint8_t>(asn1_item.ie_exts.qos_map_info.dscp.to_number());
+    }
+    if (asn1_item.ie_exts.qos_map_info.flow_label_present) {
+      item.ipv6_flow_label = static_cast<uint32_t>(asn1_item.ie_exts.qos_map_info.flow_label.to_number());
+    }
+  }
+  return item;
+}
+
 /// \brief Converts the E1AP UL UP transport parameters to the E1AP ASN.1 UP parameters list.
 ///
 /// Note that the cell group ID is not propagated to the ASN.1 object.
@@ -753,17 +796,7 @@ e1ap_up_params_to_asn1(span<const e1ap_up_params_item> ul_up_transport_params)
   asn1::e1ap::up_params_l asn1_up_params;
 
   for (const auto& ul_up_transport_param : ul_up_transport_params) {
-    asn1_up_params.push_back(asn1::e1ap::up_params_item_s{
-        .ie_exts_present = false,
-        .up_tnl_info     = up_transport_layer_info_to_e1ap_asn1(ul_up_transport_param.up_tnl_info),
-        .cell_group_id   = default_cell_group_id,
-        .ie_exts         = asn1::e1ap::up_params_item_ext_ies_container{
-                    .qos_map_info_present      = false,
-                    .indirect_path_ind_present = false,
-                    .qos_map_info =
-                asn1::e1ap::qos_map_info_s{
-                            .dscp_present = false, .flow_label_present = false, .dscp = {}, .flow_label = {}},
-                    .indirect_path_ind = asn1::e1ap::indirect_path_ind_e{}}});
+    asn1_up_params.push_back(e1ap_up_param_to_asn1(ul_up_transport_param, default_cell_group_id));
   }
 
   return asn1_up_params;

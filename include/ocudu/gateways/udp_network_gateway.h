@@ -7,7 +7,9 @@
 #include "ocudu/gateways/network_gateway.h"
 #include "ocudu/gateways/udp_network_gateway_metrics.h"
 #include "ocudu/support/io/io_broker.h"
+#include <cstdint>
 #include <netdb.h>
+#include <optional>
 
 struct sockaddr_storage;
 
@@ -29,6 +31,12 @@ struct udp_network_gateway_config : common_network_gateway_config {
   bool                   warn_on_drop  = false; ///< Log a warning instead of an info message whenever a PDU is dropped.
 };
 
+/// Per-PDU QoS parameters for UDP socket ancillary transmission (DSCP and IPv6 Flow Label).
+struct udp_tx_qos_params {
+  std::optional<uint8_t>  dscp;
+  std::optional<uint32_t> ipv6_flow_label;
+};
+
 /// Interface to inject PDUs into gateway entity.
 class udp_network_gateway_data_handler
 {
@@ -39,6 +47,13 @@ public:
   /// \param pdu The PDU to be transmitted.
   /// \param dest_addr The destination address of that PDU.
   virtual void handle_pdu(byte_buffer pdu, const sockaddr_storage& dest_addr) = 0;
+
+  /// \brief handle_pdu Transmit a new PDU with optional per-PDU DSCP and IPv6 Flow Label.
+  virtual void handle_pdu(byte_buffer pdu, const sockaddr_storage& dest_addr, udp_tx_qos_params qos_params)
+  {
+    (void)qos_params;
+    handle_pdu(std::move(pdu), dest_addr);
+  }
 };
 
 /// Interface to trigger bind/listen/connect operations on gateway socket.

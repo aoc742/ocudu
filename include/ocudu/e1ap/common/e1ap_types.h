@@ -7,6 +7,7 @@
 
 #include "ocudu/adt/byte_buffer.h"
 #include "ocudu/adt/slotted_vector.h"
+#include "ocudu/e1ap/common/e1ap_iab_types.h"
 #include "ocudu/ran/cause/e1ap_cause.h"
 #include "ocudu/ran/cu_types.h"
 #include "ocudu/ran/pdcp/pdcp_discard_timer.h"
@@ -190,7 +191,9 @@ enum class e1ap_activity_notif_level { drb = 0, pdu_session, ue };
 
 struct e1ap_up_params_item {
   up_transport_layer_info up_tnl_info;
-  uint8_t                 cell_group_id;
+  uint8_t                 cell_group_id = 0;
+  std::optional<uint8_t>  dscp;
+  std::optional<uint32_t> ipv6_flow_label;
 };
 
 struct e1ap_qos_flow_item {

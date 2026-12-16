@@ -7,8 +7,11 @@
 
 #include "e1ap_asn1_converters.h"
 #include "ocudu/asn1/e1ap/e1ap_pdu_contents.h"
+#include "ocudu/e1ap/common/e1_setup_messages.h"
+#include "ocudu/e1ap/common/e1ap_iab_types.h"
 #include "ocudu/ran/bcd_helper.h"
 #include "ocudu/ran/qos/qos_prio_level.h"
+#include "ocudu/ran/up_transport_layer_info.h"
 
 namespace ocudu {
 
@@ -75,6 +78,94 @@ inline void fill_e1ap_cu_up_e1_setup_request(cu_up_e1_setup_request&            
   if (asn1_req->gnb_cu_up_capacity_present) {
     req.gnb_cu_up_capacity = asn1_req->gnb_cu_up_capacity;
   }
+}
+
+/// Converts \c e1ap_iab_up_tnl_address_update_request to ASN.1 IAB-UPTNLAddressUpdate.
+inline void fill_asn1_iab_up_tnl_address_update_request(asn1::e1ap::iab_up_tnl_address_upd_ies_container& out,
+                                                        const e1ap_iab_up_tnl_address_update_request&     in)
+{
+  out.dl_up_tnl_address_to_upd_list_present = not in.dl_up_tnl_address_to_update_list.empty();
+  out.dl_up_tnl_address_to_upd_list.resize(in.dl_up_tnl_address_to_update_list.size());
+  for (size_t i = 0; i != in.dl_up_tnl_address_to_update_list.size(); ++i) {
+    tla_to_asn1_bitstring(out.dl_up_tnl_address_to_upd_list[i].old_tnl_adress,
+                          in.dl_up_tnl_address_to_update_list[i].old_ip_address);
+    tla_to_asn1_bitstring(out.dl_up_tnl_address_to_upd_list[i].new_tnl_adress,
+                          in.dl_up_tnl_address_to_update_list[i].new_ip_address);
+  }
+}
+
+/// Converts ASN.1 IAB-UPTNLAddressUpdate to \c e1ap_iab_up_tnl_address_update_request.
+inline e1ap_iab_up_tnl_address_update_request
+asn1_to_e1ap_iab_up_tnl_address_update_request(const asn1::e1ap::iab_up_tnl_address_upd_ies_container& in)
+{
+  e1ap_iab_up_tnl_address_update_request out;
+  if (in.dl_up_tnl_address_to_upd_list_present) {
+    for (const auto& item : in.dl_up_tnl_address_to_upd_list) {
+      out.dl_up_tnl_address_to_update_list.push_back(
+          {.old_ip_address = tla_from_asn1_bitstring(item.old_tnl_adress),
+           .new_ip_address = tla_from_asn1_bitstring(item.new_tnl_adress)});
+    }
+  }
+  return out;
+}
+
+/// Converts \c e1ap_iab_up_tnl_address_update_response to ASN.1 IAB-UPTNLAddressUpdateAcknowledge.
+inline void
+fill_asn1_iab_up_tnl_address_update_ack(asn1::e1ap::iab_up_tnl_address_upd_ack_ies_container& out,
+                                        const e1ap_iab_up_tnl_address_update_response&        in)
+{
+  out.ul_up_tnl_address_to_upd_list_present = not in.ul_up_tnl_address_to_update_list.empty();
+  out.ul_up_tnl_address_to_upd_list.resize(in.ul_up_tnl_address_to_update_list.size());
+  for (size_t i = 0; i != in.ul_up_tnl_address_to_update_list.size(); ++i) {
+    tla_to_asn1_bitstring(out.ul_up_tnl_address_to_upd_list[i].old_tnl_adress,
+                          in.ul_up_tnl_address_to_update_list[i].old_ip_address);
+    tla_to_asn1_bitstring(out.ul_up_tnl_address_to_upd_list[i].new_tnl_adress,
+                          in.ul_up_tnl_address_to_update_list[i].new_ip_address);
+  }
+}
+
+/// Converts ASN.1 IAB-UPTNLAddressUpdateAcknowledge to \c e1ap_iab_up_tnl_address_update_response.
+inline e1ap_iab_up_tnl_address_update_response
+asn1_to_e1ap_iab_up_tnl_address_update_ack(const asn1::e1ap::iab_up_tnl_address_upd_ack_ies_container& in)
+{
+  e1ap_iab_up_tnl_address_update_response out;
+  out.success = true;
+  if (in.ul_up_tnl_address_to_upd_list_present) {
+    for (const auto& item : in.ul_up_tnl_address_to_upd_list) {
+      out.ul_up_tnl_address_to_update_list.push_back(
+          {.old_ip_address = tla_from_asn1_bitstring(item.old_tnl_adress),
+           .new_ip_address = tla_from_asn1_bitstring(item.new_tnl_adress)});
+    }
+  }
+  return out;
+}
+
+/// Converts \c e1ap_iab_psk_notification to ASN.1 IABPSKNotification.
+inline void fill_asn1_iab_psk_notification(asn1::e1ap::iabpsk_notif_ies_container& out,
+                                           const e1ap_iab_psk_notification&      in)
+{
+  out.iab_donor_cu_up_psk_info.resize(in.psk_info_list.size());
+  for (size_t i = 0; i != in.psk_info_list.size(); ++i) {
+    out.iab_donor_cu_up_psk_info[i].iab_donor_cu_up_psk = in.psk_info_list[i].iab_donor_cu_up_psk.copy();
+    tla_to_asn1_bitstring(out.iab_donor_cu_up_psk_info[i].iab_donor_cu_up_ip_address,
+                          in.psk_info_list[i].iab_donor_cu_up_ip_address);
+    tla_to_asn1_bitstring(out.iab_donor_cu_up_psk_info[i].iab_du_ip_address,
+                          in.psk_info_list[i].iab_du_ip_address);
+  }
+}
+
+/// Converts ASN.1 IABPSKNotification to \c e1ap_iab_psk_notification.
+inline e1ap_iab_psk_notification
+asn1_to_e1ap_iab_psk_notification(const asn1::e1ap::iabpsk_notif_ies_container& in)
+{
+  e1ap_iab_psk_notification out;
+  out.psk_info_list.reserve(in.iab_donor_cu_up_psk_info.size());
+  for (const auto& item : in.iab_donor_cu_up_psk_info) {
+    out.psk_info_list.push_back({.iab_donor_cu_up_psk        = item.iab_donor_cu_up_psk.copy(),
+                                 .iab_donor_cu_up_ip_address = tla_from_asn1_bitstring(item.iab_donor_cu_up_ip_address),
+                                 .iab_du_ip_address          = tla_from_asn1_bitstring(item.iab_du_ip_address)});
+  }
+  return out;
 }
 
 } // namespace ocudu

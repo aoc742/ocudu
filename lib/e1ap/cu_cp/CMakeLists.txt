@@ -13,6 +13,7 @@ add_library(ocudu_e1ap_cu_cp
         procedures/bearer_context_modification_procedure.cpp
         procedures/cu_cp_e1_reset_procedure.cpp
         procedures/e1_release_procedure.cpp
+        procedures/e1ap_cu_cp_iab_procedures.cpp
         procedures/e1ap_stop_procedure.cpp
         ue_context/e1ap_cu_cp_ue_context.cpp)
 target_include_directories(ocudu_e1ap_cu_cp PRIVATE ..)

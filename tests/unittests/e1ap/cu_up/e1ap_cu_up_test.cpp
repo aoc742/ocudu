@@ -5,9 +5,12 @@
 
 #include "../common/test_helpers.h"
 #include "e1ap_cu_up_test_helpers.h"
+#include "lib/e1ap/common/e1ap_asn1_converters_helpers.h"
+#include "lib/e1ap/common/e1ap_asn1_helpers.h"
 #include "lib/e1ap/common/e1ap_asn1_utils.h"
 #include "tests/test_doubles/e1ap/e1ap_cu_up_test_messages.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/asn1/e1ap/common.h"
 #include "ocudu/asn1/e1ap/e1ap_pdu_contents.h"
 #include "ocudu/ran/bcd_helper.h"
 #include "ocudu/support/async/async_test_utils.h"
@@ -646,6 +649,80 @@ TEST_F(e1ap_cu_up_test, when_bearer_context_valid_and_resume_requested_dl_status
   ASSERT_EQ(asn1::e1ap::e1ap_pdu_c::types_opts::options::init_msg, e1ap_gw.last_tx_e1ap_pdu.pdu.type());
   ASSERT_EQ(asn1::e1ap::e1ap_elem_procs_o::init_msg_c::types_opts::options::dl_data_notif,
             e1ap_gw.last_tx_e1ap_pdu.pdu.init_msg().value.type());
+}
+
+TEST_F(e1ap_cu_up_test, when_iab_up_tnl_address_update_and_psk_notif_received_then_cu_up_handles_them)
+{
+  run_e1_setup_procedure();
+
+  cu_up_notifier.next_iab_up_tnl_update_resp.success = true;
+  cu_up_notifier.next_iab_up_tnl_update_resp.ul_up_tnl_address_to_update_list.push_back(
+      {.old_ip_address = transport_layer_address::create_from_string("10.53.2.12"),
+       .new_ip_address = transport_layer_address::create_from_string("10.53.3.11")});
+
+  e1ap_message upd_msg;
+  upd_msg.pdu.set_init_msg().load_info_obj(ASN1_E1AP_ID_I_AB_UP_TNL_ADDRESS_UPD);
+  auto& upd           = upd_msg.pdu.init_msg().value.iab_up_tnl_address_upd();
+  upd->transaction_id = 5;
+  e1ap_iab_up_tnl_address_update_request req;
+  req.dl_up_tnl_address_to_update_list.push_back(
+      {.old_ip_address = transport_layer_address::create_from_string("10.53.2.11"),
+       .new_ip_address = transport_layer_address::create_from_string("10.53.3.10")});
+  fill_asn1_iab_up_tnl_address_update_request(*upd, req);
+  e1ap->handle_message(upd_msg);
+
+  ASSERT_TRUE(cu_up_notifier.last_iab_up_tnl_update.has_value());
+  ASSERT_EQ(e1ap_gw.last_tx_e1ap_pdu.pdu.type(), asn1::e1ap::e1ap_pdu_c::types_opts::options::successful_outcome);
+  ASSERT_EQ(e1ap_gw.last_tx_e1ap_pdu.pdu.successful_outcome().value.type(),
+            asn1::e1ap::e1ap_elem_procs_o::successful_outcome_c::types_opts::options::iab_up_tnl_address_upd_ack);
+
+  e1ap_message psk_msg;
+  psk_msg.pdu.set_init_msg().load_info_obj(ASN1_E1AP_ID_I_ABPSK_NOTIF);
+  auto& psk           = psk_msg.pdu.init_msg().value.iabpsk_notif();
+  psk->transaction_id = 6;
+  e1ap_iab_psk_notification notif;
+  notif.psk_info_list.push_back({.iab_donor_cu_up_psk        = byte_buffer::create({0x01, 0x02}).value(),
+                                 .iab_donor_cu_up_ip_address = transport_layer_address::create_from_string("10.53.2.11"),
+                                 .iab_du_ip_address          = transport_layer_address::create_from_string("10.53.3.10")});
+  fill_asn1_iab_psk_notification(*psk, notif);
+  e1ap->handle_message(psk_msg);
+
+  ASSERT_TRUE(cu_up_notifier.last_iab_psk_notif.has_value());
+  ASSERT_EQ(cu_up_notifier.last_iab_psk_notif->psk_info_list.size(), 1U);
+}
+
+TEST_F(e1ap_cu_up_test, when_bearer_context_mod_contains_qos_map_info_then_dscp_and_flow_label_are_parsed)
+{
+  run_e1_setup_procedure();
+  this->setup_bearer(9);
+
+  e1ap_message mod_msg = generate_bearer_context_modification_request(9, 0);
+  auto&        mod_req = *mod_msg.pdu.init_msg().value.bearer_context_mod_request();
+  ASSERT_TRUE(mod_req.sys_bearer_context_mod_request_present);
+  auto& pdu_mod = mod_req.sys_bearer_context_mod_request.ng_ran_bearer_context_mod_request()
+                      .pdu_session_res_to_modify_list[0];
+  if (pdu_mod.drb_to_modify_list_ng_ran.size() > 0) {
+    e1ap_up_params_item item;
+    item.up_tnl_info     = {transport_layer_address::create_from_string("10.53.2.12"), int_to_gtpu_teid(0x22)};
+    item.cell_group_id   = 0;
+    item.dscp            = 34;
+    item.ipv6_flow_label = 0x12345;
+    pdu_mod.drb_to_modify_list_ng_ran[0].dl_up_params.push_back(details::e1ap_up_param_to_asn1(item, 0));
+  }
+  e1ap->handle_message(mod_msg);
+
+  ASSERT_TRUE(cu_up_notifier.last_bearer_context_modification_request.ng_ran_bearer_context_mod_request.has_value());
+  const auto& mod_list =
+      cu_up_notifier.last_bearer_context_modification_request.ng_ran_bearer_context_mod_request
+          ->pdu_session_res_to_modify_list;
+  ASSERT_FALSE(mod_list.empty());
+  const auto& rx_pdu_mod = *mod_list.begin();
+  if (not rx_pdu_mod.drb_to_modify_list_ng_ran.empty()) {
+    const auto& rx_dl = rx_pdu_mod.drb_to_modify_list_ng_ran.begin()->dl_up_params;
+    ASSERT_FALSE(rx_dl.empty());
+    EXPECT_EQ(rx_dl.back().dscp, 34U);
+    EXPECT_EQ(rx_dl.back().ipv6_flow_label, 0x12345U);
+  }
 }
 
 int main(int argc, char** argv)

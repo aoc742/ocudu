@@ -72,7 +72,7 @@ public:
       return;
     }
     logger.log_info(buf.begin(), buf.end(), "TX PDU. pdu_len={} teid={}", buf.length(), hdr.teid);
-    send_pdu(std::move(buf), peer_sockaddr);
+    send_pdu(std::move(buf), peer_sockaddr, cfg.qos_params);
   }
 
   void handle_sdu(nru_ul_message ul_message) final
@@ -121,7 +121,7 @@ public:
       return;
     }
     logger.log_info(buf.begin(), buf.end(), "TX PDU. pdu_len={} teid={}", buf.length(), hdr.teid);
-    send_pdu(std::move(buf), peer_sockaddr);
+    send_pdu(std::move(buf), peer_sockaddr, cfg.qos_params);
   }
 
 private:

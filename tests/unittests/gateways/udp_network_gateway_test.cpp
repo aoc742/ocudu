@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 
 #include "test_helpers.h"
+#include "lib/gateways/udp_network_gateway_impl.h"
 #include "ocudu/gateways/udp_network_gateway.h"
 #include "ocudu/gateways/udp_network_gateway_factory.h"
 #include "ocudu/support/executors/inline_task_executor.h"
@@ -358,4 +359,106 @@ TEST_F(udp_network_gateway_tester, when_hostname_resolved_then_trx_succeeds)
   }
   // oversized PDU not expected to be received
   ASSERT_TRUE(server_data_notifier.empty());
+}
+
+TEST_F(udp_network_gateway_tester, when_per_pdu_qos_params_provided_then_msghdr_carries_dscp_and_flow_label)
+{
+  // IPv4 DSCP test
+  {
+    udp_tx_pdu_t tx_pdu{};
+    ASSERT_TRUE(tx_pdu.pdu.append(std::array<uint8_t, 4>{1, 2, 3, 4}));
+    auto* sin       = reinterpret_cast<::sockaddr_in*>(&tx_pdu.dst_addr);
+    sin->sin_family = AF_INET;
+    sin->sin_port   = htons(2152);
+    ASSERT_EQ(inet_pton(AF_INET, "127.0.0.1", &sin->sin_addr), 1);
+    tx_pdu.qos_params.dscp = 46;
+
+    std::array<::iovec, 1>                              iovs{};
+    ::msghdr                                            hdr{};
+    std::array<uint8_t, transmit_context::cmsg_buf_size> cmsg_buf{};
+    udp_network_gateway_impl::build_tx_msghdr(tx_pdu, iovs, 1, hdr, cmsg_buf);
+
+    ASSERT_NE(hdr.msg_control, nullptr);
+    ASSERT_EQ(hdr.msg_controllen, CMSG_SPACE(sizeof(int)));
+    ::cmsghdr* cmsg = CMSG_FIRSTHDR(&hdr);
+    ASSERT_NE(cmsg, nullptr);
+    EXPECT_EQ(cmsg->cmsg_level, IPPROTO_IP);
+    EXPECT_EQ(cmsg->cmsg_type, IP_TOS);
+    int tos = 0;
+    std::memcpy(&tos, CMSG_DATA(cmsg), sizeof(int));
+    EXPECT_EQ(tos, 46 << 2);
+  }
+
+  // IPv6 TCLASS + Flow Label test
+  {
+    udp_tx_pdu_t tx_pdu{};
+    ASSERT_TRUE(tx_pdu.pdu.append(std::array<uint8_t, 4>{5, 6, 7, 8}));
+    auto* sin6        = reinterpret_cast<::sockaddr_in6*>(&tx_pdu.dst_addr);
+    sin6->sin6_family = AF_INET6;
+    sin6->sin6_port   = htons(2152);
+    ASSERT_EQ(inet_pton(AF_INET6, "::1", &sin6->sin6_addr), 1);
+    tx_pdu.qos_params.dscp            = 34;
+    tx_pdu.qos_params.ipv6_flow_label = 0xabcde;
+
+    std::array<::iovec, 1>                              iovs{};
+    ::msghdr                                            hdr{};
+    std::array<uint8_t, transmit_context::cmsg_buf_size> cmsg_buf{};
+    udp_network_gateway_impl::build_tx_msghdr(tx_pdu, iovs, 1, hdr, cmsg_buf);
+
+    EXPECT_EQ(sin6->sin6_flowinfo, htonl(0xabcdeU));
+    ASSERT_NE(hdr.msg_control, nullptr);
+    ::cmsghdr* cmsg = CMSG_FIRSTHDR(&hdr);
+    ASSERT_NE(cmsg, nullptr);
+    EXPECT_EQ(cmsg->cmsg_level, IPPROTO_IPV6);
+    EXPECT_EQ(cmsg->cmsg_type, IPV6_TCLASS);
+    int tclass = 0;
+    std::memcpy(&tclass, CMSG_DATA(cmsg), sizeof(int));
+    EXPECT_EQ(tclass, 34 << 2);
+  }
+
+  // No QoS params -> zero cmsg overhead
+  {
+    udp_tx_pdu_t tx_pdu{};
+    auto*        sin = reinterpret_cast<::sockaddr_in*>(&tx_pdu.dst_addr);
+    sin->sin_family  = AF_INET;
+    std::array<::iovec, 1>                              iovs{};
+    ::msghdr                                            hdr{};
+    std::array<uint8_t, transmit_context::cmsg_buf_size> cmsg_buf{};
+    udp_network_gateway_impl::build_tx_msghdr(tx_pdu, iovs, 1, hdr, cmsg_buf);
+    EXPECT_EQ(hdr.msg_control, nullptr);
+    EXPECT_EQ(hdr.msg_controllen, 0U);
+  }
+}
+
+TEST_F(udp_network_gateway_tester, when_dscp_passed_to_handle_pdu_then_loopback_tx_succeeds)
+{
+  udp_network_gateway_config server_config;
+  server_config.bind_address      = "127.0.0.1";
+  server_config.bind_port         = 0;
+  server_config.non_blocking_mode = true;
+
+  udp_network_gateway_config client_config;
+  client_config.bind_address      = "127.0.0.1";
+  client_config.bind_port         = 0;
+  client_config.non_blocking_mode = true;
+
+  set_config(server_config, client_config);
+  ASSERT_TRUE(server->create_and_bind());
+  ASSERT_TRUE(client->create_and_bind());
+  start_receive_thread();
+
+  std::optional<uint16_t> server_port = server->get_bind_port();
+  ASSERT_TRUE(server_port.has_value());
+
+  sockaddr_storage addr_storage = {};
+  auto*            sin          = reinterpret_cast<sockaddr_in*>(&addr_storage);
+  sin->sin_family               = AF_INET;
+  sin->sin_port                 = htons(*server_port);
+  ASSERT_EQ(inet_pton(AF_INET, "127.0.0.1", &sin->sin_addr), 1);
+
+  byte_buffer pdu = make_small_tx_byte_buffer();
+  client->handle_pdu(pdu.copy(), addr_storage, udp_tx_qos_params{.dscp = 46});
+  expected<byte_buffer> rx_pdu = server_data_notifier.get_rx_pdu_blocking();
+  ASSERT_TRUE(rx_pdu.has_value());
+  EXPECT_EQ(rx_pdu.value(), pdu);
 }

@@ -24,6 +24,13 @@ public:
     }
   }
 
+  void on_new_pdu(byte_buffer buf, const sockaddr_storage& addr, udp_tx_qos_params qos_params) override
+  {
+    if (handler != nullptr) {
+      handler->handle_pdu(std::move(buf), addr, qos_params);
+    }
+  }
+
   void connect(gtpu_tnl_pdu_session& handler_) { handler = &handler_; }
 
   void disconnect() { handler = nullptr; }
@@ -233,6 +240,13 @@ f1u_split_connector::create_cu_bearer(uint32_t                              ue_i
 void f1u_split_connector::attach_dl_teid(const up_transport_layer_info& ul_up_tnl_info,
                                          const up_transport_layer_info& dl_up_tnl_info)
 {
+  attach_dl_teid(ul_up_tnl_info, dl_up_tnl_info, udp_tx_qos_params{});
+}
+
+void f1u_split_connector::attach_dl_teid(const up_transport_layer_info& ul_up_tnl_info,
+                                         const up_transport_layer_info& dl_up_tnl_info,
+                                         udp_tx_qos_params              qos_params)
+{
   // Get CU bearer
   f1u_split_gateway_cu_bearer* cu_bearer = nullptr;
   {
@@ -253,6 +267,7 @@ void f1u_split_connector::attach_dl_teid(const up_transport_layer_info& ul_up_tn
   msg.tx_cfg.peer_teid = dl_up_tnl_info.gtp_teid;
   msg.tx_cfg.peer_addr = dl_up_tnl_info.tp_address.to_string();
   msg.tx_cfg.peer_port = peer_port;
+  msg.tx_cfg.qos_params = qos_params;
   msg.gtpu_pcap        = &gtpu_pcap;
   msg.tx_upper         = cu_bearer->gtpu_to_network_adapter.get();
 

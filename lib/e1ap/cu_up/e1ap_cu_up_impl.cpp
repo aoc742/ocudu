@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "e1ap_cu_up_impl.h"
+#include "../common/e1ap_asn1_helpers.h"
 #include "../common/e1ap_asn1_utils.h"
 #include "../common/log_helpers.h"
 #include "cu_up/procedures/e1ap_cu_up_reset_procedure.h"
@@ -206,6 +207,12 @@ void e1ap_cu_up_impl::handle_initiating_message(const init_msg_s& msg)
     case e1ap_elem_procs_o::init_msg_c::types_opts::options::reset: {
       handle_cu_up_e1ap_reset(msg.value.reset());
     } break;
+    case e1ap_elem_procs_o::init_msg_c::types_opts::options::iab_up_tnl_address_upd: {
+      handle_iab_up_tnl_address_update(msg.value.iab_up_tnl_address_upd());
+    } break;
+    case e1ap_elem_procs_o::init_msg_c::types_opts::options::iabpsk_notif: {
+      handle_iab_psk_notification(msg.value.iabpsk_notif());
+    } break;
     default:
       logger.log_error("Initiating message of type {} is not supported", msg.value.type().to_string());
   }
@@ -383,6 +390,32 @@ void e1ap_cu_up_impl::handle_cu_up_e1ap_reset(const reset_s& msg)
                                                   .logger          = logger}))) {
     logger.log_warning("Failed to start E1AP Reset procedure");
   }
+}
+
+void e1ap_cu_up_impl::handle_iab_up_tnl_address_update(const iab_up_tnl_address_upd_s& msg)
+{
+  const e1ap_iab_up_tnl_address_update_request req = asn1_to_e1ap_iab_up_tnl_address_update_request(*msg);
+  const e1ap_iab_up_tnl_address_update_response resp =
+      cu_up_notifier.on_iab_up_tnl_address_update_received(req);
+
+  e1ap_message e1ap_msg;
+  if (resp.success) {
+    e1ap_msg.pdu.set_successful_outcome().load_info_obj(ASN1_E1AP_ID_I_AB_UP_TNL_ADDRESS_UPD);
+    auto& ack           = e1ap_msg.pdu.successful_outcome().value.iab_up_tnl_address_upd_ack();
+    ack->transaction_id = msg->transaction_id;
+    fill_asn1_iab_up_tnl_address_update_ack(*ack, resp);
+  } else {
+    e1ap_msg.pdu.set_unsuccessful_outcome().load_info_obj(ASN1_E1AP_ID_I_AB_UP_TNL_ADDRESS_UPD);
+    auto& fail           = e1ap_msg.pdu.unsuccessful_outcome().value.iab_up_tnl_address_upd_fail();
+    fail->transaction_id = msg->transaction_id;
+    fail->cause = resp.cause.has_value() ? cause_to_asn1(*resp.cause) : cause_to_asn1(cause_misc_t::unspecified);
+  }
+  pdu_notifier->on_new_message(e1ap_msg);
+}
+
+void e1ap_cu_up_impl::handle_iab_psk_notification(const iabpsk_notif_s& msg)
+{
+  cu_up_notifier.on_iab_psk_notification_received(asn1_to_e1ap_iab_psk_notification(*msg));
 }
 
 void e1ap_cu_up_impl::handle_successful_outcome(const successful_outcome_s& outcome)
