@@ -15,6 +15,7 @@ enum class elcid_dl_sch_t : uint8_t {
   /// [Implementation-defined] Codepoints 0 to 215 are reserved, so none of them identifies a MAC CE.
   INVALID_ELCID          = 0,
   DIFFERENTIAL_KOFFSET   = 230,
+  CASE7_TA_OFFSET        = 242,
   PROVIDED_GUARD_SYMBOLS = 254,
   TIMING_DELTA           = 255
 };
@@ -26,6 +27,8 @@ constexpr uint32_t sizeof_elcid_ce(elcid_dl_sch_t elcid)
   switch (elcid) {
     case elcid_dl_sch_t::DIFFERENTIAL_KOFFSET:
       return 1;
+    case elcid_dl_sch_t::CASE7_TA_OFFSET:
+      return 2;
     case elcid_dl_sch_t::PROVIDED_GUARD_SYMBOLS:
       return 4;
     case elcid_dl_sch_t::TIMING_DELTA:

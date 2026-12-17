@@ -200,6 +200,18 @@ void dl_sch_pdu::add_timing_delta(const timing_delta_ce_payload& ce_payload)
   pdu[byte_offset++] = static_cast<uint8_t>((ce_payload.t_delta & 0x07U) << 5U);
 }
 
+void dl_sch_pdu::add_case7_ta_offset(const case7_ta_offset_ce_payload& ce_payload)
+{
+  ocudu_assert(ce_payload.is_valid(), "Invalid Case-7 TA Offset CE value ({} > 1199)", ce_payload.t_offset_2);
+  const lcid_dl_sch_t lcid        = lcid_dl_sch_t::from_elcid(elcid_dl_sch_t::CASE7_TA_OFFSET);
+  const unsigned      header_len  = get_mac_ce_subheader_size(lcid);
+  const unsigned      payload_len = lcid.sizeof_ce();
+
+  encode_subheader(false, lcid, header_len, payload_len);
+  pdu[byte_offset++] = static_cast<uint8_t>((ce_payload.t_offset_2 >> 3U) & 0xffU);
+  pdu[byte_offset++] = static_cast<uint8_t>((ce_payload.t_offset_2 & 0x07U) << 5U);
+}
+
 void dl_sch_pdu::add_provided_guard_symbols(const guard_symbols_ce_payload& ce_payload)
 {
   ocudu_assert(ce_payload.is_valid(), "Invalid Provided Guard Symbols CE payload");
@@ -346,6 +358,14 @@ public:
       return;
     }
     fmt::format_to(std::back_inserter(fmtbuf), "{}T_DELTA: t_delta={}", separator(), ce_payload.t_delta);
+  }
+
+  void add_case7_ta_offset(const case7_ta_offset_ce_payload& ce_payload)
+  {
+    if (not enabled) {
+      return;
+    }
+    fmt::format_to(std::back_inserter(fmtbuf), "{}CASE7_TA_OFFSET: t_offset_2={}", separator(), ce_payload.t_offset_2);
   }
 
   void add_provided_guard_symbols(const guard_symbols_ce_payload& ce_payload)
@@ -578,6 +598,14 @@ void dl_sch_pdu_assembler::assemble_ce(dl_sch_pdu&           ue_pdu,
           const auto ce_payload = std::get<timing_delta_ce_payload>(subpdu.ce_payload);
           ue_pdu.add_timing_delta(ce_payload);
           pdu_logger.add_timing_delta(ce_payload);
+        } break;
+        case elcid_dl_sch_t::CASE7_TA_OFFSET: {
+          ocudu_assert(std::holds_alternative<case7_ta_offset_ce_payload>(subpdu.ce_payload),
+                       "Invalid MAC CE payload for elcid={}",
+                       static_cast<unsigned>(subpdu.lcid.to_elcid()));
+          const auto ce_payload = std::get<case7_ta_offset_ce_payload>(subpdu.ce_payload);
+          ue_pdu.add_case7_ta_offset(ce_payload);
+          pdu_logger.add_case7_ta_offset(ce_payload);
         } break;
         case elcid_dl_sch_t::PROVIDED_GUARD_SYMBOLS: {
           ocudu_assert(std::holds_alternative<guard_symbols_ce_payload>(subpdu.ce_payload),

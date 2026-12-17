@@ -112,6 +112,7 @@ struct differential_koffset_ce_payload {
 using dl_mac_ce_payload = std::variant<ta_cmd_ce_payload,
                                        differential_koffset_ce_payload,
                                        timing_delta_ce_payload,
+                                       case7_ta_offset_ce_payload,
                                        guard_symbols_ce_payload,
                                        dummy_ce_payload>;
 

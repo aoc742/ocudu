@@ -388,6 +388,29 @@ expected<timing_delta_ce_payload> ocudu::decode_timing_delta_ce(byte_buffer_view
   return ce;
 }
 
+size_t ocudu::encode_case7_ta_offset_ce(const case7_ta_offset_ce_payload& ce, span<uint8_t> out)
+{
+  if (not ce.is_valid() or out.size() < 2) {
+    return 0;
+  }
+  out[0] = static_cast<uint8_t>((ce.t_offset_2 >> 3U) & 0xffU);
+  out[1] = static_cast<uint8_t>((ce.t_offset_2 & 0x07U) << 5U);
+  return 2;
+}
+
+expected<case7_ta_offset_ce_payload> ocudu::decode_case7_ta_offset_ce(byte_buffer_view payload)
+{
+  if (payload.length() != 2) {
+    return make_unexpected(default_error_t{});
+  }
+  case7_ta_offset_ce_payload ce{};
+  ce.t_offset_2 = static_cast<uint16_t>((static_cast<uint16_t>(payload[0]) << 3U) | ((payload[1] >> 5U) & 0x07U));
+  if (not ce.is_valid()) {
+    return make_unexpected(default_error_t{});
+  }
+  return ce;
+}
+
 /// Converts the buffer size field of a BSR (5 or 8-bit Buffer Size field) into Bytes.
 /// \param buff_size_index The buffer size field contained in the MAC PDU.
 /// \param format The BSR format that determines the buffer size field length.

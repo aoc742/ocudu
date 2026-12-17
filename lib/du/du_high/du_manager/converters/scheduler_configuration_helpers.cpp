@@ -161,6 +161,7 @@ void ocudu::odu::append_scheduler_bh_lc_configs(sched_ue_config_request& sched_c
                                                 const du_ue&             ue,
                                                 bool                     include_empty_list_on_release)
 {
+  sched_cfg.is_iab_mt = ue.cfg_bap_address.has_value() or not ue.bh_rlc_configs.empty();
   if (ue.bh_rlc_configs.empty() and not include_empty_list_on_release) {
     return;
   }

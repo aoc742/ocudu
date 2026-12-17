@@ -172,8 +172,14 @@ void ue_repository::add_ue(const ue_configuration& ue_cfg, const ue_creation_con
   // TA delays are counted in scheduler slots, which the UL slots must match.
   const subcarrier_spacing ul_scs = pcell_cmn.params.ul_cfg_common.init_ul_bwp.generic_params.scs;
   ocudu_sanity_check(ul_scs == pcell_cmn.scs_common(), "The UL SCS must match the common SCS");
-  auto ue_ta_mgr =
-      ta_mgr_sys.add_ue(DEFAULT_TAG_ID, ul_scs, scs, ue_lc_mng.view(), pcell_cmn.ntn_ul_alloc_delay_slots());
+  auto ue_ta_mgr = ta_mgr_sys.add_ue(DEFAULT_TAG_ID,
+                                     ul_scs,
+                                     scs,
+                                     ue_lc_mng.view(),
+                                     pcell_cmn.ntn_ul_alloc_delay_slots(),
+                                     ue_cfg.is_iab_mt(),
+                                     band_helper::get_freq_range(pcell_cmn.band()),
+                                     static_cast<int64_t>(pcell_cmn.params.ta_offset));
 
   // Setup UE cells.
   ue_cell_lookups.emplace(ue_index);
@@ -291,6 +297,7 @@ void ue_repository::reconfigure_ue(const ue_configuration& new_cfg, sched_ue_con
   ue_cell_lookups[new_cfg.ue_index] = std::move(new_lookup);
 
   // Handle UE reconfiguration.
+  u.set_is_iab_mt(new_cfg.is_iab_mt());
   u.handle_reconfiguration_request(new_cfg);
   update_cell_ue_state(u);
 }

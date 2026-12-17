@@ -61,6 +61,10 @@ expected<guard_symbols_ce_payload> decode_guard_symbols_ce(byte_buffer_view payl
 size_t                            encode_timing_delta_ce(const timing_delta_ce_payload& ce, span<uint8_t> out);
 expected<timing_delta_ce_payload> decode_timing_delta_ce(byte_buffer_view payload);
 
+/// Encode / Decode Case-7 TA Offset (T_offset,2) MAC CE payload (2 octets, TS 38.321 §6.1.3.39).
+size_t                               encode_case7_ta_offset_ce(const case7_ta_offset_ce_payload& ce, span<uint8_t> out);
+expected<case7_ta_offset_ce_payload> decode_case7_ta_offset_ce(byte_buffer_view payload);
+
 /// Converts the buffer size field of a BSR (5 or 8-bit Buffer Size field) into Nof Bytes.
 /// \param buff_size_index The buffer size field contained in the MAC PDU.
 /// \param format The BSR format that determines the buffer size field length.

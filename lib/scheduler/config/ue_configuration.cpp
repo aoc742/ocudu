@@ -726,7 +726,12 @@ ue_configuration::ue_configuration(du_ue_index_t                         ue_inde
 }
 
 ue_configuration::ue_configuration(const ue_configuration& other) :
-  ue_index(other.ue_index), crnti(other.crnti), lc_list(other.lc_list), cs_rnti(other.cs_rnti)
+  ue_index(other.ue_index),
+  crnti(other.crnti),
+  lc_list(other.lc_list),
+  ue_specific_koffset_supported(other.ue_specific_koffset_supported),
+  is_iab_mt_flag(other.is_iab_mt_flag),
+  cs_rnti(other.cs_rnti)
 {
   // Update UE dedicated cell config.
   for (const std::unique_ptr<ue_cell_configuration>& cell_cfg : other.du_cells) {
@@ -753,6 +758,8 @@ void ue_configuration::update(const cell_common_configuration_list& common_cells
   ue_drx_cfg = cfg_req.drx_cfg;
 
   ue_specific_koffset_supported = cfg_req.ue_specific_koffset_supported;
+  is_iab_mt_flag                = cfg_req.is_iab_mt or
+                   (cfg_req.bh_lc_config_list.has_value() and not cfg_req.bh_lc_config_list->empty());
 
   // Update UE dedicated cell configs.
   if (cfg_req.cells.has_value()) {

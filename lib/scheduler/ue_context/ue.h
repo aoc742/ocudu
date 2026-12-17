@@ -100,6 +100,9 @@ public:
   /// Called when a new UE configuration is passed to the scheduler, as part of the RRC Reconfiguration procedure.
   void handle_reconfiguration_request(const ue_configuration& new_cfg);
 
+  /// Updates whether this UE is an IAB-MT child node for TA / T_delta MAC CE management.
+  void set_is_iab_mt(bool is_iab_mt) { ta_mgr.set_is_iab_mt(is_iab_mt); }
+
   /// Handle a received N_TA update indication by forwarding it to the Timing Advance manager of the UE.
   void handle_ul_n_ta_update_indication(time_alignment_group::id_t tag_id, phy_time_unit n_ta_diff, float ul_sinr)
   {

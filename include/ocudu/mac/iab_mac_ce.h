@@ -25,6 +25,22 @@ struct timing_delta_ce_payload {
   constexpr bool operator!=(const timing_delta_ce_payload& rhs) const noexcept { return not(*this == rhs); }
 };
 
+/// \brief Case-7 Timing Advance Offset MAC CE (TS 38.321 Section 6.1.3.39 / Rel-18 IAB Timing Alignment).
+/// 2-byte fixed payload: 11-bit T_offset,2 (0..1199 in units of Tc*64/...) MSB-first in bits 15..5 + 5 reserved bits.
+struct case7_ta_offset_ce_payload {
+  static constexpr uint16_t max_t_offset_2 = 1199;
+
+  uint16_t t_offset_2 = 0;
+
+  constexpr bool is_valid() const noexcept { return t_offset_2 <= max_t_offset_2; }
+
+  constexpr bool operator==(const case7_ta_offset_ce_payload& rhs) const noexcept
+  {
+    return t_offset_2 == rhs.t_offset_2;
+  }
+  constexpr bool operator!=(const case7_ta_offset_ce_payload& rhs) const noexcept { return not(*this == rhs); }
+};
+
 /// TS 38.321 §6.1.3.22 / §6.1.3.28 / §6.1.3.29 - Desired / Provided Guard Symbols MAC CE payload (4 octets fixed).
 struct guard_symbols_ce_payload {
   static constexpr uint8_t max_serving_cell_id = 31;

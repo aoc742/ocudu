@@ -1108,7 +1108,8 @@ void logical_channel_system::handle_mac_ce_indication(soa::row_id ue_row_id, con
   const bool supersedes_pending = ce.ce_lcid == lcid_dl_sch_t::TA_CMD or
                                   ce.ce_lcid == lcid_dl_sch_t::from_elcid(elcid_dl_sch_t::DIFFERENTIAL_KOFFSET) or
                                   ce.ce_lcid == lcid_dl_sch_t::from_elcid(elcid_dl_sch_t::PROVIDED_GUARD_SYMBOLS) or
-                                  ce.ce_lcid == lcid_dl_sch_t::from_elcid(elcid_dl_sch_t::TIMING_DELTA);
+                                  ce.ce_lcid == lcid_dl_sch_t::from_elcid(elcid_dl_sch_t::TIMING_DELTA) or
+                                  ce.ce_lcid == lcid_dl_sch_t::from_elcid(elcid_dl_sch_t::CASE7_TA_OFFSET);
   for (auto it = ce_list.begin(); it != ce_list.end(); ++it) {
     if (supersedes_pending and ce.ce_lcid == it->info.ce_lcid) {
       // A newer command of the same kind replaces the one still queued.

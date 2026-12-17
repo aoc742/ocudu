@@ -459,6 +459,69 @@ TEST(iab_mac_elcid_test, dl_sch_pdu_assembler_bh_sdu_and_mac_ce_end_to_end)
   EXPECT_EQ(bytes_to_hex(result.get_buffer()), expected_hex);
 }
 
+TEST(iab_mac_elcid_test, case7_ta_offset_ce_encode_decode_and_assemble)
+{
+  EXPECT_EQ(static_cast<unsigned>(elcid_dl_sch_t::CASE7_TA_OFFSET), 242U);
+  EXPECT_EQ(sizeof_elcid_ce(elcid_dl_sch_t::CASE7_TA_OFFSET), 2U);
+
+  std::array<uint8_t, 2> buf{};
+  case7_ta_offset_ce_payload ce{1199};
+  EXPECT_EQ(encode_case7_ta_offset_ce(ce, buf), 2U);
+  EXPECT_EQ(buf[0], 0x95U);
+  EXPECT_EQ(buf[1], 0xe0U);
+
+  byte_buffer bb;
+  ASSERT_TRUE(bb.append(buf));
+  auto decoded = decode_case7_ta_offset_ce(bb);
+  ASSERT_TRUE(decoded.has_value());
+  EXPECT_EQ(decoded->t_offset_2, 1199U);
+
+  case7_ta_offset_ce_payload invalid{1200};
+  EXPECT_FALSE(invalid.is_valid());
+  EXPECT_EQ(encode_case7_ta_offset_ce(invalid, buf), 0U);
+  std::array<uint8_t, 2> bad_bytes{static_cast<uint8_t>(1200 >> 3U), static_cast<uint8_t>((1200 & 0x07U) << 5U)};
+  byte_buffer            bad_bb;
+  ASSERT_TRUE(bad_bb.append(bad_bytes));
+  EXPECT_FALSE(decode_case7_ta_offset_ce(bad_bb).has_value());
+
+  // Negative vector 0xf000 (codepoint value 1920 > 1199) matching mac_elcid_ces.json ("22f2f000").
+  std::array<uint8_t, 2> neg_bytes{0xf0U, 0x00U};
+  byte_buffer            neg_bb;
+  ASSERT_TRUE(neg_bb.append(neg_bytes));
+  EXPECT_FALSE(decode_case7_ta_offset_ce(neg_bb).has_value());
+
+  du_rnti_table         rnti_table;
+  auto                  ue_mng = std::make_unique<mac_dl_ue_repository>(rnti_table);
+  auto                  harqs  = std::make_unique<cell_dl_harq_buffer_pool>(
+      MAX_NOF_PRBS, pdsch_constants::MAX_NOF_LAYERS_PER_CODEWORD, MAX_NOF_HARQS * 16U, 16U);
+  auto                  assembler = std::make_unique<dl_sch_pdu_assembler>(*ue_mng, *harqs);
+  mac_ue_create_request req       = test_helpers::make_default_ue_creation_request();
+  req.ue_index                    = to_du_ue_index(0);
+  rnti_table.add_ue(req.crnti, req.ue_index);
+  harqs->allocate_ue_buffers(req.ue_index, MAX_NOF_HARQS);
+  ue_mng->add_ue(mac_dl_ue_context{req});
+
+  const lcid_dl_sch_t c7_lcid = lcid_dl_sch_t::from_elcid(elcid_dl_sch_t::CASE7_TA_OFFSET);
+  {
+    dl_msg_tb_info tb_info;
+    tb_info.lc_chs_to_sched.push_back(dl_msg_lc_info{c7_lcid, 4U, case7_ta_offset_ce_payload{0}});
+    auto res0 = assembler->assemble_newtx_pdu(req.crnti, to_harq_id(0), 0, tb_info, 4U);
+    EXPECT_EQ(bytes_to_hex(res0.get_buffer()), "22f20000");
+  }
+  {
+    dl_msg_tb_info tb_info;
+    tb_info.lc_chs_to_sched.push_back(dl_msg_lc_info{c7_lcid, 4U, case7_ta_offset_ce_payload{552}});
+    auto res552 = assembler->assemble_newtx_pdu(req.crnti, to_harq_id(0), 0, tb_info, 4U);
+    EXPECT_EQ(bytes_to_hex(res552.get_buffer()), "22f24500");
+  }
+  {
+    dl_msg_tb_info tb_info;
+    tb_info.lc_chs_to_sched.push_back(dl_msg_lc_info{c7_lcid, 4U, case7_ta_offset_ce_payload{1199}});
+    auto result = assembler->assemble_newtx_pdu(req.crnti, to_harq_id(0), 0, tb_info, 4U);
+    EXPECT_EQ(bytes_to_hex(result.get_buffer()), "22f295e0");
+  }
+}
+
 TEST(iab_mac_elcid_test, mac_controller_forwards_bh_reconfig_and_ul_manager_tracks_bh_bearers)
 {
   ocudulog::init();

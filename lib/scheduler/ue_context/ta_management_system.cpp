@@ -77,7 +77,10 @@ ue_ta_manager ta_management_system::add_ue(time_alignment_group::id_t         pc
                                            subcarrier_spacing                 ul_scs,
                                            subcarrier_spacing                 dl_scs,
                                            ue_logical_channel_repository_view lc_ch_mgr,
-                                           unsigned                           ntn_ul_alloc_delay_slots)
+                                           unsigned                           ntn_ul_alloc_delay_slots,
+                                           bool                               is_iab_mt,
+                                           frequency_range                    freq_range,
+                                           int64_t                            n_ta_offset_tc)
 {
   if (ta_cfg.ta_cmd_offset_threshold < 0) {
     // TA management disabled for this UE.
@@ -88,7 +91,9 @@ ue_ta_manager ta_management_system::add_ue(time_alignment_group::id_t         pc
   // The UE applies a TA command in UL slot n + k + 1 + 2^mu * K_offset, as per TS 38.213, Section 4.2. The first
   // uplink it sends with the new timing reaches the gNB k_mac slots later still.
   const unsigned ta_cmd_apply_delay = get_ta_cmd_processing_slots(ul_scs, dl_scs) + 1 + ntn_ul_alloc_delay_slots;
-  auto row_id = ues.insert(ue_ta_context{ul_scs, ta_cmd_apply_delay, std::move(lc_ch_mgr)}, wheel_list_node{});
+  auto row_id = ues.insert(
+      ue_ta_context{ul_scs, ta_cmd_apply_delay, std::move(lc_ch_mgr), is_iab_mt, freq_range, n_ta_offset_tc},
+      wheel_list_node{});
   update_tags(row_id, std::array<time_alignment_group::id_t, 1>{pcell_tag_id});
 
   return ue_ta_manager{*this, row_id};
@@ -159,7 +164,8 @@ void ta_management_system::handle_ue_ta_cmds(ue_ta_context& u)
       continue;
     }
 
-    bool ta_cmd_sent = false;
+    bool ta_cmd_sent   = false;
+    int  n_ta_cmd_step = 0;
     if (abs(ta_meas.last_t_a - ta_cmd_offset_zero) >= ta_cfg.ta_cmd_offset_threshold) {
       // This TAG has a pending TA CMD to be sent.
       // Note: We need to check the threshold again here, because it could happen that a UE was added to the wheel, but
@@ -170,7 +176,33 @@ void ta_management_system::handle_ue_ta_cmds(ue_ta_context& u)
       const unsigned                   ta_cmd = std::max(0, ta_meas.last_t_a);
       u.lc_ch_mgr.handle_mac_ce_indication(
           {.ce_lcid = lcid_dl_sch_t::TA_CMD, .ce_payload = ta_cmd_ce_payload{tag_id, ta_cmd}});
-      ta_cmd_sent = true;
+      ta_cmd_sent   = true;
+      n_ta_cmd_step = static_cast<int>(ta_cmd) - ta_cmd_offset_zero;
+    }
+
+    if (u.is_iab_mt and ta_cfg.timing_alignment_mode != iab_timing_alignment_mode::disabled) {
+      const uint16_t t_delta        = compute_t_delta_cmd(u, ta_meas, n_ta_cmd_step);
+      const unsigned prohibit_slots = ta_cfg.t_delta_prohibit_timer_ms * get_nof_slots_per_subframe(u.ul_scs);
+      const bool     prohibit_active =
+          ta_meas.t_delta_forbid_period_start.has_value() and
+          ((next_wheel_index - *ta_meas.t_delta_forbid_period_start) < prohibit_slots);
+      const bool step_changed =
+          not ta_meas.last_t_delta.has_value() or
+          (std::abs(static_cast<int>(t_delta) - static_cast<int>(*ta_meas.last_t_delta)) >=
+           static_cast<int>(ta_cfg.min_delta_steps));
+      if (not prohibit_active and step_changed) {
+        u.lc_ch_mgr.handle_mac_ce_indication(
+            {.ce_lcid    = lcid_dl_sch_t::from_elcid(elcid_dl_sch_t::TIMING_DELTA),
+             .ce_payload = timing_delta_ce_payload{t_delta}});
+        if (ta_cfg.timing_alignment_mode == iab_timing_alignment_mode::case7) {
+          const uint16_t t_offset_2 = compute_case7_ta_offset_cmd(u);
+          u.lc_ch_mgr.handle_mac_ce_indication(
+              {.ce_lcid    = lcid_dl_sch_t::from_elcid(elcid_dl_sch_t::CASE7_TA_OFFSET),
+               .ce_payload = case7_ta_offset_ce_payload{t_offset_2}});
+        }
+        ta_meas.last_t_delta                = t_delta;
+        ta_meas.t_delta_forbid_period_start = next_wheel_index;
+      }
     }
 
     // Reset stored measurements within the measurement window.
@@ -182,6 +214,11 @@ void ta_management_system::handle_ue_ta_cmds(ue_ta_context& u)
       ta_meas.forbid_period_start = next_wheel_index;
     }
   }
+}
+
+void ta_management_system::set_is_iab_mt(soa::row_id ue_id, bool is_iab_mt)
+{
+  ues.at<ue_component::context>(ue_id).is_iab_mt = is_iab_mt;
 }
 
 void ta_management_system::update_tags(soa::row_id ue_id, span<const time_alignment_group::id_t> tag_ids)
@@ -197,6 +234,8 @@ void ta_management_system::update_tags(soa::row_id ue_id, span<const time_alignm
     ue_ctxt.n_ta_reports[i].window_sum_samples            = 0;
     ue_ctxt.n_ta_reports[i].window_count_samples          = 0;
     ue_ctxt.n_ta_reports[i].last_t_a                      = ta_cmd_offset_zero;
+    ue_ctxt.n_ta_reports[i].last_t_delta                  = std::nullopt;
+    ue_ctxt.n_ta_reports[i].t_delta_forbid_period_start   = std::nullopt;
   }
 }
 
@@ -205,6 +244,32 @@ unsigned ta_management_system::compute_new_t_a(int64_t n_ta_diff, subcarrier_spa
   const float ta_offset = static_cast<float>(ta_cmd_offset_zero) - ta_cfg.target;
   return static_cast<unsigned>(std::round(
       static_cast<float>(n_ta_diff * get_nof_slots_per_subframe(ul_scs)) / static_cast<float>(16U * 64U) + ta_offset));
+}
+
+uint16_t ta_management_system::compute_t_delta_cmd(const ue_ta_context&   u,
+                                                   const tag_measurement& ta_meas,
+                                                   int                    n_ta_cmd_step) const
+{
+  // n_ta_diff in ta_management_system is already in T_c units.
+  const int64_t avg_n_ta_diff = compute_avg_n_ta_difference(ta_meas);
+  const double  ta_step_tc    = static_cast<double>(16U * 64U) / static_cast<double>(get_nof_slots_per_subframe(u.ul_scs));
+  const double  e_res_tc      = static_cast<double>(avg_n_ta_diff) - static_cast<double>(n_ta_cmd_step) * ta_step_tc;
+  const int64_t t_delta_bias_tc =
+      (ta_cfg.timing_alignment_mode == iab_timing_alignment_mode::case1) ? (-u.n_ta_offset_tc / 2) : 0;
+  const int64_t t_delta_tc = static_cast<int64_t>(std::llround(-e_res_tc / 2.0)) + t_delta_bias_tc;
+  const int64_t n_delta    = (u.freq_range == frequency_range::FR2) ? -70528 : -17664;
+  const double  g_step     = (u.freq_range == frequency_range::FR2) ? 64.0 : 32.0;
+  const long    q          = std::llround(static_cast<double>(t_delta_tc - n_delta) / g_step);
+  return static_cast<uint16_t>(std::clamp<long>(q, 0L, static_cast<long>(timing_delta_ce_payload::max_t_delta)));
+}
+
+uint16_t ta_management_system::compute_case7_ta_offset_cmd(const ue_ta_context& u) const
+{
+  const int64_t offset_tc = -u.n_ta_offset_tc / 2;
+  const int64_t n_delta   = (u.freq_range == frequency_range::FR2) ? -70528 : -17664;
+  const double  g_step    = (u.freq_range == frequency_range::FR2) ? 64.0 : 32.0;
+  const long    q         = std::llround(static_cast<double>(offset_tc - n_delta) / g_step);
+  return static_cast<uint16_t>(std::clamp<long>(q, 0L, static_cast<long>(case7_ta_offset_ce_payload::max_t_offset_2)));
 }
 
 int64_t ta_management_system::compute_avg_n_ta_difference(const tag_measurement& report)
@@ -282,13 +347,24 @@ void ta_management_system::handle_ul_n_ta_update_indication(soa::row_id         
     }
   }
 
+  // Expire stale idle measurement window if measurement_period elapsed without triggering a TA/T_DELTA command.
+  wheel_list_node& ue_node = ues.at<ue_component::wheel_next_node>(ue_id);
+  if (not ue_node.wheel_meas_pos.has_value() and ue_node.meas_start_time.has_value() and
+      ((next_wheel_index - *ue_node.meas_start_time) >= ta_cfg.measurement_period)) {
+    for (tag_measurement& tm : u.n_ta_reports) {
+      tm.window_sum_samples   = 0;
+      tm.window_count_samples = 0;
+      tm.last_t_a             = ta_cmd_offset_zero;
+    }
+    ue_node.meas_start_time.reset();
+  }
+
   // Passed outlier detection. Update statistics for this TAG measurement.
   tag_meas.window_sum_samples += n_ta_diff_;
   ++tag_meas.window_count_samples;
   tag_meas.last_t_a = compute_new_t_a(compute_avg_n_ta_difference(tag_meas), u.ul_scs);
 
   // If UE has already pending TA CMDs, no need to add it again to the time wheel.
-  wheel_list_node& ue_node = ues.at<ue_component::wheel_next_node>(ue_id);
   if (ue_node.wheel_meas_pos.has_value()) {
     // UE is already in the time wheel.
     return;
@@ -303,10 +379,24 @@ void ta_management_system::handle_ul_n_ta_update_indication(soa::row_id         
   // The new Timing Advance Command is a value ranging from [0,...,63] as per TS 38.213, clause 4.2. Hence, we
   // need to subtract a value of 31 (as per equation in the same clause) to get the change in Timing Advance
   // Command.
-  const bool new_t_a_passed = std::abs(tag_meas.last_t_a - ta_cmd_offset_zero) >= ta_cfg.ta_cmd_offset_threshold;
-  if (new_t_a_passed) {
-    // When the new TA command passes the threshold and the UE is not already in the time wheel, we add it.
-    // For that reason, we push this UE to the time wheel.
+  const bool new_t_a_passed     = std::abs(tag_meas.last_t_a - ta_cmd_offset_zero) >= ta_cfg.ta_cmd_offset_threshold;
+  bool       iab_t_delta_passed = false;
+  if (u.is_iab_mt and ta_cfg.timing_alignment_mode != iab_timing_alignment_mode::disabled) {
+    const int n_ta_cmd_step =
+        new_t_a_passed ? (std::max(0, tag_meas.last_t_a) - ta_cmd_offset_zero) : 0;
+    const uint16_t cand_t_delta   = compute_t_delta_cmd(u, tag_meas, n_ta_cmd_step);
+    const unsigned prohibit_slots = ta_cfg.t_delta_prohibit_timer_ms * get_nof_slots_per_subframe(u.ul_scs);
+    const bool     prohibit_active =
+        tag_meas.t_delta_forbid_period_start.has_value() and
+        ((next_wheel_index - *tag_meas.t_delta_forbid_period_start) < prohibit_slots);
+    const bool step_changed =
+        not tag_meas.last_t_delta.has_value() or
+        (std::abs(static_cast<int>(cand_t_delta) - static_cast<int>(*tag_meas.last_t_delta)) >=
+         static_cast<int>(ta_cfg.min_delta_steps));
+    iab_t_delta_passed = not prohibit_active and step_changed;
+  }
+  if (new_t_a_passed or iab_t_delta_passed) {
+    // When the new TA command or T_delta passes threshold and the UE is not already in the time wheel, push it.
     unsigned offset        = (ue_node.meas_start_time.value() + ta_cfg.measurement_period);
     ue_node.wheel_meas_pos = offset;
     auto& wheel_head       = time_wheel[offset].head;

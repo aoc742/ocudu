@@ -86,6 +86,9 @@ public:
   /// Adds an IAB Timing Delta (T_delta) CE as a subPDU (LCID=34, eLCID=255 / 0xFF).
   void add_timing_delta(const timing_delta_ce_payload& ce_payload);
 
+  /// Adds an IAB Case-7 TA Offset (T_offset,2) CE as a subPDU (LCID=34, eLCID=242 / 0xF2).
+  void add_case7_ta_offset(const case7_ta_offset_ce_payload& ce_payload);
+
   /// Adds an IAB Provided Guard Symbols CE as a subPDU (LCID=34, eLCID=254 / 0xFE).
   void add_provided_guard_symbols(const guard_symbols_ce_payload& ce_payload);
 

@@ -75,3 +75,15 @@ target_link_libraries(scheduler_metrics_handler_test
         gtest
         ocudu_gtest_main)
 add_test(scheduler_metrics_handler_test scheduler_metrics_handler_test)
+
+add_executable(scheduler_iab_timing_test scheduler_iab_timing_test.cpp)
+target_link_libraries(scheduler_iab_timing_test
+        ocudu_sched
+        sched_config
+        scheduler_test_suite
+        sched_test_doubles
+        sched_rrm
+        ocudu_du_config_validators
+        gtest
+        ocudu_gtest_main)
+gtest_discover_tests(scheduler_iab_timing_test)

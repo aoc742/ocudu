@@ -84,6 +84,14 @@ struct ul_power_control {
   float ema_alpha_cl_pw_control_pucch_sinr{0.5f};
 };
 
+/// \brief IAB OTA Timing Alignment mode per TS 38.213 Section 4.2 (Cases 1, 6, 7).
+enum class iab_timing_alignment_mode : uint8_t {
+  disabled = 0,
+  case1,
+  case6,
+  case7,
+};
+
 /// \brief Time Advance (TA) control-loop and MAC CE scheduling parameters.
 ///
 /// These parameters define the behaviour of the Time Advance manager and on how the Time Advance Command (\f$T_A\f$)
@@ -130,6 +138,12 @@ struct scheduler_ta_control_config {
   /// Setting this parameter to 0.0 disables outlier detection entirely, allowing all measurements to pass through
   /// regardless of their deviation from the mean.
   float outlier_detection_zscore_threshold = 1.75F;
+  /// IAB OTA timing alignment mode (TS 38.213 Section 4.2 Case 1/6/7) controlling Timing Delta MAC CE generation.
+  iab_timing_alignment_mode timing_alignment_mode = iab_timing_alignment_mode::disabled;
+  /// Minimum step delta in T_delta units before triggering a new Timing Delta MAC CE for an IAB-MT.
+  unsigned min_delta_steps = 2;
+  /// Prohibit timer in milliseconds between successive Timing Delta MAC CEs for the same IAB-MT.
+  unsigned t_delta_prohibit_timer_ms = 200;
 };
 
 /// \brief UE scheduling statically configurable expert parameters.

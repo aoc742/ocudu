@@ -9,6 +9,7 @@
 #include "ocudu/adt/circular_vector.h"
 #include "ocudu/adt/soa_table.h"
 #include "ocudu/ocudulog/logger.h"
+#include "ocudu/ran/frequency_range.h"
 #include "ocudu/ran/slot_point.h"
 #include "ocudu/ran/time_alignment_config.h"
 #include "ocudu/scheduler/config/scheduler_expert_config.h"
@@ -38,7 +39,10 @@ public:
                        subcarrier_spacing                 ul_scs,
                        subcarrier_spacing                 dl_scs,
                        ue_logical_channel_repository_view lc_ch_mgr_,
-                       unsigned                           ntn_ul_alloc_delay_slots = 0);
+                       unsigned                           ntn_ul_alloc_delay_slots = 0,
+                       bool                               is_iab_mt                = false,
+                       frequency_range                    freq_range               = frequency_range::FR1,
+                       int64_t                            n_ta_offset_tc           = 0);
 
   /// \brief Handles Timing Advance adaptation related tasks at slot indication.
   void slot_indication(slot_point sl_tx);
@@ -72,6 +76,10 @@ private:
     int64_t window_sum_samples = 0;
     /// Last computed Timing Advance Command value.
     int last_t_a = ta_cmd_offset_zero;
+    /// Last Timing Delta value (0..1199) signaled to an IAB-MT UE.
+    std::optional<uint16_t> last_t_delta;
+    /// Wheel counter at which last Timing Delta MAC CE was sent for prohibit timer enforcement.
+    std::optional<unsigned> t_delta_forbid_period_start;
   };
 
   struct ue_ta_context {
@@ -82,6 +90,12 @@ private:
     unsigned ta_cmd_apply_delay = 0;
     /// Logical channel manager for the UE.
     ue_logical_channel_repository_view lc_ch_mgr;
+    /// Whether this UE is a child IAB-MT eligible for Timing Delta / Case-7 TA Offset MAC CEs.
+    bool is_iab_mt = false;
+    /// PCell frequency range (FR1 vs FR2) for T_delta / T_offset,2 step sizing.
+    frequency_range freq_range = frequency_range::FR1;
+    /// PCell N_TA,offset in T_c units (e.g. 25600 for Band n78 TDD).
+    int64_t n_ta_offset_tc = 0;
     /// List of N_TA update (N_TA_new - N_TA_old value in T_C units) measurements maintained per Timing Advance Group.
     /// The array index corresponds to TAG ID. And, the corresponding array value (i.e. vector) holds N_TA update
     /// measurements for that TAG ID.
@@ -121,7 +135,15 @@ private:
   /// \return Timing Advance Command value. Values [0,...,63].
   unsigned compute_new_t_a(int64_t n_ta_diff, subcarrier_spacing ul_scs) const;
 
+  /// \brief Computes quantized 11-bit Timing Delta MAC CE value [0..1199] per TS 38.213 Section 4.2.
+  uint16_t compute_t_delta_cmd(const ue_ta_context& u, const tag_measurement& ta_meas, int n_ta_cmd_step) const;
+
+  /// \brief Computes quantized 11-bit Case-7 TA Offset MAC CE value [0..1199] per TS 38.213 Section 4.2.
+  uint16_t compute_case7_ta_offset_cmd(const ue_ta_context& u) const;
+
   void update_tags(soa::row_id ue_id, span<const time_alignment_group::id_t> tag_ids);
+
+  void set_is_iab_mt(soa::row_id ue_id, bool is_iab_mt);
 
   const scheduler_ta_control_config ta_cfg;
   ocudulog::basic_logger&           logger;
@@ -182,6 +204,15 @@ public:
     ocudu_sanity_check(parent != nullptr, "TA manager is not in valid state");
     if (active()) {
       parent->handle_ul_n_ta_update_indication(ue_id, tag_id, n_ta_diff_, ul_sinr);
+    }
+  }
+
+  /// \brief Updates whether this UE is an IAB-MT child node.
+  void set_is_iab_mt(bool is_iab_mt)
+  {
+    ocudu_sanity_check(parent != nullptr, "TA manager is not in valid state");
+    if (active()) {
+      parent->set_is_iab_mt(ue_id, is_iab_mt);
     }
   }
 

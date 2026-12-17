@@ -334,6 +334,9 @@ public:
   /// Whether the UE accepts a Differential Koffset MAC CE, as per TS 38.321, Section 5.18.24.
   bool supports_ue_specific_koffset() const { return ue_specific_koffset_supported; }
 
+  /// Whether this UE is a child IAB-MT node.
+  bool is_iab_mt() const { return is_iab_mt_flag; }
+
 private:
   // List of configured logical channels
   logical_channel_config_list_ptr lc_list;
@@ -349,6 +352,9 @@ private:
 
   // Whether the UE accepts a Differential Koffset MAC CE.
   bool ue_specific_koffset_supported = false;
+
+  // Whether this UE is a child IAB-MT node.
+  bool is_iab_mt_flag = false;
 
   // CS-RNTI for Configured Grants
   std::optional<rnti_t> cs_rnti;
