@@ -21,6 +21,7 @@ class du_high_executor_mapper;
 class f1c_connection_client;
 class f1u_du_gateway;
 class du_iab_ipc_client;
+class iab_ru_timing_sync_handler;
 } // namespace odu
 
 template <typename ConnectorType, typename NotifierType, typename InterfaceType>
@@ -60,8 +61,9 @@ struct o_du_high_unit_dependencies {
   ocudulog::basic_logger&                         du_logger;
   app_services::remote_server_metrics_gateway*    remote_metrics_gateway = nullptr;
   std::vector<odu::o_du_high_sector_dependencies> sectors;
-  ocudu_ntn::ntn_doppler_compensation_handler*    ntn_doppler_handler = nullptr;
-  odu::du_iab_ipc_client*                         iab_ipc_client      = nullptr;
+  ocudu_ntn::ntn_doppler_compensation_handler*    ntn_doppler_handler     = nullptr;
+  odu::du_iab_ipc_client*                         iab_ipc_client          = nullptr;
+  odu::iab_ru_timing_sync_handler*                iab_timing_sync_handler = nullptr;
 };
 
 /// Creates the O-RAN DU high unit with the given configuration.

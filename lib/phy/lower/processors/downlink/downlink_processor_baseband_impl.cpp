@@ -121,11 +121,19 @@ downlink_processor_baseband_impl::process(baseband_gateway_timestamp timestamp)
   unsigned i_sample_slot =
       i_sample_sf - std::accumulate(symbol_sizes_before_slot.begin(), symbol_sizes_before_slot.end(), 0U);
 
-  // Note that the slot could be equal to the previous slot if tx_time_offset was modified. So, the processor notifies
-  // the slot boundary only if no previous slot has been processed before or the new slot is different from the
-  // previous.
+  // Note that the slot could be equal to the previous slot if tx_time_offset was modified, or step backwards across a
+  // slot boundary when SFN0 fine offset is pulled negative. Use a modular forward check so backward slot regression
+  // never double-triggers process_slot().
+  const uint32_t nof_slots_per_hyper_frame =
+      NOF_HYPER_SFNS * NOF_SFNS * NOF_SUBFRAMES_PER_FRAME * nof_slots_per_subframe;
+  slot_point_extended        slot(scs, i_slot);
+  const bool                 is_forward_slot =
+      !previous_slot.has_value() ||
+      (((slot.count() + nof_slots_per_hyper_frame - previous_slot->count()) % nof_slots_per_hyper_frame) > 0 &&
+       ((slot.count() + nof_slots_per_hyper_frame - previous_slot->count()) % nof_slots_per_hyper_frame) <
+           (nof_slots_per_hyper_frame / 2));
   baseband_gateway_buffer_ptr tx_buffer;
-  if (slot_point_extended slot(scs, i_slot); !previous_slot.has_value() || (*previous_slot != slot)) {
+  if (is_forward_slot) {
     ocudu_assert(notifier != nullptr, "Timing notifier is not connected.");
     trace_point tp = ru_tracer.now();
     notifier->on_tti_boundary(

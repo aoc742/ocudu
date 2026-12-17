@@ -6,6 +6,7 @@
 #pragma once
 
 #include "ocudu/gateways/baseband/baseband_gateway_timestamp.h"
+#include "ocudu/ru/rf_frontend_blanking.h"
 
 namespace ocudu {
 
@@ -49,6 +50,20 @@ public:
     request_stop();
     wait_stop();
   }
+
+  /// \brief Adjusts the fine SFN0 sample offset in runtime (single DL+UL timing disciplining actuator).
+  virtual void set_sfn0_fine_offset(int64_t offset_samples) { (void)offset_samples; }
+
+  /// \brief Returns the current fine SFN0 sample offset in samples.
+  virtual int64_t get_sfn0_fine_offset() const { return 0; }
+
+  /// \brief Registers an optional RF front-end half-duplex blanking controller.
+  virtual void set_rf_frontend_blanking_controller(rf_frontend_blanking_controller* ctrl) { (void)ctrl; }
+
+  /// \brief Real-time baseband timing telemetry accessors.
+  virtual uint64_t get_late_tx_deadlines() const { return 0; }
+  virtual uint64_t get_tx_slot_count() const { return 0; }
+  virtual uint64_t get_ul_late_packets() const { return 0; }
 };
 
 } // namespace ocudu

@@ -88,6 +88,28 @@ public:
   // See interface for documentation.
   void wait_stop() override;
 
+  // See interface for documentation.
+  void set_sfn0_fine_offset(int64_t offset_samples) override
+  {
+    sfn0_fine_offset_samples.store(offset_samples, std::memory_order_relaxed);
+  }
+
+  // See interface for documentation.
+  int64_t get_sfn0_fine_offset() const override { return sfn0_fine_offset_samples.load(std::memory_order_relaxed); }
+
+  /// Real-time baseband timing and RF blanking controls/telemetry.
+  void     set_rf_frontend_blanking_controller(rf_frontend_blanking_controller* ctrl) override
+  {
+    rf_blanking_ctrl.store(ctrl, std::memory_order_release);
+  }
+  uint64_t get_late_tx_deadlines() const override { return late_tx_deadlines.load(std::memory_order_relaxed); }
+  uint64_t get_tx_slot_count() const override { return tx_slot_count.load(std::memory_order_relaxed); }
+  uint64_t get_ul_late_packets() const override { return ul_late_packets.load(std::memory_order_relaxed); }
+  int64_t  get_applied_sfn0_fine_offset() const
+  {
+    return applied_sfn0_fine_offset_samples.load(std::memory_order_acquire);
+  }
+
 private:
   /// Internal finite state machine to control the internal state.
   class internal_fsm
@@ -165,8 +187,9 @@ private:
   };
 
   /// \brief Processes downlink baseband.
-  /// \param[in] timestamp Current processing time.
-  void dl_process(baseband_gateway_timestamp timestamp);
+  /// \param[in] bb_timestamp Slot-aligned baseband grid timestamp.
+  /// \param[in] rf_tx_timestamp Causal RF transmission timestamp tracking applied SFN0 fine offset.
+  void dl_process(baseband_gateway_timestamp bb_timestamp, baseband_gateway_timestamp rf_tx_timestamp);
 
   /// Processes uplink baseband.
   void ul_process();
@@ -175,19 +198,23 @@ private:
   ///
   /// To avoid an overflow in the substraction, a number of samples is added to the timestamp that results in the same
   /// hyper-SFN, SFN and slot.
-  baseband_gateway_timestamp apply_timestamp_sfn0_ref(baseband_gateway_timestamp timestamp) const
+  baseband_gateway_timestamp apply_timestamp_sfn0_ref(baseband_gateway_timestamp timestamp,
+                                                      int64_t                    fine_off = 0) const
   {
-    // Add the time of all the hyper frames to avoid overflow and keep the SLOT.indication continuous in hyper-SFN
-    // number.
-    if (timestamp < start_time_sfn0) {
-      timestamp += divide_ceil(start_time_sfn0, nof_samples_in_all_hyper_frames) * nof_samples_in_all_hyper_frames;
-    }
-
-    return timestamp - start_time_sfn0;
+    // Reduce both operands modulo hyper-frame period into signed int64 before applying signed fine offset so
+    // negative or large offsets wrap cleanly within [0, nof_samples_in_all_hyper_frames) without uint64 underflow.
+    const uint64_t t_mod   = timestamp % nof_samples_in_all_hyper_frames;
+    const uint64_t ref_mod = start_time_sfn0 % nof_samples_in_all_hyper_frames;
+    const int64_t  hyper   = static_cast<int64_t>(nof_samples_in_all_hyper_frames);
+    int64_t        delta   = static_cast<int64_t>(t_mod) - static_cast<int64_t>(ref_mod) + fine_off;
+    delta                  = ((delta % hyper) + hyper) % hyper;
+    return static_cast<baseband_gateway_timestamp>(delta);
   }
 
   ocudulog::basic_logger&                                           logger;
   sampling_rate                                                     srate;
+  unsigned                                                          scs_numerology;
+  unsigned                                                          slot_nof_samples;
   uint64_t                                                          nof_samples_in_all_hyper_frames;
   unsigned                                                          rx_buffer_size;
   std::chrono::microseconds                                         slot_duration;
@@ -204,6 +231,13 @@ private:
   baseband_gateway_timestamp                                        tx_time_offset;
   baseband_gateway_timestamp                                        rx_to_tx_max_delay;
   baseband_gateway_timestamp                                        start_time_sfn0;
+  std::atomic<int64_t>                                              sfn0_fine_offset_samples{0};
+  std::atomic<int64_t>                                              applied_sfn0_fine_offset_samples{0};
+  unsigned                                                          dl_non_empty_streak{0};
+  std::atomic<uint64_t>                                             late_tx_deadlines{0};
+  std::atomic<uint64_t>                                             tx_slot_count{0};
+  std::atomic<uint64_t>                                             ul_late_packets{0};
+  std::atomic<rf_frontend_blanking_controller*>                     rf_blanking_ctrl{nullptr};
   internal_fsm                                                      tx_state;
   internal_fsm                                                      rx_state;
   std::atomic<baseband_gateway_timestamp>                           last_rx_timestamp;

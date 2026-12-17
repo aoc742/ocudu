@@ -897,3 +897,72 @@ TEST(du_iab_manager_test, miab_du_controlled_f1c_migration_preserves_cell_and_ue
     stopper.detach();
   }
 }
+
+TEST(du_iab_manager_test, ota_timing_sync_clamps_and_slew_limits_ru_sfn0_offset)
+{
+  class mock_ru_timing_sync final : public iab_ru_timing_sync_handler
+  {
+  public:
+    bool set_sfn0_fine_offset(unsigned /*sector_id*/, int64_t offset_samples) override
+    {
+      offsets.push_back(offset_samples);
+      return true;
+    }
+    int64_t get_sfn0_fine_offset(unsigned /*sector_id*/) const override
+    {
+      return offsets.empty() ? 0 : offsets.back();
+    }
+    double              get_sampling_rate_hz(unsigned /*sector_id*/) const override { return 23.04e6; }
+    std::vector<int64_t> offsets;
+  };
+
+  std::vector<du_cell_config>    cells{config_helpers::make_default_du_cell_config()};
+  du_manager_test_bench          bench(cells);
+  du_procedure_metrics_collector proc_metrics{false};
+  bench.params.ran.iab.role                      = du_iab_role::iab_du;
+  bench.params.ran.iab.bap_address               = 0x002U;
+  bench.params.ran.iab.donor_bap_address         = 0x001U;
+  bench.params.ran.iab.parent_bap_address        = 0x001U;
+  bench.params.ran.iab.max_slew_samples_per_step = 32;
+
+  auto ue_mng = std::make_unique<du_ue_manager>(
+      bench.params, bench.mem_resources, bench.cell_res_alloc, bench.cell_mng, proc_metrics);
+  du_iab_manager iab_mng(bench.params.ran.iab, *ue_mng, bench.logger, {}, /*auto_create_tun=*/false);
+
+  mock_ru_timing_sync ru_sync;
+  iab_mng.set_ru_timing_sync_handler(&ru_sync);
+
+  // Huge advance (+2 ms) must clamp at +1 subframe (+23040 samples at 23.04 Msps) and slew-rate limit by +32/step.
+  iab_ipc_timing_sync_t sync{};
+  sync.ta_ns      = 0ULL;
+  sync.t_delta_ns = 2000000LL; // +2 ms > +1 subframe
+  iab_mng.apply_timing_sync(sync);
+  EXPECT_EQ(iab_mng.get_current_sfn0_offset_samples(), 32);
+  iab_mng.apply_timing_sync(sync);
+  EXPECT_EQ(iab_mng.get_current_sfn0_offset_samples(), 64);
+
+  // Slew toward negative target (-10 ms clamped to -23040 samples): drops by max 32/step.
+  sync.t_delta_ns = -10000000LL;
+  iab_mng.apply_timing_sync(sync);
+  EXPECT_EQ(iab_mng.get_current_sfn0_offset_samples(), 32);
+  iab_mng.apply_timing_sync(sync);
+  EXPECT_EQ(iab_mng.get_current_sfn0_offset_samples(), 0);
+  iab_mng.apply_timing_sync(sync);
+  EXPECT_EQ(iab_mng.get_current_sfn0_offset_samples(), -32);
+
+  ASSERT_EQ(ru_sync.offsets.size(), 5U);
+  EXPECT_EQ(ru_sync.offsets[0], 32);
+  EXPECT_EQ(ru_sync.offsets[1], 64);
+  EXPECT_EQ(ru_sync.offsets[4], -32);
+
+  // Test clamping boundary with large slew allowance to confirm ±1 subframe ceiling (23040 samples).
+  bench.params.ran.iab.max_slew_samples_per_step = 100000;
+  du_iab_manager iab_clamp(bench.params.ran.iab, *ue_mng, bench.logger, {}, /*auto_create_tun=*/false);
+  iab_clamp.set_ru_timing_sync_handler(&ru_sync);
+  sync.t_delta_ns = 5000000LL;
+  iab_clamp.apply_timing_sync(sync);
+  EXPECT_EQ(iab_clamp.get_current_sfn0_offset_samples(), 23040);
+
+  iab_clamp.stop();
+  iab_mng.stop();
+}

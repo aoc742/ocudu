@@ -205,9 +205,10 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
                                                           .sectors                = {},
                                                           .ntn_doppler_handler    = nullptr};
 
-  // Bridge the NTN configuration manager of the DU-high to the RU, which is created further below. The adapter is
-  // owned by the flexible O-DU, so it outlives both.
-  odu_hi_unit_dependencies.ntn_doppler_handler = &du_impl->get_ru_doppler_adapter();
+  // Bridge the NTN configuration manager and IAB OTA timing sync of the DU-high to the RU, which is created further
+  // below. Both adapters are owned by the flexible O-DU, so they outlive both.
+  odu_hi_unit_dependencies.ntn_doppler_handler     = &du_impl->get_ru_doppler_adapter();
+  odu_hi_unit_dependencies.iab_timing_sync_handler = &du_impl->get_ru_iab_timing_sync_adapter();
 
   // Adjust the dependencies.
   for (unsigned i = 0, e = du_cells.size(); i != e; ++i) {

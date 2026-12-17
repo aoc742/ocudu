@@ -63,6 +63,17 @@ public:
   /// Registers a callback invoked when Msg 3 timing sync (T_delta, Guard Symbols, AI_idx) arrives from MT.
   void set_timing_sync_handler(timing_sync_handler_t handler);
 
+  /// Registers the Radio Unit timing-sync actuator used to discipline lower_phy SFN0 fine offset.
+  void set_ru_timing_sync_handler(iab_ru_timing_sync_handler* handler);
+
+  /// Applies a TIMING_SYNC payload, clamping to ±1 subframe, slew-rate limiting, and updating RU SFN0 offset.
+  void apply_timing_sync(const iab_ipc_timing_sync_t& sync);
+
+  int64_t get_current_sfn0_offset_samples() const noexcept
+  {
+    return current_sfn0_offset_samples.load(std::memory_order_relaxed);
+  }
+
   /// Registers a callback invoked when mIAB MT_UPDATE delivers a migrated F1-C / F1-U TNL IPv4 address.
   void set_tnl_ip_migration_handler(tnl_ip_migration_handler_t handler);
 
@@ -151,6 +162,8 @@ private:
   std::shared_ptr<std::atomic<bool>>      ipc_alive;
   hsna_update_handler_t                   hsna_update_handler;
   timing_sync_handler_t                   timing_sync_handler;
+  iab_ru_timing_sync_handler*             ru_timing_sync_handler = nullptr;
+  std::atomic<int64_t>                    current_sfn0_offset_samples{0};
   tnl_ip_migration_handler_t              tnl_ip_migration_handler;
   std::optional<sched_cell_iab_hsna_update> f1ap_hsna_cfg;
   std::optional<iab_ipc_tdd_hsna_cfg_t>     latest_ipc_hsna_cfg;

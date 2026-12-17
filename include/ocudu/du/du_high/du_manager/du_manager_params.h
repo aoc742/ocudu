@@ -130,8 +130,9 @@ struct du_manager_params {
   metrics_config_params metrics;
   du_test_mode_config   test_cfg;
   ntn_config_params     ntn;
-  std::string           iab_tnl_ipv4_pool_prefix = "10.53.3.";
-  class du_iab_ipc_client* iab_ipc_client        = nullptr;
+  std::string                 iab_tnl_ipv4_pool_prefix = "10.53.3.";
+  class du_iab_ipc_client*    iab_ipc_client           = nullptr;
+  iab_ru_timing_sync_handler* iab_timing_sync_handler  = nullptr;
 };
 
 } // namespace odu

@@ -87,6 +87,21 @@ public:
     controller->wait_stop();
   }
 
+  // See lower_phy_controller interface for documentation.
+  void set_sfn0_fine_offset(int64_t offset_samples) override { controller->set_sfn0_fine_offset(offset_samples); }
+
+  // See lower_phy_controller interface for documentation.
+  int64_t get_sfn0_fine_offset() const override { return controller->get_sfn0_fine_offset(); }
+
+  // See lower_phy_controller interface for documentation.
+  void set_rf_frontend_blanking_controller(rf_frontend_blanking_controller* ctrl) override
+  {
+    controller->set_rf_frontend_blanking_controller(ctrl);
+  }
+  uint64_t get_late_tx_deadlines() const override { return controller->get_late_tx_deadlines(); }
+  uint64_t get_tx_slot_count() const override { return controller->get_tx_slot_count(); }
+  uint64_t get_ul_late_packets() const override { return controller->get_ul_late_packets(); }
+
 private:
   /// Processor notification adaptor.
   processor_notifier_adaptor notification_adaptor;

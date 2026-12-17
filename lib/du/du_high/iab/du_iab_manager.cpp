@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <arpa/inet.h>
 #include <array>
+#include <cmath>
 #include <cstring>
 #include <optional>
 
@@ -120,6 +121,12 @@ du_iab_manager::du_iab_manager(const du_iab_config&    cfg_,
 
   ue_mng.register_ul_bh_non_up_traffic_map_handler(
       [this](span<const f1ap_ul_bh_non_up_traffic_map_item> mappings) { apply_ul_bh_non_up_traffic_map(mappings); });
+
+  logger.info("IAB timing sync configured: bap=0x{:03x} clock_sync_source={} timing_alignment_mode={} max_slew_samples={}",
+              cfg.bap_address,
+              cfg.clock_sync_source,
+              cfg.timing_alignment_mode,
+              cfg.max_slew_samples_per_step);
 
   if (cfg.role == du_iab_role::donor_du) {
     // Always reserve .1 (ocudubap0 local address) and the configured TUN host octet from the TNL pool.
@@ -311,6 +318,7 @@ bool du_iab_manager::install_ipc_client(du_iab_ipc_client* client)
                       sync.sfn,
                       sync.slot,
                       sync.clock_offset_ppm_q8);
+          apply_timing_sync(sync);
           if (ts_cb) {
             ts_cb(sync);
           }
@@ -467,6 +475,20 @@ void du_iab_manager::apply_ul_bh_non_up_traffic_map(span<const f1ap_ul_bh_non_up
 
 void du_iab_manager::stop()
 {
+  if (const bap_entity* bap = ue_mng.get_bap_entity(); bap != nullptr) {
+    const auto&  tx_hist    = bap->tx_latency_histogram();
+    const auto&  rx_hist    = bap->rx_latency_histogram();
+    const double tx_p99_us  = static_cast<double>(tx_hist.estimate_p99_ns()) * 1e-3;
+    const double rx_p99_us  = static_cast<double>(rx_hist.estimate_p99_ns()) * 1e-3;
+    const double bap_p99_us = std::max(tx_p99_us, rx_p99_us);
+    logger.info("IAB BAP RT summary: bap=0x{:03x} bap_p99_us={:.1f} tx_p99_us={:.1f} rx_p99_us={:.1f} tx_pdus={} rx_pdus={}",
+                cfg.bap_address,
+                bap_p99_us,
+                tx_p99_us,
+                rx_p99_us,
+                tx_hist.count.load(std::memory_order_relaxed),
+                rx_hist.count.load(std::memory_order_relaxed));
+  }
   if (ipc_alive != nullptr) {
     ipc_alive->store(false, std::memory_order_release);
   }
@@ -1059,6 +1081,62 @@ void du_iab_manager::set_timing_sync_handler(timing_sync_handler_t handler)
 {
   std::lock_guard<std::mutex> lock(mutex);
   timing_sync_handler = std::move(handler);
+}
+
+void du_iab_manager::set_ru_timing_sync_handler(iab_ru_timing_sync_handler* handler)
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  ru_timing_sync_handler = handler;
+}
+
+void du_iab_manager::apply_timing_sync(const iab_ipc_timing_sync_t& sync)
+{
+  iab_ru_timing_sync_handler* hw = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    latest_timing_sync = sync;
+    hw                 = ru_timing_sync_handler;
+  }
+
+  double srate_hz = 23.04e6;
+  if (hw != nullptr) {
+    const double hw_rate = hw->get_sampling_rate_hz(0);
+    if (hw_rate > 0.0) {
+      srate_hz = hw_rate;
+    }
+  }
+
+  if (cfg.clock_sync_source == "internal") {
+    logger.info("IAB OTA timing sync skipped (clock_sync_source=internal): t_delta_ns={} ta_ns={}",
+                sync.t_delta_ns,
+                sync.ta_ns);
+    return;
+  }
+
+  const int64_t total_advance_ns     = static_cast<int64_t>(sync.ta_ns / 2ULL) + sync.t_delta_ns;
+  const int64_t target_samples       = static_cast<int64_t>(std::llround(static_cast<double>(total_advance_ns) * 1e-9 * srate_hz));
+  const int64_t max_subframe_samples = static_cast<int64_t>(std::llround(1e-3 * srate_hz));
+  const int64_t clamped_target       = std::clamp<int64_t>(target_samples, -max_subframe_samples, max_subframe_samples);
+  const int64_t max_step             = std::max<int64_t>(1, cfg.max_slew_samples_per_step);
+  const int64_t cur                  = current_sfn0_offset_samples.load(std::memory_order_relaxed);
+  const int64_t delta                = std::clamp<int64_t>(clamped_target - cur, -max_step, max_step);
+  const int64_t next_offset          = cur + delta;
+  current_sfn0_offset_samples.store(next_offset, std::memory_order_relaxed);
+
+  if (hw != nullptr) {
+    (void)hw->set_sfn0_fine_offset(0, next_offset);
+  }
+  const int64_t du_tx_delta_ns  = static_cast<int64_t>(std::llround(static_cast<double>(next_offset) * 1e9 / srate_hz));
+  const double  timing_error_us = static_cast<double>(total_advance_ns - du_tx_delta_ns) * 1e-3;
+  logger.info("IAB OTA timing sync: clock_sync_source={} t_delta_ns={} ta_ns={} du_tx_delta_ns={} timing_error_us={:.3f} target_samples={} cur={} next_sfn0_offset={}",
+              cfg.clock_sync_source,
+              sync.t_delta_ns,
+              sync.ta_ns,
+              du_tx_delta_ns,
+              timing_error_us,
+              clamped_target,
+              cur,
+              next_offset);
 }
 
 sched_cell_iab_hsna_update du_iab_manager::build_effective_hsna_locked() const

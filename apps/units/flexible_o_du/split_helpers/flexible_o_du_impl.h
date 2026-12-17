@@ -6,6 +6,7 @@
 #pragma once
 
 #include "flexible_o_du_metrics_aggregator.h"
+#include "iab_ru_timing_sync_adapter.h"
 #include "ntn_ru_doppler_adapter.h"
 #include "ocudu/du/du.h"
 #include "ocudu/du/du_operation_controller.h"
@@ -51,6 +52,7 @@ public:
   upper_phy_ru_dl_rg_adapter&      get_upper_ru_dl_rg_adapter() { return ru_dl_rg_adapt; }
   upper_phy_ru_ul_request_adapter& get_upper_ru_ul_request_adapter() { return ru_ul_request_adapt; }
   ntn_ru_doppler_adapter&          get_ru_doppler_adapter() { return ru_doppler_adapt; }
+  iab_ru_timing_sync_adapter&      get_ru_iab_timing_sync_adapter() { return ru_iab_timing_sync_adapt; }
 
 private:
   const unsigned                   nof_cells;
@@ -58,6 +60,7 @@ private:
   upper_phy_ru_timing_adapter      ru_timing_adapt;
   upper_phy_ru_error_adapter       ru_error_adapt;
   ntn_ru_doppler_adapter           ru_doppler_adapt;
+  iab_ru_timing_sync_adapter       ru_iab_timing_sync_adapt;
   flexible_o_du_metrics_aggregator odu_metrics_handler;
   std::unique_ptr<odu::o_du>       du;
   std::unique_ptr<radio_unit>      ru;

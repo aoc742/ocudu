@@ -75,6 +75,7 @@ du_manager_impl::du_manager_impl(const du_manager_params& params_) :
   controller(proc_ctxt, main_ctrl_loop, ntn_config_manager.get())
 {
   if (iab_mng != nullptr) {
+    iab_mng->set_ru_timing_sync_handler(params.iab_timing_sync_handler);
     iab_mng->set_hsna_update_handler([this](const sched_cell_iab_hsna_update& upd) {
       handle_iab_hsna_scheduler_update(upd);
     });

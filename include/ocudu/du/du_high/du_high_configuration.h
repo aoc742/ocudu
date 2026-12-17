@@ -46,6 +46,17 @@ class du_iab_ipc_client;
 
 enum class du_iab_role : uint8_t { access_du = 0, donor_du, iab_du, miab_du };
 
+/// Callback interface bridged from IAB-DU manager to the Radio Unit timing-sync controller.
+class iab_ru_timing_sync_handler
+{
+public:
+  virtual ~iab_ru_timing_sync_handler() = default;
+
+  virtual bool    set_sfn0_fine_offset(unsigned sector_id, int64_t offset_samples) = 0;
+  virtual int64_t get_sfn0_fine_offset(unsigned sector_id) const                   = 0;
+  virtual double  get_sampling_rate_hz(unsigned sector_id) const                   = 0;
+};
+
 /// DU-level IAB BAP adaptation and backhaul TNL configuration.
 struct du_iab_config {
   du_iab_role role                     = du_iab_role::access_du;
@@ -72,6 +83,13 @@ struct du_iab_config {
   bool     pre_bsr_enabled             = true;
   bool     guard_symbols_enabled       = true;
   bool     controlled_f1c_migration    = true;
+
+  // Phase 9: OTA Timing Synchronization & Real-Time IPC Hardening options.
+  std::string clock_sync_source         = "default";
+  std::string timing_alignment_mode     = "disabled";
+  int         ipc_rt_priority           = 0;
+  int         ipc_cpu_affinity          = -1;
+  int64_t     max_slew_samples_per_step = 32;
 };
 
 /// RAN-specific parameters of the DU-high.
@@ -162,6 +180,8 @@ struct du_high_dependencies {
   std::vector<phy_cell_operation_controller*> phy_cell_op_controllers;
   /// Optional IAB-MT <-> IAB-DU IPC client (non-owning; must outlive DU-high when set).
   du_iab_ipc_client* iab_ipc_client = nullptr;
+  /// Optional handler applying closed-loop IAB OTA SFN0 fine timing offset to the RU.
+  iab_ru_timing_sync_handler* iab_timing_sync_handler = nullptr;
 };
 
 } // namespace odu

@@ -7,12 +7,14 @@
 #include "../support/prach_buffer_test_doubles.h"
 #include "../support/resource_grid_test_doubles.h"
 #include "lower_phy_test_doubles.h"
+#include "../../../lib/phy/lower/lower_phy_baseband_processor.h"
 #include "processors/downlink/downlink_processor_test_doubles.h"
 #include "processors/uplink/uplink_processor_notifier_test_doubles.h"
 #include "task_executor_test_doubles.h"
 #include "ocudu/adt/format.h"
 #include "ocudu/ocuduvec/compare.h"
 #include "ocudu/phy/lower/lower_phy_controller.h"
+#include "ocudu/ru/rf_frontend_blanking.h"
 #include "ocudu/phy/lower/lower_phy_downlink_handler.h"
 #include "ocudu/phy/lower/lower_phy_factory.h"
 #include "ocudu/phy/lower/lower_phy_uplink_request_handler.h"
@@ -979,5 +981,315 @@ INSTANTIATE_TEST_SUITE_P(LowerPhy,
                                                           sampling_rate::from_MHz(30.72)),
                                           testing::Values(n_ta_offset::n25600, n_ta_offset::n39936),
                                           testing::Values(25, 52, 106)));
+
+namespace {
+
+class tdd_downlink_processor_baseband_double : public downlink_processor_baseband
+{
+public:
+  explicit tdd_downlink_processor_baseband_double(unsigned nof_samples_per_slot_) :
+    nof_samples_per_slot(nof_samples_per_slot_),
+    buffer_pool(std::make_unique<baseband_gateway_buffer_pool>(32, 1, nof_samples_per_slot_))
+  {
+  }
+
+  processing_result process(baseband_gateway_timestamp timestamp) override
+  {
+    if ((timestamp % nof_samples_per_slot) != 0) {
+      ++unaligned_timestamp_count;
+    }
+    const unsigned slot_idx = static_cast<unsigned>(timestamp / nof_samples_per_slot);
+    auto           buffer   = buffer_pool->get();
+    report_fatal_error_if_not(buffer != nullptr, "Out of test baseband buffers.");
+    buffer->resize(nof_samples_per_slot);
+
+    processing_result res;
+    res.metadata.ts = timestamp;
+    // TDD 5-slot pattern: slots 0,1,2 are DL (non-empty), slots 3,4 are UL (empty).
+    const bool is_dl    = (slot_idx % 5) < 3;
+    res.metadata.is_empty = !is_dl;
+
+    span<ci16_t> samples = (*buffer)[0];
+    if (is_dl) {
+      std::fill(samples.begin(), samples.end(), ci16_t{1, 0});
+      samples[0] = ci16_t{static_cast<int16_t>(slot_idx + 1), 42};
+    } else {
+      std::fill(samples.begin(), samples.end(), ci16_t{0, 0});
+    }
+
+    res.buffer = std::move(buffer);
+    return res;
+  }
+
+  unsigned nof_samples_per_slot;
+  unsigned unaligned_timestamp_count = 0;
+
+private:
+  std::unique_ptr<baseband_gateway_buffer_pool> buffer_pool;
+};
+
+class ul_baseband_timestamp_capture_double : public uplink_processor_baseband
+{
+public:
+  void process(baseband_gateway_buffer_ptr buffer, baseband_gateway_timestamp timestamp) override
+  {
+    (void)buffer;
+    timestamps.push_back(timestamp);
+  }
+
+  std::vector<baseband_gateway_timestamp> timestamps;
+};
+
+class rf_blanking_controller_spy : public rf_frontend_blanking_controller
+{
+public:
+  struct call_record {
+    slot_point     slot;
+    uint8_t        symbol_idx;
+    rf_duplex_mode mode;
+  };
+
+  bool set_duplex_mode(rf_duplex_mode mode) noexcept override
+  {
+    state.store(mode, std::memory_order_release);
+    return true;
+  }
+
+  rf_duplex_mode current_mode() const noexcept override { return state.load(std::memory_order_acquire); }
+
+  bool on_symbol_state(slot_point slot, uint8_t symbol_idx, rf_duplex_mode mode) noexcept override
+  {
+    calls.push_back({slot, symbol_idx, mode});
+    return rf_frontend_blanking_controller::on_symbol_state(slot, symbol_idx, mode);
+  }
+
+  std::vector<call_record> calls;
+
+private:
+  std::atomic<rf_duplex_mode> state{rf_duplex_mode::guard_blanked};
+};
+
+} // namespace
+
+TEST(LowerPhyBasebandTimingTest, sfn0_fine_offset_steps_preserve_full_dl_slots_and_zero_late)
+{
+  const subcarrier_spacing   scs                  = subcarrier_spacing::kHz30;
+  const sampling_rate        srate                = sampling_rate::from_MHz(23.04);
+  const unsigned             nof_samples_per_slot = srate.to_kHz() / pow2(to_numerology_value(scs)); // 11520
+  const uint64_t             samples_per_hf       = static_cast<uint64_t>(srate.to_kHz()) * 10240ULL;
+  baseband_gateway_spy                    bb_gateway;
+  manual_task_worker_always_enqueue_tasks rx_task_executor(1);
+  manual_task_worker_always_enqueue_tasks tx_task_executor(1);
+  manual_task_worker_always_enqueue_tasks ul_task_executor(16);
+  tdd_downlink_processor_baseband_double  dl_bb(nof_samples_per_slot);
+  ul_baseband_timestamp_capture_double   ul_bb;
+
+  lower_phy_baseband_processor_configuration cfg = {
+      .srate                  = srate,
+      .scs                    = scs,
+      .nof_tx_ports           = 1,
+      .nof_rx_ports           = 1,
+      .tx_time_offset         = 0,
+      .rx_to_tx_max_delay     = srate.to_kHz(),
+      .rx_buffer_size         = nof_samples_per_slot,
+      .nof_rx_buffers         = 24,
+      .system_time_throttling = 0.0,
+      .stop_nof_slots         = 4};
+
+  lower_phy_baseband_processor_dependencies deps = {
+      .rx_task_executor = rx_task_executor,
+      .tx_task_executor = tx_task_executor,
+      .ul_task_executor = ul_task_executor,
+      .receiver         = bb_gateway.get_receiver(),
+      .transmitter      = bb_gateway.get_transmitter(),
+      .ul_bb_proc       = ul_bb,
+      .dl_bb_proc       = dl_bb};
+
+  lower_phy_baseband_processor bb_proc(cfg, deps);
+
+  const baseband_gateway_timestamp init_time = 100000ULL;
+  bb_gateway.set_receiver_current_timestamp(init_time);
+  bb_proc.start(init_time, init_time);
+
+  auto pump_slots = [&](unsigned count) {
+    for (unsigned i = 0; i < count; ++i) {
+      ASSERT_TRUE(rx_task_executor.try_run_next());
+      ul_task_executor.run_pending_tasks();
+      ASSERT_TRUE(tx_task_executor.try_run_next());
+    }
+  };
+
+  // Phase 0: baseline (fine = 0).
+  pump_slots(5);
+  EXPECT_EQ(bb_proc.get_applied_sfn0_fine_offset(), 0);
+
+  // Phase 1: negative delay step (0 -> -4), as seen during Stage B clock tracking.
+  bb_proc.set_sfn0_fine_offset(-4);
+  pump_slots(10);
+  EXPECT_EQ(bb_proc.get_applied_sfn0_fine_offset(), -4);
+
+  // Phase 2: positive advance step (-4 -> +21).
+  bb_proc.set_sfn0_fine_offset(21);
+  pump_slots(10);
+  EXPECT_EQ(bb_proc.get_applied_sfn0_fine_offset(), 21);
+
+  // Phase 3: negative reversal (+21 -> +18).
+  bb_proc.set_sfn0_fine_offset(18);
+  pump_slots(10);
+  EXPECT_EQ(bb_proc.get_applied_sfn0_fine_offset(), 18);
+
+  // Stop processor cleanly (exact TearDown pattern from LowerPhyFixture).
+  std::atomic<bool> stop_thread_started = false;
+  std::thread       stop_thread([&bb_proc, &stop_thread_started]() {
+    stop_thread_started = true;
+    bb_proc.stop();
+  });
+  while (!stop_thread_started) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  bool rx_task = false;
+  bool tx_task = false;
+  do {
+    rx_task = rx_task_executor.try_run_next();
+    tx_task = tx_task_executor.try_run_next();
+    ul_task_executor.run_pending_tasks();
+    std::this_thread::yield();
+  } while (rx_task || tx_task);
+  stop_thread.join();
+
+  // Verify downlink_processor ALWAYS saw exact slot-aligned timestamps.
+  EXPECT_EQ(dl_bb.unaligned_timestamp_count, 0U);
+  EXPECT_EQ(bb_proc.get_late_tx_deadlines(), 0U);
+
+  // Verify EVERY transmitted buffer is non-overlapping/causal (zero late Source=tx) and EVERY non-empty DL slot
+  // is a complete intact slot (never truncated PBCH/PDSCH).
+  const auto& tx_entries = bb_gateway.get_transmit_entries();
+  ASSERT_GE(tx_entries.size(), 35U);
+  baseband_gateway_timestamp prev_end_ts = 0;
+  for (size_t i = 0; i < tx_entries.size(); ++i) {
+    const auto& entry = tx_entries[i];
+    ASSERT_GT(entry.data.get_nof_samples(), 0U);
+    if (i > 0) {
+      EXPECT_GE(entry.metadata.ts, prev_end_ts) << "Backward/overlapping RF timestamp at TX entry " << i;
+    }
+    prev_end_ts = entry.metadata.ts + entry.data.get_nof_samples();
+    if (!entry.metadata.is_empty) {
+      EXPECT_EQ(entry.data.get_nof_samples(), nof_samples_per_slot) << "Truncated DL slot at TX entry " << i;
+      EXPECT_EQ(entry.data.get_channel_buffer(0)[0].imag(), 42) << "Corrupted DL slot start at TX entry " << i;
+    }
+  }
+
+  // Verify final UL timestamp includes +18 sample offset relative to raw RX timestamp minus init_time.
+  const auto& rx_entries = bb_gateway.get_receive_entries();
+  ASSERT_FALSE(rx_entries.empty());
+  ASSERT_EQ(ul_bb.timestamps.size(), rx_entries.size());
+  const baseband_gateway_timestamp last_rx_ts  = rx_entries.back().metadata.ts;
+  const baseband_gateway_timestamp last_ul_ts  = ul_bb.timestamps.back();
+  const int64_t                    expected_ul = static_cast<int64_t>((last_rx_ts - init_time + 18) % samples_per_hf);
+  EXPECT_EQ(static_cast<int64_t>(last_ul_ts % samples_per_hf), expected_ul);
+}
+
+TEST(LowerPhyBasebandTimingTest, rf_blanking_hyper_frame_wraparound_wraps_slot_point_cleanly)
+{
+  const subcarrier_spacing scs                  = subcarrier_spacing::kHz30;
+  const sampling_rate      srate                = sampling_rate::from_MHz(23.04);
+  const unsigned           nof_samples_per_slot = srate.to_kHz() / pow2(to_numerology_value(scs)); // 11520
+  const uint64_t           slots_per_hf         = 20480ULL; // 1024 SFNs * 20 slots/SFN at 30 kHz SCS
+  const baseband_gateway_timestamp sfn0_ref     = 100000ULL;
+
+  auto run_window = [&](uint64_t start_slot_offset, unsigned slots_to_pump) {
+    baseband_gateway_spy                    bb_gateway;
+    manual_task_worker_always_enqueue_tasks rx_task_executor(1);
+    manual_task_worker_always_enqueue_tasks tx_task_executor(1);
+    manual_task_worker_always_enqueue_tasks ul_task_executor(16);
+    tdd_downlink_processor_baseband_double  dl_bb(nof_samples_per_slot);
+    ul_baseband_timestamp_capture_double   ul_bb;
+    rf_blanking_controller_spy              blanking_spy;
+
+    lower_phy_baseband_processor_configuration cfg = {
+        .srate                  = srate,
+        .scs                    = scs,
+        .nof_tx_ports           = 1,
+        .nof_rx_ports           = 1,
+        .tx_time_offset         = 0,
+        .rx_to_tx_max_delay     = 2 * nof_samples_per_slot,
+        .rx_buffer_size         = nof_samples_per_slot,
+        .nof_rx_buffers         = 24,
+        .system_time_throttling = 0.0,
+        .stop_nof_slots         = 2};
+
+    lower_phy_baseband_processor_dependencies deps = {
+        .rx_task_executor = rx_task_executor,
+        .tx_task_executor = tx_task_executor,
+        .ul_task_executor = ul_task_executor,
+        .receiver         = bb_gateway.get_receiver(),
+        .transmitter      = bb_gateway.get_transmitter(),
+        .ul_bb_proc       = ul_bb,
+        .dl_bb_proc       = dl_bb};
+
+    lower_phy_baseband_processor bb_proc(cfg, deps);
+    bb_proc.set_rf_frontend_blanking_controller(&blanking_spy);
+
+    // init_time puts first DL slot at start_slot_offset + 2 (because rx_to_tx_max_delay = 2 slots).
+    const baseband_gateway_timestamp init_time = sfn0_ref + start_slot_offset * nof_samples_per_slot;
+    bb_gateway.set_receiver_current_timestamp(init_time);
+    bb_proc.start(init_time, sfn0_ref);
+
+    for (unsigned i = 0; i < slots_to_pump; ++i) {
+      EXPECT_TRUE(rx_task_executor.try_run_next());
+      ul_task_executor.run_pending_tasks();
+      EXPECT_TRUE(tx_task_executor.try_run_next());
+    }
+
+    std::atomic<bool> stop_thread_started = false;
+    std::thread       stop_thread([&bb_proc, &stop_thread_started]() {
+      stop_thread_started = true;
+      bb_proc.stop();
+    });
+    while (!stop_thread_started) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    bool rx_task = false;
+    bool tx_task = false;
+    do {
+      rx_task = rx_task_executor.try_run_next();
+      tx_task = tx_task_executor.try_run_next();
+      ul_task_executor.run_pending_tasks();
+      std::this_thread::yield();
+    } while (rx_task || tx_task);
+    stop_thread.join();
+
+    return blanking_spy.calls;
+  };
+
+  // Case 1: Cross SFN 1023.17..19 -> SFN 0.0..4 (rel_sample >= 20480 * slot_nof_samples).
+  const auto calls1 = run_window(slots_per_hf - 5, 8);
+  ASSERT_GE(calls1.size(), 9U);
+  // First 3 slots are SFN 1023 slots 17, 18, 19; slot index 3 wraps to SFN 0 slot 0.
+  EXPECT_EQ(calls1[0].slot.sfn(), 1023U);
+  EXPECT_EQ(calls1[0].slot.slot_index(), 17U);
+  EXPECT_EQ(calls1[1].slot.sfn(), 1023U);
+  EXPECT_EQ(calls1[1].slot.slot_index(), 18U);
+  EXPECT_EQ(calls1[2].slot.sfn(), 1023U);
+  EXPECT_EQ(calls1[2].slot.slot_index(), 19U);
+  EXPECT_EQ(calls1[3].slot.sfn(), 0U);
+  EXPECT_EQ(calls1[3].slot.slot_index(), 0U);
+  EXPECT_EQ(calls1[4].slot.sfn(), 0U);
+  EXPECT_EQ(calls1[4].slot.slot_index(), 1U);
+  // Last call from wait_stop() sets guard_blanked with invalid slot_point{}.
+  EXPECT_FALSE(calls1.back().slot.valid());
+  EXPECT_EQ(calls1.back().mode, rf_duplex_mode::guard_blanked);
+
+  // Case 2: Cross the full 1024-hyper-frame boundary (1024 * 20480 - 3 .. +4).
+  const auto calls2 = run_window(1024ULL * slots_per_hf - 5, 8);
+  ASSERT_GE(calls2.size(), 9U);
+  EXPECT_EQ(calls2[0].slot.sfn(), 1023U);
+  EXPECT_EQ(calls2[0].slot.slot_index(), 17U);
+  EXPECT_EQ(calls2[2].slot.sfn(), 1023U);
+  EXPECT_EQ(calls2[2].slot.slot_index(), 19U);
+  EXPECT_EQ(calls2[3].slot.sfn(), 0U);
+  EXPECT_EQ(calls2[3].slot.slot_index(), 0U);
+  EXPECT_EQ(calls2.back().mode, rf_duplex_mode::guard_blanked);
+}
 
 } // namespace

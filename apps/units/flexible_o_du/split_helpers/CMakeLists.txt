@@ -11,6 +11,7 @@ set(SOURCES
         flexible_o_du_factory.cpp
         flexible_o_du_impl.cpp
         flexible_o_du_metrics_aggregator.cpp
+        iab_ru_timing_sync_adapter.cpp
         ntn_ru_doppler_adapter.cpp)
 
 add_library(ocudu_flexible_o_du_helpers STATIC ${SOURCES})
