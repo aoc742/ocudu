@@ -90,6 +90,14 @@ struct du_iab_config {
   int         ipc_rt_priority           = 0;
   int         ipc_cpu_affinity          = -1;
   int64_t     max_slew_samples_per_step = 32;
+
+  // Phase 8: NR-DC Simultaneous Dual-Parent Backhaul Redundancy & Inter-Donor BAP Transit options.
+  bool                     nrdc_enabled            = false;
+  uint32_t                 nrdc_fast_bh_rlf_ms     = 20;
+  std::vector<uint8_t>     scg_dscp_list           = {46, 34, 26};
+  std::string              inter_du_bap_bind_addr;
+  uint16_t                 inter_du_bap_port       = 38474;
+  std::vector<std::string> inter_du_bap_peers;
 };
 
 /// RAN-specific parameters of the DU-high.

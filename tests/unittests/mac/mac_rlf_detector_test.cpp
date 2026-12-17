@@ -122,3 +122,46 @@ TEST_F(mac_rlf_detector_test, when_consecutive_crc_kos_reaches_limit_then_rlf_is
   ASSERT_TRUE(rlf_notif.rlf_detected);
   ASSERT_EQ(rlf_notif.last_cause, mac_rlf_cause::max_consecutive_crc_kos);
 }
+
+TEST(mac_fast_bh_rlf_detector_test, triggers_at_20ms_and_recovers_without_legacy_rlf)
+{
+  manual_task_worker                  worker{64};
+  test_helpers::dummy_ue_rlf_notifier rlf_notif;
+  rlf_detector rlf_handler(mac_expert_config{.configs = {{100, 100, 100}}, .fast_bh_rlf_ms = 20}, worker);
+
+  const du_ue_index_t   ue_index   = to_du_ue_index(0);
+  const du_cell_index_t cell_index = to_du_cell_index(0);
+  rlf_handler.add_ue(ue_index, rlf_notif, /*is_iab_mt=*/true);
+
+  // Fewer than min_fast_ko_count (4) KOs must not trigger fast BH RLF even after 20ms.
+  rlf_handler.handle_ack(ue_index, cell_index, false);
+  rlf_handler.handle_crc(ue_index, cell_index, false);
+  rlf_handler.tick_fast_bh_rlf(std::chrono::steady_clock::now() + std::chrono::milliseconds{25});
+  worker.run_pending_tasks();
+  EXPECT_FALSE(rlf_notif.fast_bh_rlf_detected);
+
+  // Reach >= 4 KOs (still below legacy threshold 100) and verify fast_bh_rlf fires once >= 20ms elapses.
+  rlf_handler.handle_ack(ue_index, cell_index, false);
+  rlf_handler.handle_crc(ue_index, cell_index, false);
+  rlf_handler.tick_fast_bh_rlf(std::chrono::steady_clock::now() + std::chrono::milliseconds{25});
+  worker.run_pending_tasks();
+  EXPECT_TRUE(rlf_notif.fast_bh_rlf_detected);
+  EXPECT_FALSE(rlf_notif.rlf_detected);
+
+  // Valid ACK resets fast BH RLF state and triggers recovery notification.
+  rlf_handler.handle_ack(ue_index, cell_index, true);
+  worker.run_pending_tasks();
+  EXPECT_TRUE(rlf_notif.fast_bh_rlf_recovered);
+  EXPECT_FALSE(rlf_notif.rlf_detected);
+
+  // Non-IAB access UE (is_iab_mt=false) must never trigger fast BH RLF.
+  test_helpers::dummy_ue_rlf_notifier access_notif;
+  const du_ue_index_t                 access_ue = to_du_ue_index(1);
+  rlf_handler.add_ue(access_ue, access_notif, /*is_iab_mt=*/false);
+  for (unsigned i = 0; i != 10U; ++i) {
+    rlf_handler.handle_ack(access_ue, cell_index, false);
+  }
+  rlf_handler.tick_fast_bh_rlf(std::chrono::steady_clock::now() + std::chrono::milliseconds{30});
+  worker.run_pending_tasks();
+  EXPECT_FALSE(access_notif.fast_bh_rlf_detected);
+}

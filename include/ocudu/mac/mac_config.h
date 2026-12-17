@@ -35,6 +35,8 @@ struct mac_expert_config {
     unsigned max_consecutive_csi_dtx = 100;
   };
   std::vector<mac_expert_cell_config> configs;
+  /// Fast NR-DC BH link failure duration (in ms) before notifying BAP to switch to SCG; 0 disables.
+  uint32_t fast_bh_rlf_ms = 0;
 };
 
 /// \brief Configuration passed to MAC during its instantiation.

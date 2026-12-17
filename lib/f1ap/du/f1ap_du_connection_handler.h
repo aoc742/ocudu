@@ -41,6 +41,11 @@ public:
     return f1c_client_handler.migrate_local_address(new_ip);
   }
 
+  bool add_local_address(const std::string& add_ip)
+  {
+    return f1c_client_handler.add_local_address(add_ip);
+  }
+
   void set_local_bind_addresses(std::vector<std::string> bind_addrs)
   {
     f1c_client_handler.set_local_bind_addresses(std::move(bind_addrs));

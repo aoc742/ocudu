@@ -140,6 +140,18 @@ public:
     return false;
   }
 
+  bool add_local_address(const std::string& add_ip) override
+  {
+    if (sctp_gateway != nullptr) {
+      if (std::find(sctp_params.bind_addresses.begin(), sctp_params.bind_addresses.end(), add_ip) ==
+          sctp_params.bind_addresses.end()) {
+        sctp_params.bind_addresses.push_back(add_ip);
+      }
+      return sctp_gateway->add_local_address(add_ip);
+    }
+    return false;
+  }
+
   void set_local_bind_addresses(std::vector<std::string> bind_addrs) override
   {
     sctp_params.bind_addresses = bind_addrs;

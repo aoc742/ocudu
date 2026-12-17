@@ -63,6 +63,11 @@ public:
     return connection_handler.migrate_local_address(new_ip);
   }
 
+  bool add_local_address(const std::string& add_ip) override
+  {
+    return connection_handler.add_local_address(add_ip);
+  }
+
   void set_local_bind_addresses(std::vector<std::string> bind_addrs) override
   {
     connection_handler.set_local_bind_addresses(std::move(bind_addrs));

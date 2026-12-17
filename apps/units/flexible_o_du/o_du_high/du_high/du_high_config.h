@@ -1815,6 +1815,18 @@ struct du_high_unit_iab_config {
   int ipc_rt_priority = 0;
   /// CPU affinity core index for IAB IPC RT thread (-1 = unpinned).
   int ipc_cpu_affinity = -1;
+  /// Enable NR-DC dual-parent backhaul redundancy and SCG leg multihoming.
+  bool nrdc_enabled = false;
+  /// Fast BH-RLF leg-down switch threshold in milliseconds (default 20 ms for sub-50 ms failover).
+  uint32_t nrdc_fast_bh_rlf_ms = 20;
+  /// DSCP values routed to SCG path_id = 1.
+  std::vector<uint8_t> scg_dscp_list = {46, 34, 26};
+  /// Bind IPv4 address for zero-alloc UDP Inter-Donor-DU BAP transit link (empty = disabled).
+  std::string inter_du_bap_bind_addr;
+  /// UDP port for Inter-Donor-DU BAP transit link (default 38474).
+  uint16_t inter_du_bap_port = 38474;
+  /// Inter-Donor-DU BAP transit peer entries ("<bap_addr>@<ip>:<port>").
+  std::vector<std::string> inter_du_bap_peers;
 };
 
 /// DU high configuration.

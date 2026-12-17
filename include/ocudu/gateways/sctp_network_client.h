@@ -49,6 +49,13 @@ public:
     return false;
   }
 
+  /// \brief Non-destructively add a secondary local IPv4 address (SCTP_BINDX_ADD_ADDR) for multihomed NR-DC.
+  virtual bool add_local_address(const std::string& add_ip)
+  {
+    (void)add_ip;
+    return false;
+  }
+
   /// \brief Update local bind addresses used for subsequent connect() calls.
   virtual void set_local_bind_addresses(std::vector<std::string> bind_addrs) { (void)bind_addrs; }
 

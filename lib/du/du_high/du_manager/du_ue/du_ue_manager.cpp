@@ -62,6 +62,10 @@ struct du_ue_manager::du_bap_notifiers {
       std::optional<du_ue_manager::bh_tx_dispatch_target> target =
           ue_mng.resolve_bh_tx_target(next_hop, egress_ch);
       if (!target.has_value()) {
+        if (auto* transit = ue_mng.inter_du_handler.load(std::memory_order_acquire);
+            transit != nullptr && transit->send_inter_du_bap_pdu(next_hop, egress_ch, pdu)) {
+          return;
+        }
         (void)ue_mng.forward_ul_ipc_transit(next_hop, egress_ch, pdu);
         return;
       }
@@ -468,6 +472,7 @@ void du_ue_manager::stop_bap_tun_bridge()
     bap_notifiers->tx.stop();
   }
   ipc_client.store(nullptr, std::memory_order_release);
+  inter_du_handler.store(nullptr, std::memory_order_release);
   {
     std::lock_guard<std::mutex> lock(ipc_hook_mutex);
     ul_ipc_transit_sink      = {};
@@ -630,6 +635,7 @@ void du_ue_manager::bind_bh_tx_target(du_ue_index_t        ue_index,
         ++it;
       }
     }
+    publish_bh_tx_snapshot_locked();
   }
 
   for (const auto& old_slot : deactivated_slots) {
@@ -669,6 +675,7 @@ void du_ue_manager::unbind_bh_peer(bap_address_t peer_addr, bh_rlc_channel_id_t 
     peer_still_bound = std::any_of(bh_peer_bindings.begin(), bh_peer_bindings.end(), [&](const bh_peer_binding& b) {
       return b.peer_addr == peer_addr;
     });
+    publish_bh_tx_snapshot_locked();
   }
   for (const auto& slot : deactivated_slots) {
     std::lock_guard<std::mutex> tx_lk(slot->tx_mutex);
@@ -710,6 +717,7 @@ void du_ue_manager::unbind_bh_tx_target(du_ue_index_t ue_index, bh_rlc_channel_i
         ++it;
       }
     }
+    publish_bh_tx_snapshot_locked();
   }
   for (const auto& slot : deactivated_slots) {
     std::lock_guard<std::mutex> tx_lk(slot->tx_mutex);
@@ -790,6 +798,7 @@ void du_ue_manager::sync_ue_bh_peers(du_ue_index_t ue_index)
         ++it;
       }
     }
+    publish_bh_tx_snapshot_locked();
   }
 
   for (const auto& slot : deactivated_slots) {
@@ -842,6 +851,7 @@ void du_ue_manager::unbind_ue_bh_peers(du_ue_index_t ue_index)
         ++it;
       }
     }
+    publish_bh_tx_snapshot_locked();
   }
 
   for (const auto& slot : deactivated_slots) {
@@ -858,32 +868,79 @@ void du_ue_manager::unbind_ue_bh_peers(du_ue_index_t ue_index)
   }
 }
 
-std::optional<du_ue_manager::bh_tx_dispatch_target>
-du_ue_manager::resolve_bh_tx_target(bap_address_t next_hop, bh_rlc_channel_id_t egress_ch) const
+void du_ue_manager::publish_bh_tx_snapshot_locked()
 {
-  std::lock_guard<std::mutex> lock(peer_map_mutex);
+  const uint32_t cur  = bh_tx_active_snap.load(std::memory_order_relaxed) & 1U;
+  const uint32_t next = 1U - cur;
+  while (bh_tx_snap_readers[next].load(std::memory_order_acquire) != 0U) {
+    std::this_thread::yield();
+  }
+  auto&        next_snap = bh_tx_snapshots[next];
+  const size_t n         = std::min(bh_peer_bindings.size(), max_bh_tx_snapshot_entries);
+  for (size_t i = 0; i != n; ++i) {
+    next_snap.entries[i] = bh_peer_bindings[i];
+  }
+  for (size_t i = n; i < next_snap.count; ++i) {
+    next_snap.entries[i].slot.reset();
+  }
+  next_snap.count = n;
+
+  bh_tx_active_snap.store(next, std::memory_order_seq_cst);
+  while (bh_tx_snap_readers[cur].load(std::memory_order_acquire) != 0U) {
+    std::this_thread::yield();
+  }
+  auto& old_snap = bh_tx_snapshots[cur];
+  for (size_t i = 0; i < old_snap.count; ++i) {
+    old_snap.entries[i].slot.reset();
+  }
+  old_snap.count = 0;
+}
+
+std::optional<du_ue_manager::bh_tx_dispatch_target>
+du_ue_manager::resolve_bh_tx_target(bap_address_t next_hop, bh_rlc_channel_id_t egress_ch) const noexcept
+{
+  uint32_t idx = 0U;
+  for (;;) {
+    idx = bh_tx_active_snap.load(std::memory_order_acquire) & 1U;
+    bh_tx_snap_readers[idx].fetch_add(1U, std::memory_order_seq_cst);
+    if ((bh_tx_active_snap.load(std::memory_order_seq_cst) & 1U) == idx) {
+      break;
+    }
+    bh_tx_snap_readers[idx].fetch_sub(1U, std::memory_order_release);
+  }
+  struct reader_guard {
+    std::atomic<uint32_t>& counter;
+    ~reader_guard() { counter.fetch_sub(1U, std::memory_order_release); }
+  } guard{bh_tx_snap_readers[idx]};
+
+  const auto&  snap = bh_tx_snapshots[idx];
+  const size_t n    = snap.count;
   // BAP Control PDUs use egress_ch == 0 (bap_ctrl_pdu_ch = 0). Resolve to an active DL BH-RLC binding
   // for next_hop (preferring explicit bap_ctrl_pdu_ch = true, else first active binding for next_hop).
   if (egress_ch == bh_rlc_channel_id_t{0}) {
     if (is_valid_bap_address(next_hop)) {
-      for (const auto& b : bh_peer_bindings) {
+      for (size_t i = 0; i != n; ++i) {
+        const auto& b = snap.entries[i];
         if (b.peer_addr == next_hop && b.ch_id == egress_ch) {
           return bh_tx_dispatch_target{b.ue_index, b.ch_id, b.slot};
         }
       }
-      for (const auto& b : bh_peer_bindings) {
+      for (size_t i = 0; i != n; ++i) {
+        const auto& b = snap.entries[i];
         if (b.peer_addr == next_hop && b.bap_ctrl_pdu_ch) {
           return bh_tx_dispatch_target{b.ue_index, b.ch_id, b.slot};
         }
       }
-      for (const auto& b : bh_peer_bindings) {
+      for (size_t i = 0; i != n; ++i) {
+        const auto& b = snap.entries[i];
         if (b.peer_addr == next_hop) {
           return bh_tx_dispatch_target{b.ue_index, b.ch_id, b.slot};
         }
       }
       return std::nullopt;
     }
-    for (const auto& b : bh_peer_bindings) {
+    for (size_t i = 0; i != n; ++i) {
+      const auto& b = snap.entries[i];
       if (b.ch_id == egress_ch && b.peer_addr == INVALID_BAP_ADDRESS) {
         return bh_tx_dispatch_target{b.ue_index, b.ch_id, b.slot};
       }
@@ -892,13 +949,15 @@ du_ue_manager::resolve_bh_tx_target(bap_address_t next_hop, bh_rlc_channel_id_t 
   }
 
   // 1. Exact (next_hop, egress_ch) match.
-  for (const auto& b : bh_peer_bindings) {
+  for (size_t i = 0; i != n; ++i) {
+    const auto& b = snap.entries[i];
     if (b.peer_addr == next_hop && b.ch_id == egress_ch) {
       return bh_tx_dispatch_target{b.ue_index, b.ch_id, b.slot};
     }
   }
   // 2. Wildcard peer or invalid next_hop fallback.
-  for (const auto& b : bh_peer_bindings) {
+  for (size_t i = 0; i != n; ++i) {
+    const auto& b = snap.entries[i];
     if (b.ch_id == egress_ch && (next_hop == INVALID_BAP_ADDRESS || b.peer_addr == INVALID_BAP_ADDRESS)) {
       return bh_tx_dispatch_target{b.ue_index, b.ch_id, b.slot};
     }

@@ -333,3 +333,61 @@ TEST(bap_rt_determinism_test, zero_heap_alloc_local_delivery_and_ipc_push_du_to_
   ::shm_unlink(shm_name.c_str());
   ::unlink(uds_path.c_str());
 }
+
+TEST(bap_rt_determinism_test, nrdc_dual_cg_failover_zero_alloc_and_sub_200us)
+{
+  struct noop_rx_sdu_notifier : bap_rx_sdu_notifier {
+    void on_new_sdu(byte_buffer /*sdu*/) override {}
+  } rx_notif;
+  struct counting_tx_pdu_notifier : bap_tx_pdu_notifier {
+    std::atomic<size_t> count{0};
+    void on_new_pdu(bap_address_t /*nh*/, bh_rlc_channel_id_t /*ch*/, byte_buffer /*pdu*/) override
+    {
+      count.fetch_add(1U, std::memory_order_relaxed);
+    }
+  } tx_notif;
+
+  bap_entity_config_t cfg{};
+  cfg.local_bap_address     = bap_address_t{2};
+  cfg.role                  = bap_node_role_t::iab_du;
+  cfg.default_ul_routing_id = bap_routing_id_t{bap_address_t{1}, bap_path_id_t{0}};
+  cfg.default_ul_next_hop   = bap_address_t{1};
+  cfg.default_ul_bh_rlc_ch  = bh_rlc_channel_id_t{1};
+  bap_entity entity(cfg, rx_notif, tx_notif);
+
+  ASSERT_TRUE(entity.add_or_update_route(bap_routing_id_t{bap_address_t{1}, bap_path_id_t{0}}, bap_address_t{1}));
+  ASSERT_TRUE(entity.add_or_update_route(bap_routing_id_t{bap_address_t{1}, bap_path_id_t{1}}, bap_address_t{0x00a}));
+
+  // Forwarding PDU targeted to (dst=1, path=0); when link 1 drops, fast reroute switches to 0x00a.
+  std::array<uint8_t, 64> raw_fwd{};
+  raw_fwd[0] = 0x80;
+  raw_fwd[1] = 0x04;
+  raw_fwd[2] = 0x00;
+
+  init_byte_buffer_segment_pool_tls();
+  constexpr size_t         kCount = 1000;
+  std::vector<byte_buffer> pdus;
+  pdus.reserve(kCount);
+  for (size_t i = 0; i < kCount; ++i) {
+    pdus.push_back(byte_buffer::create(raw_fwd).value());
+  }
+
+  ASSERT_TRUE(entity.mark_bh_link_down(bap_address_t{1}));
+  entity.reset_stats();
+
+  tl_alloc_count  = 0;
+  tl_track_allocs = true;
+  for (size_t i = 0; i < kCount; ++i) {
+    entity.handle_rx_pdu(bap_address_t{99}, bh_rlc_channel_id_t{1}, std::move(pdus[i]));
+    if ((i & 63U) == 0U) {
+      entity.mark_bh_link_up(bap_address_t{1});
+      entity.mark_bh_link_down(bap_address_t{1});
+    }
+  }
+  tl_track_allocs = false;
+
+  EXPECT_EQ(tl_alloc_count, 0ULL);
+  EXPECT_EQ(tx_notif.count.load(std::memory_order_relaxed), kCount);
+  EXPECT_EQ(entity.stats().rerouted_pdus, kCount);
+  EXPECT_LT(entity.rx_latency_histogram().estimate_p99_ns(), 200000ULL);
+}

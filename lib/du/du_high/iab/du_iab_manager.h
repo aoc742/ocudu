@@ -7,20 +7,24 @@
 
 #include "du_bap_tun_bridge.h"
 #include "du_iab_ipc_client.h"
+#include "../du_manager/du_ue/du_ue_manager.h"
 #include "ocudu/adt/span.h"
 #include "ocudu/bap/bap_entity.h"
 #include "ocudu/du/du_high/du_high_configuration.h"
 #include "ocudu/f1ap/common/f1ap_iab_types.h"
 #include "ocudu/ocudulog/logger.h"
 #include "ocudu/scheduler/scheduler_iab_handler.h"
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <netinet/in.h>
 #include <optional>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -33,7 +37,7 @@ namespace odu {
 class du_ue_manager;
 
 /// Coordinates DU-side IAB BAP entity lifecycle, Donor-DU TUN bridge, and F1AP Procs 32 / 34 / 35.
-class du_iab_manager
+class du_iab_manager : public du_ue_manager::inter_du_bap_transit_handler
 {
 public:
   du_iab_manager(const du_iab_config&    cfg_,
@@ -76,6 +80,32 @@ public:
 
   /// Registers a callback invoked when mIAB MT_UPDATE delivers a migrated F1-C / F1-U TNL IPv4 address.
   void set_tnl_ip_migration_handler(tnl_ip_migration_handler_t handler);
+
+  using scg_leg_handler_t = std::function<void(const iab_ipc_scg_status_t&)>;
+  /// Registers a callback invoked when IPC SCG_STATUS adds or updates a secondary NR-DC leg.
+  void set_scg_leg_handler(scg_leg_handler_t handler);
+
+  /// Applies an IPC SCG_STATUS notification from colocated IAB-MT.
+  void apply_scg_status(const iab_ipc_scg_status_t& st);
+
+  /// Zero-alloc lock-free Inter-Donor-DU BAP-over-UDP transit send (implements inter_du_bap_transit_handler).
+  bool send_inter_du_bap_pdu(bap_address_t       next_hop,
+                             bh_rlc_channel_id_t egress_ch,
+                             const byte_buffer&  pdu) noexcept override;
+
+  /// Registers an Inter-Donor-DU peer address (1..16 peers) without affecting active hot path.
+  bool add_inter_du_peer(uint16_t bap_address, const std::string& ip_addr, uint16_t udp_port);
+
+  /// Injects a received BAP-over-UDP datagram (used by RX thread and unit tests).
+  bool inject_inter_du_bap_datagram(span<const uint8_t> datagram);
+
+  /// Fast BH-RLF leg-down detector (configurable via nrdc_fast_bh_rlf_ms, default 20 ms).
+  void notify_bh_link_activity(bap_address_t peer, uint64_t now_ns) noexcept;
+  bool evaluate_fast_bh_rlf(uint64_t now_ns);
+  std::optional<iab_ipc_scg_status_t> get_latest_scg_status() const;
+
+  uint64_t inter_du_tx_pkts() const noexcept { return inter_du_tx_count.load(std::memory_order_relaxed); }
+  uint64_t inter_du_rx_pkts() const noexcept { return inter_du_rx_count.load(std::memory_order_relaxed); }
 
   /// Applies an H/S/NA update (from F1AP Proc 33 or direct config) and pushes it to the scheduler handler.
   void apply_hsna_config_update(sched_cell_iab_hsna_update update);
@@ -152,6 +182,7 @@ private:
   std::map<route_key, uint16_t>                         routes_by_id;
   std::unordered_map<uint32_t, bap_traffic_map_entry_t> ip_entries_by_idx;
   std::unordered_map<uint32_t, transit_map_record>      transit_entries_by_idx;
+  std::map<route_key, f1ap_bap_hdr_rewriting_added_item> rewrites_by_id;
 
   // F1AP Proc 35 recorded UP TNL updates.
   std::vector<f1ap_ul_up_tnl_info_to_update_item> recorded_ul_up_tnl_info;
@@ -165,13 +196,44 @@ private:
   iab_ru_timing_sync_handler*             ru_timing_sync_handler = nullptr;
   std::atomic<int64_t>                    current_sfn0_offset_samples{0};
   tnl_ip_migration_handler_t              tnl_ip_migration_handler;
+  scg_leg_handler_t                       scg_leg_handler;
   std::optional<sched_cell_iab_hsna_update> f1ap_hsna_cfg;
   std::optional<iab_ipc_tdd_hsna_cfg_t>     latest_ipc_hsna_cfg;
   std::optional<sched_cell_iab_hsna_update> latest_hsna_cfg;
   std::optional<iab_ipc_timing_sync_t>      latest_timing_sync;
+  std::optional<iab_ipc_scg_status_t>       latest_scg_status;
   std::string                             active_f1c_ip;
   std::string                             active_f1u_ip;
   std::optional<f1ap_iab_stc_info>          latest_stc_info;
+
+  // Zero-alloc fixed-capacity Inter-Donor-DU BAP-over-UDP transit state.
+  static constexpr size_t max_inter_du_peers = 16;
+  struct inter_du_peer_slot {
+    uint16_t              bap_address = 0;
+    struct sockaddr_in    addr{};
+    std::atomic<bool>     valid{false};
+    std::atomic<uint32_t> seq{0};
+  };
+  std::mutex                                         inter_du_peer_write_mutex;
+  std::array<inter_du_peer_slot, max_inter_du_peers> inter_du_peers{};
+  std::atomic<size_t>                                inter_du_peer_count{0};
+  std::atomic<int>                                   inter_du_sock_fd{-1};
+  int                                                inter_du_stop_efd = -1;
+  std::atomic<bool>                                  inter_du_running{false};
+  std::thread                                        inter_du_rx_thread;
+  std::atomic<uint64_t>                              inter_du_tx_count{0};
+  std::atomic<uint64_t>                              inter_du_rx_count{0};
+
+  // Fast BH-RLF leg tracker (pre-allocated fixed table, lock-free reads/writes).
+  struct bh_activity_slot {
+    std::atomic<uint16_t> bap_address{0};
+    std::atomic<uint64_t> last_seen_ns{0};
+  };
+  std::array<bh_activity_slot, 8> bh_activity_slots{};
+
+  void start_inter_du_bap_socket();
+  void stop_inter_du_bap_socket();
+  void inter_du_rx_loop();
 };
 
 } // namespace odu

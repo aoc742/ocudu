@@ -803,3 +803,17 @@ TEST_F(ue_config_tester, when_existing_bh_rlc_channel_is_reestablished_then_conf
   ASSERT_EQ(re_res.bh_chs_setup.size(), 1U);
   EXPECT_EQ(re_res.bh_chs_setup[0].bh_rlc_ch_id, 1U);
 }
+
+TEST_F(ue_config_tester, when_rrc_recfg_complete_ind_then_ue_config_applied_exits_fallback)
+{
+  this->mac.last_ue_config_applied.reset();
+
+  f1ap_ue_context_update_request req = create_f1ap_ue_context_update_request(test_ue->ue_index, {}, {});
+  req.rrc_recfg_complete_ind         = true;
+
+  start_procedure(req);
+  ASSERT_TRUE(proc.ready());
+  EXPECT_TRUE(proc.get().result);
+  ASSERT_TRUE(this->mac.last_ue_config_applied.has_value());
+  EXPECT_EQ(*this->mac.last_ue_config_applied, test_ue->ue_index);
+}

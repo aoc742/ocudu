@@ -41,6 +41,12 @@ public:
   /// (e.g. PUCCH/PUSCH KOs). It should not have an effect on RLFs due the RLC max retransmissions or protocol failure
   /// as those problems are not possible to recover from without Reestablishment.
   virtual void on_crnti_ce_received() = 0;
+
+  /// \brief Notifies fast NR-DC backhaul radio link degradation (before legacy UE release timer fires).
+  virtual void on_fast_bh_rlf_detected() {}
+
+  /// \brief Notifies fast NR-DC backhaul radio link recovery upon valid HARQ/CRC/CSI or C-RNTI CE.
+  virtual void on_fast_bh_rlf_recovered() {}
 };
 
 /// Parameters passed to MAC concerning a created logical channel.

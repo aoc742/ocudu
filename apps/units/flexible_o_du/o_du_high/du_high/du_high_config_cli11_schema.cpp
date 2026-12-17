@@ -3268,6 +3268,29 @@ static void configure_cli11_du_iab_args(CLI::App& app, du_high_unit_iab_config& 
              "CPU core affinity index for IAB IPC worker (-1 = unpinned)")
       ->capture_default_str()
       ->range(-1, 1024);
+  add_option(app, "--nrdc_enabled", iab_params.nrdc_enabled, "Enable NR-DC dual-parent backhaul redundancy")
+      ->capture_default_str();
+  add_option(app,
+             "--nrdc_fast_bh_rlf_ms",
+             iab_params.nrdc_fast_bh_rlf_ms,
+             "Fast BH-RLF leg-down switch threshold in milliseconds")
+      ->capture_default_str()
+      ->range(1, 5000);
+  add_option(app, "--scg_dscp_list", iab_params.scg_dscp_list, "DSCP values steered to the SCG backhaul path");
+  add_option(app,
+             "--inter_du_bap_bind_addr",
+             iab_params.inter_du_bap_bind_addr,
+             "Local IPv4 bind address for UDP Inter-Donor-DU BAP transit link")
+      ->capture_default_str();
+  add_option(app,
+             "--inter_du_bap_port",
+             iab_params.inter_du_bap_port,
+             "UDP port for Inter-Donor-DU BAP transit link")
+      ->capture_default_str();
+  add_option(app,
+             "--inter_du_bap_peers",
+             iab_params.inter_du_bap_peers,
+             "Inter-Donor-DU BAP transit peers formatted as <bap_addr>@<ipv4>:<port>");
 }
 
 void ocudu::configure_cli11_with_du_high_config_schema(CLI::App& app, du_high_parsed_config& parsed_cfg)

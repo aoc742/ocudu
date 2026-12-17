@@ -36,6 +36,7 @@ public:
   using timing_sync_callback_t = std::function<void(const iab_ipc_timing_sync_t&)>;
   using hsna_cfg_callback_t    = std::function<void(const iab_ipc_tdd_hsna_cfg_t&)>;
   using mt_update_callback_t   = std::function<void(const iab_ipc_mt_ready_t&)>;
+  using scg_status_callback_t  = std::function<void(const iab_ipc_scg_status_t&)>;
 
   du_iab_ipc_client(std::string uds_path, ocudulog::basic_logger& logger);
   ~du_iab_ipc_client();
@@ -74,6 +75,7 @@ public:
   void set_timing_sync_callback(timing_sync_callback_t cb);
   void set_hsna_cfg_callback(hsna_cfg_callback_t cb);
   void set_mt_update_callback(mt_update_callback_t cb);
+  void set_scg_status_callback(scg_status_callback_t cb);
 
   /// Stops RX worker thread, detaches SHM cleanly, and closes all FDs.
   void stop();
@@ -133,6 +135,7 @@ private:
   timing_sync_callback_t timing_sync_cb_;
   hsna_cfg_callback_t    hsna_cfg_cb_;
   mt_update_callback_t   mt_update_cb_;
+  scg_status_callback_t  scg_status_cb_;
 
   std::thread rx_thread_;
 };

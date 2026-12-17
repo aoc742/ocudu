@@ -569,6 +569,12 @@ void du_iab_ipc_client::set_mt_update_callback(mt_update_callback_t cb)
   mt_update_cb_ = std::move(cb);
 }
 
+void du_iab_ipc_client::set_scg_status_callback(scg_status_callback_t cb)
+{
+  std::lock_guard<std::mutex> lock(cb_mutex_);
+  scg_status_cb_ = std::move(cb);
+}
+
 std::optional<iab_ipc_mt_ready_t> du_iab_ipc_client::cached_mt_ready() const
 {
   std::lock_guard<std::mutex> lock(cb_mutex_);
@@ -709,6 +715,22 @@ void du_iab_ipc_client::handle_uds_message(const iab_ipc_hdr_t& hdr, span<const 
         std::lock_guard<std::mutex> lock(cb_mutex_);
         last_mt_ready_ = msg;
         cb             = mt_update_cb_;
+      }
+      if (cb) {
+        cb(msg);
+      }
+      break;
+    }
+    case IAB_IPC_MSG_SCG_STATUS: {
+      if (payload.size() != sizeof(iab_ipc_scg_status_t)) {
+        return;
+      }
+      iab_ipc_scg_status_t msg{};
+      std::memcpy(&msg, payload.data(), sizeof(msg));
+      scg_status_callback_t cb;
+      {
+        std::lock_guard<std::mutex> lock(cb_mutex_);
+        cb = scg_status_cb_;
       }
       if (cb) {
         cb(msg);

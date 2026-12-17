@@ -55,8 +55,10 @@ make_default_mac_cell_config(const cell_config_builder_params& params        = {
 class dummy_ue_rlf_notifier : public mac_ue_radio_link_notifier
 {
 public:
-  bool                         rlf_detected      = false;
-  bool                         crnti_ce_detected = false;
+  bool                         rlf_detected           = false;
+  bool                         crnti_ce_detected      = false;
+  bool                         fast_bh_rlf_detected   = false;
+  bool                         fast_bh_rlf_recovered  = false;
   std::optional<mac_rlf_cause> last_cause;
 
   void on_rlf_detected(mac_rlf_cause cause) override
@@ -66,6 +68,8 @@ public:
   }
 
   void on_crnti_ce_received() override { crnti_ce_detected = true; }
+  void on_fast_bh_rlf_detected() override { fast_bh_rlf_detected = true; }
+  void on_fast_bh_rlf_recovered() override { fast_bh_rlf_recovered = true; }
 };
 
 inline mac_ue_create_request make_default_ue_creation_request(const cell_config_builder_params& params = {})

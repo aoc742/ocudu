@@ -69,12 +69,17 @@ du_high_impl::du_high_impl(const du_high_configuration& config_, const du_high_d
                      adapters->f1_to_du_notifier,
                      timers);
 
+  mac_expert_config mac_cfg = cfg.ran.mac_cfg;
+  if (cfg.ran.iab.nrdc_enabled) {
+    mac_cfg.fast_bh_rlf_ms = cfg.ran.iab.nrdc_fast_bh_rlf_ms;
+  }
+
   mac = create_mac(mac_config{adapters->mac_ev_notifier,
                               dependencies.exec_mapper->ue_mapper(),
                               dependencies.exec_mapper->cell_mapper(),
                               dependencies.exec_mapper->du_control_executor(),
                               test_mode_ctrl ? test_mode_ctrl->get_phy_notifier() : *dependencies.phy_adapter,
-                              cfg.ran.mac_cfg,
+                              mac_cfg,
                               *dependencies.mac_p,
                               *dependencies.timer_ctrl,
                               mac_config::metrics_config{cfg.metrics.period,

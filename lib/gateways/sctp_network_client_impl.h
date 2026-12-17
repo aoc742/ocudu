@@ -43,6 +43,8 @@ public:
 
   bool migrate_local_address(const std::string& new_ip) override;
 
+  bool add_local_address(const std::string& add_ip) override;
+
   void set_local_bind_addresses(std::vector<std::string> bind_addrs) override;
 
   void set_abort_on_close(bool enable) override;

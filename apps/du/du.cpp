@@ -361,7 +361,7 @@ int main(int argc, char** argv)
       du_cfg.f1u_cfg.f1u_sockets.f1u_socket_cfg.emplace_back();
     }
     for (auto& sock_cfg : du_cfg.f1u_cfg.f1u_sockets.f1u_socket_cfg) {
-      if (du_high_cfg.iab.du_role == "miab_du") {
+      if (du_high_cfg.iab.du_role == "miab_du" || du_high_cfg.iab.nrdc_enabled) {
         sock_cfg.bind_addr           = "0.0.0.0";
         sock_cfg.udp_config.ext_addr = f1u_ip;
       } else {

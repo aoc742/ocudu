@@ -1040,3 +1040,67 @@ TEST(du_iab_ipc_test, mpsc_ring_full_backpressure_and_drain_recovery)
   EXPECT_EQ(rx_count.load(), IAB_IPC_SHM_RING_CAP + 512U);
   client.stop();
 }
+
+TEST(du_iab_ipc_test, scg_status_abi_16bytes_and_uds_delivery)
+{
+  // Strict ABI lock: existing structs MUST keep fixed sizes, and iab_ipc_scg_status_t MUST be exactly 16 bytes.
+  EXPECT_EQ(IAB_IPC_MSG_SCG_STATUS, 10U);
+  EXPECT_EQ(sizeof(iab_ipc_hdr_t), 16U);
+  EXPECT_EQ(sizeof(iab_ipc_scg_status_t), 16U);
+
+  mock_iab_mt_ipc_server server;
+  ASSERT_TRUE(server.start_listen());
+
+  du_iab_ipc_client client(server.uds_path(), ocudulog::fetch_basic_logger("TEST"));
+
+  std::mutex             mtx;
+  std::condition_variable cv;
+  std::optional<iab_ipc_scg_status_t> got_scg;
+  client.set_scg_status_callback([&](const iab_ipc_scg_status_t& scg) {
+    {
+      std::lock_guard<std::mutex> lk(mtx);
+      got_scg = scg;
+    }
+    cv.notify_all();
+  });
+
+  iab_ipc_mt_ready_t mt_ready{};
+  mt_ready.bap_address        = 2U;
+  mt_ready.donor_bap_address  = 1U;
+  mt_ready.parent_bap_address = 1U;
+  mt_ready.default_ul_bh_rlc_ch = 1U;
+  mt_ready.has_ipv4           = 1U;
+  mt_ready.f1c_ipv4_be        = htonl(0x0a35030aU);
+  mt_ready.f1u_ipv4_be        = htonl(0x0a35030aU);
+  std::thread srv_t([&]() { ASSERT_TRUE(server.accept_and_send_mt_ready(mt_ready)); });
+
+  iab_ipc_mt_ready_t rx_ready{};
+  ASSERT_TRUE(client.connect_and_wait_mt_ready(
+      std::chrono::milliseconds(5000), []() { return true; }, rx_ready));
+  srv_t.join();
+  ASSERT_TRUE(client.send_du_ready(1ULL, rx_ready.bap_address, 0U));
+  iab_ipc_du_ready_t du_ready{};
+  ASSERT_TRUE(server.wait_du_ready(du_ready));
+
+  iab_ipc_scg_status_t sent{};
+  sent.active                 = 1U;
+  sent.link_up                = 1U;
+  sent.scg_parent_bap_address = 0x00aU;
+  sent.scg_donor_bap_address  = 0x00aU;
+  sent.scg_f1c_ipv4_be        = htonl(0x0a35040aU); // 10.53.4.10
+  sent.scg_f1u_ipv4_be        = htonl(0x0a35040aU);
+  ASSERT_TRUE(server.send_ctrl_msg(IAB_IPC_MSG_SCG_STATUS, &sent, sizeof(sent)));
+
+  {
+    std::unique_lock<std::mutex> lk(mtx);
+    ASSERT_TRUE(cv.wait_for(lk, std::chrono::milliseconds(2000), [&]() { return got_scg.has_value(); }));
+  }
+  EXPECT_EQ(got_scg->active, 1U);
+  EXPECT_EQ(got_scg->link_up, 1U);
+  EXPECT_EQ(got_scg->scg_parent_bap_address, 0x00aU);
+  EXPECT_EQ(got_scg->scg_donor_bap_address, 0x00aU);
+  EXPECT_EQ(ntohl(got_scg->scg_f1c_ipv4_be), 0x0a35040aU);
+  EXPECT_EQ(ntohl(got_scg->scg_f1u_ipv4_be), 0x0a35040aU);
+
+  client.stop();
+}

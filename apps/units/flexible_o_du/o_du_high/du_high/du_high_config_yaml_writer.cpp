@@ -1268,6 +1268,16 @@ static YAML::Node build_du_high_iab_section(const du_high_unit_iab_config& confi
   node["timing_alignment_mode"]       = config.timing_alignment_mode;
   node["ipc_rt_priority"]             = config.ipc_rt_priority;
   node["ipc_cpu_affinity"]            = config.ipc_cpu_affinity;
+  node["nrdc_enabled"]                = config.nrdc_enabled;
+  node["nrdc_fast_bh_rlf_ms"]         = config.nrdc_fast_bh_rlf_ms;
+  for (uint8_t d : config.scg_dscp_list) {
+    node["scg_dscp_list"].push_back(static_cast<unsigned>(d));
+  }
+  node["inter_du_bap_bind_addr"]      = config.inter_du_bap_bind_addr;
+  node["inter_du_bap_port"]           = config.inter_du_bap_port;
+  for (const auto& p : config.inter_du_bap_peers) {
+    node["inter_du_bap_peers"].push_back(p);
+  }
   return node;
 }
 

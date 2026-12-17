@@ -966,3 +966,208 @@ TEST(du_iab_manager_test, ota_timing_sync_clamps_and_slew_limits_ru_sfn0_offset)
   iab_clamp.stop();
   iab_mng.stop();
 }
+
+TEST(du_iab_manager_test, nrdc_scg_status_sctp_multihoming_rel17_rewrite_fast_rlf_and_inter_du_udp)
+{
+  class multihome_f1ap_dummy final : public f1ap_test_dummy
+  {
+  public:
+    std::vector<std::string> added_local_ips;
+    bool add_local_address(const std::string& add_ip) override
+    {
+      added_local_ips.push_back(add_ip);
+      return true;
+    }
+  };
+
+  std::vector<du_cell_config>    cells{config_helpers::make_default_du_cell_config()};
+  du_manager_test_bench          bench(cells);
+  du_procedure_metrics_collector proc_metrics{false};
+  multihome_f1ap_dummy           f1ap_dummy;
+
+  bench.params.ran.iab.role                      = du_iab_role::iab_du;
+  bench.params.ran.iab.bap_address               = 0x002U;
+  bench.params.ran.iab.donor_bap_address         = 0x001U;
+  bench.params.ran.iab.parent_bap_address        = 0x001U;
+  bench.params.ran.iab.default_ul_path_id        = 0U;
+  bench.params.ran.iab.default_ul_bh_rlc_ch      = 1U;
+  bench.params.ran.iab.nrdc_enabled              = true;
+  bench.params.ran.iab.nrdc_fast_bh_rlf_ms       = 20U;
+  bench.params.ran.iab.scg_dscp_list             = {46U};
+  bench.params.ran.iab.inter_du_bap_bind_addr    = "127.0.0.1";
+  bench.params.ran.iab.inter_du_bap_port         = 0U; // avoid privileged/colliding fixed port in unit test
+
+  auto ue_mng = std::make_unique<du_ue_manager>(
+      bench.params, bench.mem_resources, bench.cell_res_alloc, bench.cell_mng, proc_metrics);
+  du_iab_manager iab_mng(bench.params.ran.iab, *ue_mng, bench.logger, {}, /*auto_create_tun=*/false);
+
+  // Wire SCTP non-destructive add_local_address handler via scg_leg_handler.
+  iab_mng.set_scg_leg_handler([&](const iab_ipc_scg_status_t& st) {
+    if (st.active != 0U && st.link_up != 0U && st.scg_f1c_ipv4_be != 0U) {
+      char buf[INET_ADDRSTRLEN] = {};
+      if (::inet_ntop(AF_INET, &st.scg_f1c_ipv4_be, buf, sizeof(buf)) != nullptr) {
+        (void)f1ap_dummy.add_local_address(buf);
+      }
+    }
+  });
+
+  // 1) SCG Status IPC triggers non-destructive SCTP_BINDX_ADD_ADDR for ip_scg AND keeps BAP SCG routes healthy.
+  iab_ipc_scg_status_t scg{};
+  scg.active                 = 1U;
+  scg.link_up                = 1U;
+  scg.scg_parent_bap_address = 0x00aU;
+  scg.scg_donor_bap_address  = 0x00aU;
+  ::inet_pton(AF_INET, "10.53.4.10", &scg.scg_f1c_ipv4_be);
+  ::inet_pton(AF_INET, "10.53.4.10", &scg.scg_f1u_ipv4_be);
+  iab_mng.apply_scg_status(scg);
+  ASSERT_EQ(f1ap_dummy.added_local_ips, (std::vector<std::string>{"10.53.4.10"}));
+  bap_entity* bap = ue_mng->get_bap_entity();
+  ASSERT_NE(bap, nullptr);
+  EXPECT_TRUE(bap->is_bh_link_up(bap_address_t{0x00aU}));
+
+  // 2) Proc 32 Rel-17 BAP header rewriting application + atomic rollback on subsequent failing route.
+  f1ap_bap_mapping_configuration_request good_rw{};
+  good_rw.bap_hdr_rewriting_added_list.push_back(f1ap_bap_hdr_rewriting_added_item{
+      .ingress_routing_id              = f1ap_bap_routing_id{0x005U, 0U},
+      .egress_routing_id               = f1ap_bap_routing_id{0x00aU, 1U},
+      .non_f1_terminating_topology_ind = true});
+  const auto good_resp = iab_mng.handle_bap_mapping_configuration(good_rw);
+  EXPECT_TRUE(good_resp.success);
+
+  f1ap_bap_mapping_configuration_request failing_rw{};
+  failing_rw.bap_hdr_rewriting_removed_list.push_back(f1ap_bap_routing_id{0x005U, 0U});
+  failing_rw.bh_routing_info_added_list.push_back(f1ap_bh_routing_info_added_item{
+      .routing_id = f1ap_bap_routing_id{1024U, 0U}, .next_hop_bap_address = 1024U});
+  const auto fail_resp = iab_mng.handle_bap_mapping_configuration(failing_rw);
+  EXPECT_FALSE(fail_resp.success);
+
+  // 3) Configurable 20ms fast BH RLF detection fires only past nrdc_fast_bh_rlf_ms.
+  ASSERT_TRUE(bap->add_or_update_route(bap_routing_id_t{bap_address_t{1}, bap_path_id_t{0}}, bap_address_t{1}));
+  iab_mng.notify_bh_link_activity(bap_address_t{1}, 1000000000ULL);
+  EXPECT_FALSE(iab_mng.evaluate_fast_bh_rlf(1010000000ULL)); // 10ms < 20ms
+  EXPECT_EQ(bap->get_bh_rlf_state(bap_address_t{1}), bap_bh_rlf_state_t::normal);
+  EXPECT_TRUE(iab_mng.evaluate_fast_bh_rlf(1025000000ULL)); // 25ms >= 20ms
+  EXPECT_EQ(bap->get_bh_rlf_state(bap_address_t{1}), bap_bh_rlf_state_t::rlf_detected);
+
+  // 4) Inter-Donor-DU BAP-over-UDP transit framing & RX injection (magic 'BAP1' = 0x42415031).
+  std::array<uint8_t, 16> datagram{};
+  const uint32_t          magic_be   = htonl(0x42415031u);
+  const uint16_t          src_bap_be = htons(0x00aU);
+  const uint16_t          dst_bap_be = htons(0x002U);
+  const uint16_t          ch_be      = htons(1U);
+  std::memcpy(datagram.data(), &magic_be, 4);
+  std::memcpy(datagram.data() + 4, &src_bap_be, 2);
+  std::memcpy(datagram.data() + 6, &dst_bap_be, 2);
+  std::memcpy(datagram.data() + 8, &ch_be, 2);
+  datagram[12] = 0x80U; // 3-byte BAP header for dest=0x002, path=0
+  datagram[13] = 0x08U;
+  datagram[14] = 0x00U;
+  datagram[15] = 0x55U;
+  EXPECT_TRUE(iab_mng.inject_inter_du_bap_datagram(datagram));
+  bench.worker.run_pending_tasks();
+  EXPECT_GE(bap->stats().rx_data_pdus, 1ULL);
+
+  iab_mng.stop();
+}
+
+TEST(du_iab_manager_test, nrdc_backup_donor_path_preserved_and_donor_bap_link_down_reroutes_to_inter_du_udp)
+{
+  class mock_transit_handler final : public du_ue_manager::inter_du_bap_transit_handler
+  {
+  public:
+    bool send_inter_du_bap_pdu(bap_address_t       next_hop,
+                               bh_rlc_channel_id_t egress_ch,
+                               const byte_buffer&  pdu) noexcept override
+    {
+      sent_next_hops.push_back(next_hop.value());
+      sent_chs.push_back(egress_ch.value());
+      sent_pdu_lens.push_back(pdu.length());
+      return true;
+    }
+    std::vector<uint16_t> sent_next_hops;
+    std::vector<uint16_t> sent_chs;
+    std::vector<size_t>   sent_pdu_lens;
+  };
+
+  // 1) Verify Donor-DU 1 (0x001) reroutes DL IP traffic to inter_du_bap UDP (0x00a) as soon as mark_bh_link_down(0x002) runs.
+  std::vector<du_cell_config>    cells{config_helpers::make_default_du_cell_config()};
+  du_manager_test_bench          bench(cells);
+  du_procedure_metrics_collector proc_metrics{false};
+  bench.params.ran.iab.role                = du_iab_role::donor_du;
+  bench.params.ran.iab.bap_address         = 0x001U;
+  bench.params.ran.iab.donor_bap_address   = 0x001U;
+  bench.params.ran.iab.nrdc_enabled        = true;
+  bench.params.ran.iab.nrdc_fast_bh_rlf_ms = 20U;
+
+  auto ue_mng = std::make_unique<du_ue_manager>(
+      bench.params, bench.mem_resources, bench.cell_res_alloc, bench.cell_mng, proc_metrics);
+  du_iab_manager iab_mng(bench.params.ran.iab, *ue_mng, bench.logger, {}, /*auto_create_tun=*/false);
+
+  mock_transit_handler transit_spy;
+  ue_mng->register_inter_du_bap_transit(&transit_spy);
+
+  f1ap_bap_mapping_configuration_request donor_cfg{};
+  donor_cfg.bh_routing_info_added_list.push_back(f1ap_bh_routing_info_added_item{
+      .routing_id = f1ap_bap_routing_id{0x002U, 0U}, .next_hop_bap_address = 0x002U});
+  donor_cfg.bh_routing_info_added_list.push_back(f1ap_bh_routing_info_added_item{
+      .routing_id = f1ap_bap_routing_id{0x002U, 1U}, .next_hop_bap_address = 0x00aU});
+  f1ap_ip_to_layer2_traffic_mapping_item ip_map{};
+  ip_map.mapping_info_idx     = 1U;
+  ip_map.dest_iab_tnl_address = {.type = f1ap_iab_tnl_address::addr_type::ipv4, .ipv4_addr = {10, 53, 3, 10}};
+  ip_map.bh_info.bap_routing_id = f1ap_bap_routing_id{0x002U, 0U};
+  ip_map.bh_info.egress_bh_rlc_ch_list.push_back({0x002U, 1U});
+  donor_cfg.ip_to_l2_traffic_map_to_add.push_back(ip_map);
+  ASSERT_TRUE(iab_mng.handle_bap_mapping_configuration(donor_cfg).success);
+
+  bap_entity* bap = ue_mng->get_bap_entity();
+  ASSERT_NE(bap, nullptr);
+  ASSERT_TRUE(bap->mark_bh_link_down(bap_address_t{0x002U}));
+
+  // Build minimal valid IPv4 packet destined to 10.53.3.10.
+  byte_buffer ip_sdu = byte_buffer::create({
+      0x45, 0x00, 0x00, 0x1c, 0x00, 0x01, 0x00, 0x00, 0x40, 0x11, 0x00, 0x00,
+      10,   53,   1,    10,   10,   53,   3,    10,   0x00, 0x01, 0x00, 0x02,
+      0x00, 0x08, 0x00, 0x00,
+  }).value();
+  EXPECT_EQ(bap->handle_tx_sdu(std::move(ip_sdu)), bap_tx_status_t::ok);
+  ASSERT_EQ(transit_spy.sent_next_hops.size(), 1U);
+  EXPECT_EQ(transit_spy.sent_next_hops[0], 0x00aU);
+  EXPECT_EQ(transit_spy.sent_chs[0], 1U);
+
+  // 2) Verify real UDP send_inter_du_bap_pdu extracts DSCP=46 at 3-byte BAP header + IPv4 TOS byte (hdr_len + 4).
+  const int rx_fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+  ASSERT_GE(rx_fd, 0);
+  struct timeval tv{};
+  tv.tv_sec = 2;
+  ASSERT_EQ(::setsockopt(rx_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)), 0);
+  struct sockaddr_in rx_sin{};
+  rx_sin.sin_family = AF_INET;
+  rx_sin.sin_port   = 0;
+  ASSERT_EQ(::inet_pton(AF_INET, "127.0.0.1", &rx_sin.sin_addr), 1);
+  ASSERT_EQ(::bind(rx_fd, reinterpret_cast<const struct sockaddr*>(&rx_sin), sizeof(rx_sin)), 0);
+  socklen_t rx_len = sizeof(rx_sin);
+  ASSERT_EQ(::getsockname(rx_fd, reinterpret_cast<struct sockaddr*>(&rx_sin), &rx_len), 0);
+
+  bench.params.ran.iab.inter_du_bap_bind_addr = "127.0.0.1";
+  bench.params.ran.iab.inter_du_bap_port      = 39474U;
+  du_iab_manager udp_mng(bench.params.ran.iab, *ue_mng, bench.logger, {}, /*auto_create_tun=*/false);
+  ASSERT_TRUE(udp_mng.add_inter_du_peer(0x00aU, "127.0.0.1", ntohs(rx_sin.sin_port)));
+
+  // 3-byte BAP header (0x80, 0x08, 0x00) + 20-byte IPv4 header with TOS = 46 << 2 = 0xb8 (bytes >= 23).
+  byte_buffer bap_ip_pdu = byte_buffer::create({
+      0x80, 0x08, 0x00,
+      0x45, 0xb8, 0x00, 0x1c, 0x00, 0x01, 0x00, 0x00, 0x40, 0x11, 0x00, 0x00,
+      10,   53,   1,    10,   10,   53,   3,    10,   0x00, 0x01, 0x00, 0x02,
+      0x00, 0x08, 0x00, 0x00,
+  }).value();
+  EXPECT_TRUE(udp_mng.send_inter_du_bap_pdu(bap_address_t{0x00aU}, bh_rlc_channel_id_t{1U}, bap_ip_pdu));
+
+  std::array<uint8_t, 64> rx_frame{};
+  const ssize_t           n_rx = ::recv(rx_fd, rx_frame.data(), rx_frame.size(), 0);
+  ::close(rx_fd);
+  ASSERT_EQ(n_rx, static_cast<ssize_t>(12 + bap_ip_pdu.length()));
+  EXPECT_EQ(rx_frame[10], 46U);
+
+  udp_mng.stop();
+  iab_mng.stop();
+}

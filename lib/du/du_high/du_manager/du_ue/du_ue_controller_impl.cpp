@@ -51,7 +51,10 @@ namespace {
 class mac_rlf_du_adapter final : public mac_ue_radio_link_notifier
 {
 public:
-  mac_rlf_du_adapter(du_ue_index_t ue_index_, du_ue_manager_repository& ue_db_) : ue_index(ue_index_), ue_db(ue_db_) {}
+  mac_rlf_du_adapter(du_ue_index_t ue_index_, du_ue_manager_repository& ue_db_, const du_manager_params& cfg_) :
+    ue_index(ue_index_), ue_db(ue_db_), cfg(cfg_), logger(ocudulog::fetch_basic_logger("DU-MNG"))
+  {
+  }
 
   void on_rlf_detected(mac_rlf_cause cause) override
   {
@@ -73,9 +76,69 @@ public:
     u->handle_crnti_ce_detection();
   }
 
+  void on_fast_bh_rlf_detected() override
+  {
+    if (not cfg.ran.iab.nrdc_enabled or cfg.ran.iab.nrdc_fast_bh_rlf_ms == 0U) {
+      return;
+    }
+    du_ue* u = ue_db.find_ue(ue_index);
+    if (u == nullptr) {
+      return;
+    }
+    const bap_address_t child_bap = resolve_child_bap(*u);
+    if (not is_valid_bap_address(child_bap)) {
+      return;
+    }
+    if (bap_entity* bap = ue_db.get_bap_entity(); bap != nullptr) {
+      if (bap->mark_bh_link_down(child_bap)) {
+        logger.warning("ue={} rnti={}: NR-DC fast BH RLF ({} ms) -> marked child bap=0x{:03x} link DOWN for BAP rerouting",
+                       ue_index,
+                       u->rnti,
+                       cfg.ran.iab.nrdc_fast_bh_rlf_ms,
+                       child_bap.value());
+      }
+    }
+  }
+
+  void on_fast_bh_rlf_recovered() override
+  {
+    if (not cfg.ran.iab.nrdc_enabled or cfg.ran.iab.nrdc_fast_bh_rlf_ms == 0U) {
+      return;
+    }
+    du_ue* u = ue_db.find_ue(ue_index);
+    if (u == nullptr) {
+      return;
+    }
+    const bap_address_t child_bap = resolve_child_bap(*u);
+    if (not is_valid_bap_address(child_bap)) {
+      return;
+    }
+    if (bap_entity* bap = ue_db.get_bap_entity(); bap != nullptr) {
+      if (bap->mark_bh_link_up(child_bap)) {
+        logger.info("ue={} rnti={}: NR-DC fast BH link RECOVERED -> marked child bap=0x{:03x} link UP",
+                    ue_index,
+                    u->rnti,
+                    child_bap.value());
+      }
+    }
+  }
+
 private:
+  static bap_address_t resolve_child_bap(const du_ue& u)
+  {
+    if (u.cfg_bap_address.has_value()) {
+      return bap_address_t{*u.cfg_bap_address};
+    }
+    if (not u.bearers.bh_rlc_chs().empty() and u.bearers.bh_rlc_chs().begin()->second != nullptr) {
+      return u.bearers.bh_rlc_chs().begin()->second->peer_bap_addr;
+    }
+    return INVALID_BAP_ADDRESS;
+  }
+
   du_ue_index_t             ue_index;
   du_ue_manager_repository& ue_db;
+  const du_manager_params&  cfg;
+  ocudulog::basic_logger&   logger;
 };
 
 /// Adapter between RLC and DU manager RLF detection handler.
@@ -275,7 +338,7 @@ du_ue_controller_impl::du_ue_controller_impl(const du_ue_context&         contex
   ue_db(ue_db_),
   cfg(cfg_),
   rlf_handler(std::make_unique<rlf_state_machine>(*this, cfg)),
-  mac_rlf_notifier(std::make_unique<mac_rlf_du_adapter>(ue_index, ue_db)),
+  mac_rlf_notifier(std::make_unique<mac_rlf_du_adapter>(ue_index, ue_db, cfg)),
   rlc_rlf_notifier(std::make_unique<rlc_rlf_du_adapter>(ue_index, ue_db, cfg.services.du_mng_exec))
 {
 }

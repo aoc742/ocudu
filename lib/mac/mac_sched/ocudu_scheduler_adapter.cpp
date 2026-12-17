@@ -90,7 +90,7 @@ async_task<bool> ocudu_scheduler_adapter::handle_ue_creation_request(const mac_u
     CORO_BEGIN(ctx);
 
     // Add UE to RLF handler.
-    rlf_handler.add_ue(msg.ue_index, *msg.rlf_notifier);
+    rlf_handler.add_ue(msg.ue_index, *msg.rlf_notifier, msg.sched_cfg.is_iab_mt);
     // A new UE has no configured grant until its first reconfiguration. A reused ue_index must not inherit the
     // CS-RNTI of the previous UE.
     if (cg_dtx != nullptr) {
@@ -128,6 +128,10 @@ async_task<bool> ocudu_scheduler_adapter::handle_ue_reconfiguration_request(cons
     // reaches this UE anymore.
     if (cg_dtx != nullptr and msg.assigned_cs_rnti.has_value()) {
       cg_dtx->set_cs_rnti(msg.ue_index, msg.assigned_cs_rnti.value());
+    }
+
+    if (msg.sched_cfg.is_iab_mt or not msg.bh_bearers_to_addmod.empty()) {
+      rlf_handler.set_ue_is_iab_mt(msg.ue_index, true);
     }
 
     // Reconfigure UE in the scheduler.
@@ -417,6 +421,7 @@ sched_slot_result_reader ocudu_scheduler_adapter::slot_indication(slot_point_ext
   if (last_slot_point.exchange(slot_tx, std::memory_order_relaxed) != slot_tx) {
     auto slot_tp = steady_clock::now();
     last_slot_tp.store(slot_tp, std::memory_order_relaxed);
+    rlf_handler.tick_fast_bh_rlf(slot_tp);
   }
 
   const auto res = sched_impl->slot_indication(slot_tx, cell_idx);

@@ -455,3 +455,82 @@ TEST(bap_entity_test, stage3_reattaching_child_receives_bh_rlf_recovery_indicati
   ASSERT_TRUE(entity.add_child_peer(bap_address_t{5}));
   EXPECT_EQ(tx_notif.pdus.size(), 3U);
 }
+
+TEST(bap_entity_test, nrdc_dscp_steering_rel17_rewrite_and_dual_cg_failover)
+{
+  mock_rx_sdu_notifier rx_notif;
+  mock_tx_pdu_notifier tx_notif;
+  bap_entity_config_t  cfg = make_default_cfg();
+  cfg.local_bap_address    = bap_address_t{2};
+  bap_entity entity(cfg, rx_notif, tx_notif);
+
+  // Dual-parent routes: MCG (0x001, path 0 -> nh=0x001), SCG backup (0x001, path 1 -> nh=0x00a), and SCG (0x00a, path 1 -> nh=0x00a).
+  ASSERT_TRUE(entity.add_or_update_route(bap_routing_id_t{bap_address_t{1}, bap_path_id_t{0}}, bap_address_t{1}));
+  ASSERT_TRUE(entity.add_or_update_route(bap_routing_id_t{bap_address_t{1}, bap_path_id_t{1}}, bap_address_t{0x00a}));
+  ASSERT_TRUE(entity.add_or_update_route(bap_routing_id_t{bap_address_t{0x00a}, bap_path_id_t{1}}, bap_address_t{0x00a}));
+
+  // DSCP 0 -> MCG path 0; DSCP 46 (EF) -> SCG path 1.
+  bap_ip_addr_t dst_ip = bap_ip_addr_t::from_ipv4_bytes({10U, 53U, 1U, 10U});
+  bap_traffic_map_entry_t mcg_map{};
+  mcg_map.dst_ip     = dst_ip;
+  mcg_map.dscp_list.push_back(0U);
+  mcg_map.routing_id = bap_routing_id_t{bap_address_t{1}, bap_path_id_t{0}};
+  mcg_map.next_hop   = bap_address_t{1};
+  mcg_map.egress_ch  = bh_rlc_channel_id_t{1};
+  ASSERT_TRUE(entity.add_ip_mapping(mcg_map));
+
+  bap_traffic_map_entry_t scg_map{};
+  scg_map.dst_ip     = dst_ip;
+  scg_map.dscp_list.push_back(46U);
+  scg_map.routing_id = bap_routing_id_t{bap_address_t{0x00a}, bap_path_id_t{1}};
+  scg_map.next_hop   = bap_address_t{0x00a};
+  scg_map.egress_ch  = bh_rlc_channel_id_t{2};
+  ASSERT_TRUE(entity.add_ip_mapping(scg_map));
+
+  // Build two minimal 20-byte IPv4 packets toward 10.53.1.10 with DSCP 0 and DSCP 46.
+  auto make_ipv4_with_dscp = [](uint8_t dscp) {
+    std::array<uint8_t, 20> ip{};
+    ip[0]  = 0x45U;
+    ip[1]  = static_cast<uint8_t>(dscp << 2U);
+    ip[2]  = 0x00U;
+    ip[3]  = 0x14U;
+    ip[9]  = 17U;
+    ip[16] = 10U;
+    ip[17] = 53U;
+    ip[18] = 1U;
+    ip[19] = 10U;
+    return byte_buffer::create(ip).value();
+  };
+
+  EXPECT_EQ(entity.handle_tx_sdu(make_ipv4_with_dscp(0U)), bap_tx_status_t::ok);
+  EXPECT_EQ(entity.handle_tx_sdu(make_ipv4_with_dscp(46U)), bap_tx_status_t::ok);
+  ASSERT_EQ(tx_notif.pdus.size(), 2U);
+  EXPECT_EQ(tx_notif.pdus[0].next_hop, bap_address_t{1});
+  EXPECT_EQ(tx_notif.pdus[0].egress_ch, bh_rlc_channel_id_t{1});
+  EXPECT_EQ(tx_notif.pdus[1].next_hop, bap_address_t{0x00a});
+  EXPECT_EQ(tx_notif.pdus[1].egress_ch, bh_rlc_channel_id_t{2});
+
+  // Rel-17 BAP header rewriting: (dst=0x005, path=0) -> (dst=0x00a, path=1).
+  ASSERT_TRUE(entity.add_or_update_route(bap_routing_id_t{bap_address_t{5}, bap_path_id_t{0}}, bap_address_t{1}));
+  ASSERT_TRUE(entity.add_or_update_rewrite(bap_hdr_rewrite_entry_t{
+      .ingress            = bap_routing_id_t{bap_address_t{5}, bap_path_id_t{0}},
+      .egress             = bap_routing_id_t{bap_address_t{0x00a}, bap_path_id_t{1}},
+      .non_f1_terminating = true}));
+  bap_data_header_t rw_in{};
+  rw_in.routing_id = bap_routing_id_t{bap_address_t{5}, bap_path_id_t{0}};
+  std::array<uint8_t, 3> hdr_bytes{};
+  ASSERT_TRUE(encode_bap_data_header(span<uint8_t>{hdr_bytes}, rw_in).has_value());
+  byte_buffer rx_pdu = byte_buffer::create(hdr_bytes).value();
+  ASSERT_TRUE(rx_pdu.append(std::array<uint8_t, 4>{0xaa, 0xbb, 0xcc, 0xdd}));
+  entity.handle_rx_pdu(bap_address_t{99}, bh_rlc_channel_id_t{1}, std::move(rx_pdu));
+  ASSERT_EQ(tx_notif.pdus.size(), 3U);
+  EXPECT_EQ(tx_notif.pdus[2].next_hop, bap_address_t{0x00a});
+  EXPECT_GE(entity.stats().rewritten_pdus, 1ULL);
+
+  // Symmetric fast reroute when MCG link goes DOWN: TX PDU toward MCG path fails over to UP SCG leg!
+  ASSERT_TRUE(entity.mark_bh_link_down(bap_address_t{1}));
+  EXPECT_EQ(entity.handle_tx_sdu(make_ipv4_with_dscp(0U)), bap_tx_status_t::ok);
+  ASSERT_EQ(tx_notif.pdus.size(), 4U);
+  EXPECT_EQ(tx_notif.pdus[3].next_hop, bap_address_t{0x00a});
+  EXPECT_GE(entity.stats().rerouted_pdus, 1ULL);
+}

@@ -113,6 +113,20 @@ public:
   void handle_child_ul_bsr_trigger(uint8_t lcg_id, uint32_t buffer_bytes, bool is_extended_lcg);
   void register_ul_ipc_transit_sink(ul_ipc_transit_sink_t sink);
 
+  /// Zero-alloc lock-free inter-Donor-DU BAP-over-UDP transit interface registered by du_iab_manager.
+  class inter_du_bap_transit_handler
+  {
+  public:
+    virtual ~inter_du_bap_transit_handler() = default;
+    virtual bool send_inter_du_bap_pdu(bap_address_t       next_hop,
+                                       bh_rlc_channel_id_t egress_ch,
+                                       const byte_buffer&  pdu) noexcept = 0;
+  };
+  void register_inter_du_bap_transit(inter_du_bap_transit_handler* handler) noexcept
+  {
+    inter_du_handler.store(handler, std::memory_order_release);
+  }
+
   /// Registers/clears and dispatches F1SetupResponse UL-BH-Non-UP-Traffic-Mapping items.
   using ul_bh_non_up_map_handler_t = std::function<void(span<const f1ap_ul_bh_non_up_traffic_map_item>)>;
   void register_ul_bh_non_up_traffic_map_handler(ul_bh_non_up_map_handler_t handler);
@@ -153,11 +167,18 @@ private:
   void                                 start_bap_fc_timer();
   void                                 on_bap_fc_timer_tick();
   void                                 sync_ue_bh_peers(du_ue_index_t ue_index);
+  void                                 publish_bh_tx_snapshot_locked();
   std::optional<bh_tx_dispatch_target> resolve_bh_tx_target(bap_address_t       next_hop,
-                                                            bh_rlc_channel_id_t egress_ch) const;
+                                                            bh_rlc_channel_id_t egress_ch) const noexcept;
   bool                                 forward_ul_ipc_transit(bap_address_t       next_hop,
                                                                 bh_rlc_channel_id_t egress_ch,
                                                                 const byte_buffer&  pdu) const;
+
+  static constexpr size_t max_bh_tx_snapshot_entries = 64;
+  struct bh_tx_table_snapshot {
+    std::array<bh_peer_binding, max_bh_tx_snapshot_entries> entries{};
+    size_t                                                  count = 0;
+  };
 
   expected<du_ue*, std::string> add_ue(const du_ue_context& ue_ctx, ue_ran_resource_configurator ue_ran_res) override;
   void                          update_crnti(du_ue_index_t ue_index, rnti_t crnti) override;
@@ -181,12 +202,16 @@ private:
   std::atomic<uint16_t>             local_bap_address{1};
   du_bap_tun_bridge*                tun_bridge        = nullptr;
   std::atomic<du_iab_ipc_client*>   ipc_client{nullptr};
+  std::atomic<inter_du_bap_transit_handler*> inter_du_handler{nullptr};
   mutable std::mutex                ipc_hook_mutex;
   ul_ipc_transit_sink_t             ul_ipc_transit_sink;
   ul_bh_non_up_map_handler_t        ul_bh_non_up_map_handler;
-  mutable std::mutex                peer_map_mutex;
-  std::vector<bh_peer_binding>      bh_peer_bindings;
-  std::unique_ptr<du_bap_notifiers> bap_notifiers;
+  mutable std::mutex                      peer_map_mutex;
+  std::vector<bh_peer_binding>            bh_peer_bindings;
+  mutable std::array<bh_tx_table_snapshot, 2> bh_tx_snapshots{};
+  mutable std::atomic<uint32_t>           bh_tx_active_snap{0};
+  mutable std::array<std::atomic<uint32_t>, 2> bh_tx_snap_readers{};
+  std::unique_ptr<du_bap_notifiers>       bap_notifiers;
   std::unique_ptr<bap_entity>       bap_ent;
   std::atomic<bool>                 bap_fc_timer_active{false};
   unique_timer                      bap_fc_timer;

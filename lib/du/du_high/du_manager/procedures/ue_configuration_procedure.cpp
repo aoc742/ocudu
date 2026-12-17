@@ -781,7 +781,12 @@ bool ue_configuration_procedure::handle_conditional_mobility_request()
 
 void ue_configuration_procedure::handle_rrc_reconfiguration_complete_ind()
 {
-  // Dispatch DRB context destruction to the respective UE executor.
+  // Notify UE resource configurator + MAC/Scheduler that the UE configuration (e.g. NR-DC SCG or HO) has been
+  // applied, allowing scheduler UE FSM to exit fallback mode even when RRCReconfigurationComplete went to MN.
+  ue->resources.handle_ue_config_applied();
+  du_params.mac.mgr.get_ue_configurator().handle_ue_config_applied(ue->ue_index);
+
+  // Dispatch F1-U UL buffer flush to the respective UE executor.
   task_executor& exec = du_params.services.ue_execs.mac_ul_pdu_executor(ue->ue_index);
   if (not exec.defer([ue_ptr = ue]() mutable {
         for (const auto& [bearer_id, bearer] : ue_ptr->bearers.drbs()) {

@@ -915,6 +915,82 @@ bool sctp_network_client_impl::migrate_local_address(const std::string& new_ip)
   return true;
 }
 
+bool sctp_network_client_impl::add_local_address(const std::string& add_ip)
+{
+  if (add_ip.empty()) {
+    return false;
+  }
+
+  int          fd       = -1;
+  sctp_assoc_t assoc_id = 0;
+  {
+    std::lock_guard<std::mutex> lock(connection_mutex);
+    if (std::find(node_cfg.bind_addresses.begin(), node_cfg.bind_addresses.end(), add_ip) ==
+        node_cfg.bind_addresses.end()) {
+      node_cfg.bind_addresses.push_back(add_ip);
+    }
+    fd       = socket.fd().value();
+    assoc_id = current_assoc_id;
+    if (not socket.is_open() or fd < 0) {
+      return false;
+    }
+  }
+
+  struct sockaddr_storage local_ss{};
+  socklen_t               local_len  = sizeof(local_ss);
+  uint16_t                local_port = htons(node_cfg.bind_port);
+  if (::getsockname(fd, reinterpret_cast<struct sockaddr*>(&local_ss), &local_len) == 0 &&
+      local_ss.ss_family == AF_INET) {
+    local_port = reinterpret_cast<const struct sockaddr_in*>(&local_ss)->sin_port;
+  }
+
+  struct sockaddr_in add_sin{};
+  add_sin.sin_family = AF_INET;
+  add_sin.sin_port   = local_port;
+  if (::inet_pton(AF_INET, add_ip.c_str(), &add_sin.sin_addr) != 1) {
+    logger.warning("{}: Invalid IPv4 address '{}' for SCTP ADD_ADDR", node_cfg.if_name, add_ip);
+    return false;
+  }
+
+  // Idempotent check: skip if already bound so SCTP_BINDX_ADD_ADDR does not fail with EINVAL.
+  struct sockaddr* laddrs     = nullptr;
+  const int        nof_laddrs = ::sctp_getladdrs(fd, assoc_id, &laddrs);
+  if (nof_laddrs > 0 && laddrs != nullptr) {
+    bool        already_bound = false;
+    const char* ptr           = reinterpret_cast<const char*>(laddrs);
+    for (int i = 0; i < nof_laddrs; ++i) {
+      const auto* sa = reinterpret_cast<const struct sockaddr*>(ptr);
+      if (sa->sa_family == AF_INET) {
+        const auto* sin4 = reinterpret_cast<const struct sockaddr_in*>(sa);
+        if (sin4->sin_addr.s_addr == add_sin.sin_addr.s_addr) {
+          already_bound = true;
+          break;
+        }
+        ptr += sizeof(struct sockaddr_in);
+      } else if (sa->sa_family == AF_INET6) {
+        ptr += sizeof(struct sockaddr_in6);
+      } else {
+        break;
+      }
+    }
+    ::sctp_freeladdrs(laddrs);
+    if (already_bound) {
+      return true;
+    }
+  }
+
+  if (::sctp_bindx(fd, reinterpret_cast<struct sockaddr*>(&add_sin), 1, SCTP_BINDX_ADD_ADDR) != 0) {
+    logger.warning("{}: sctp_bindx(SCTP_BINDX_ADD_ADDR, {}) failed: {}", node_cfg.if_name, add_ip, ::strerror(errno));
+    return false;
+  }
+
+  logger.info("F1-C SCTP added secondary multihomed local address {} (assoc_id={}, port={})",
+              add_ip,
+              assoc_id,
+              ntohs(local_port));
+  return true;
+}
+
 void sctp_network_client_impl::handle_data(span<const uint8_t> payload)
 {
   logger.debug("{}: Received {} bytes", node_cfg.if_name, payload.size());

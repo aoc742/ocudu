@@ -121,6 +121,19 @@ du_manager_impl::du_manager_impl(const du_manager_params& params_) :
         }
       }
     });
+    iab_mng->set_scg_leg_handler([this](const iab_ipc_scg_status_t& st) {
+      if (st.active != 0U && st.link_up != 0U && st.scg_f1c_ipv4_be != 0U) {
+        char scg_ip_buf[INET_ADDRSTRLEN] = {};
+        if (::inet_ntop(AF_INET, &st.scg_f1c_ipv4_be, scg_ip_buf, sizeof(scg_ip_buf)) != nullptr) {
+          const std::string scg_ip(scg_ip_buf);
+          if (params.f1ap.conn_mng.add_local_address(scg_ip)) {
+            logger.info("NR-DC F1-C SCTP added secondary multihomed local address {} (scg_parent=0x{:03x})",
+                        scg_ip,
+                        st.scg_parent_bap_address);
+          }
+        }
+      }
+    });
   }
 }
 

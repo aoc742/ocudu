@@ -1692,6 +1692,12 @@ static odu::du_iab_config generate_du_iab_config(const du_high_unit_iab_config& 
   out.timing_alignment_mode       = cfg.timing_alignment_mode;
   out.ipc_rt_priority             = cfg.ipc_rt_priority;
   out.ipc_cpu_affinity            = cfg.ipc_cpu_affinity;
+  out.nrdc_enabled                = cfg.nrdc_enabled;
+  out.nrdc_fast_bh_rlf_ms         = cfg.nrdc_fast_bh_rlf_ms;
+  out.scg_dscp_list               = cfg.scg_dscp_list;
+  out.inter_du_bap_bind_addr      = cfg.inter_du_bap_bind_addr;
+  out.inter_du_bap_port           = cfg.inter_du_bap_port;
+  out.inter_du_bap_peers          = cfg.inter_du_bap_peers;
   return out;
 }
 

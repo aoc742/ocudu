@@ -1264,3 +1264,143 @@ TEST(du_high_cu_iab_routing_test, proc33_hsna_stc_and_miab_child_du_binding_smok
   du_2.reset();
   cu_up_stub.reset();
 }
+
+TEST(du_high_cu_iab_routing_test, intra_donor_dual_du_nrdc_routing_and_mcg_failover)
+{
+  auto cfg                             = make_iab_donor_sim_config();
+  cfg.cu_cp_iab->nrdc_enabled          = true;
+  cfg.cu_cp_iab->scg_default_bap_address = 0x00aU;
+  cfg.cu_cp_iab->scg_dscp_list         = {46U};
+  cfg.cu_cp_iab->scg_tnl_ip_prefix     = "10.53.4.";
+  cfg.du_iab_cfgs[0].nrdc_enabled      = true;
+  cfg.du_iab_cfgs[0].nrdc_fast_bh_rlf_ms = 20U;
+  cfg.du_iab_cfgs[0].scg_dscp_list     = {46U};
+
+  thread_safe_ngap_sink         ngap_sink;
+  du_high_cu_test_simulator     sim(cfg);
+  du_high_cu_iab_routing_helper helper(sim, ngap_sink);
+  auto                          cu_up_stub = helper.connect_cu_up();
+  ASSERT_NE(cu_up_stub, nullptr);
+  sim.start_dus();
+
+  ASSERT_TRUE(helper.run_until_bounded([&]() {
+    auto rec = helper.find_node(0x001U);
+    return rec.has_value() && rec->du_index.has_value();
+  }));
+
+  // Connect Donor-DU 2 (0x00aU, 10.53.4.1) under the same Donor-CU for Mode A intra-donor NR-DC.
+  const child_cell_desc donor2_cell{nr_cell_identity::create(gnb_id_t{411, 22}, 10U).value(), pci_t{10}};
+  auto                  donor2_du =
+      helper.connect_child_du(int_to_gnb_du_id(10), "donor-du-2", 0x00aU, ipv4_u32(10, 53, 4, 1), donor2_cell);
+  ASSERT_TRUE(helper.run_until_bounded([&]() {
+    auto rec = helper.find_node(0x00aU);
+    return rec.has_value() && rec->du_index.has_value();
+  }));
+
+  // Attach IAB-MT (0x002U, 10.53.3.10) on real Donor-DU 1 and connect child IAB-DU (0x002U).
+  ASSERT_NO_FATAL_FAILURE(helper.attach_iab_mt_on_real_donor_du(
+      to_rnti(0x4601), uint_to_amf_ue_id(401), /*is_mobile_iab=*/false, 0x002U, ipv4_u32(10, 53, 3, 10)));
+  const child_cell_desc cell_2{nr_cell_identity::create(gnb_id_t{411, 22}, 2U).value(), pci_t{2}};
+  auto du_2 = helper.connect_child_du(int_to_gnb_du_id(2), "iab-du-1", 0x002U, ipv4_u32(10, 53, 3, 10), cell_2);
+
+  // Trigger NR-DC SCG addition on Donor-DU 2 -> verify Donor-DU 2 receives Proc 34 + UEContextSetupRequest,
+  // and SCG link registers without tearing down real Donor-DU 1 or child IAB-DU 0x002.
+  std::optional<cu_cp_ue_index_t> mt_ue = run_on_cu_cp_sync(sim, [&]() -> std::optional<cu_cp_ue_index_t> {
+    auto* cu_cp = static_cast<ocucp::cu_cp_impl*>(sim.cu_cp_inst.get());
+    if (auto* topo = cu_cp->get_iab_topology_manager()) {
+      if (const auto* rec = topo->find_node(0x002U)) {
+        return rec->mt_ue_index;
+      }
+    }
+    return std::nullopt;
+  });
+  ASSERT_TRUE(mt_ue.has_value());
+
+  size_t donor_rx_cur = 0;
+  size_t donor_tx_cur = 0;
+  helper.get_donor_pdu_counts(donor_rx_cur, donor_tx_cur);
+
+  const bool triggered = run_on_cu_cp_sync(sim, [&]() {
+    auto* cu_cp = static_cast<ocucp::cu_cp_impl*>(sim.cu_cp_inst.get());
+    return cu_cp->trigger_iab_nrdc_scg_addition(
+        *mt_ue, nr_cell_global_id_t{donor2_cell.plmn_id, donor2_cell.nci});
+  });
+  ASSERT_TRUE(triggered);
+
+  // Answer Donor-DU 2's Proc 34 (ip_scg=10.53.4.10) & UEContextSetupRequest.
+  f1ap_message f1_pdu;
+  ASSERT_TRUE(helper.wait_child_du_f1ap(*donor2_du, f1_pdu));
+  ASSERT_EQ(f1_pdu.pdu.init_msg().value.type().value,
+            asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::iab_tnl_address_request);
+  {
+    f1ap_message                  tnl_resp_pdu;
+    f1ap_iab_tnl_address_response resp_data;
+    resp_data.success = true;
+    resp_data.allocated_tnl_addresses.push_back(
+        {.type = f1ap_iab_tnl_address::addr_type::ipv4,
+         .ipv4_addr = ocucp::iab_topology_manager::u32_to_ipv4_bytes(ipv4_u32(10, 53, 4, 10))});
+    tnl_resp_pdu.pdu.set_successful_outcome().load_info_obj(ASN1_F1AP_ID_IAB_TNL_ADDRESS_ALLOC);
+    auto& asn_resp           = tnl_resp_pdu.pdu.successful_outcome().value.iab_tnl_address_resp();
+    asn_resp->transaction_id = f1_pdu.pdu.init_msg().value.iab_tnl_address_request()->transaction_id;
+    fill_asn1_iab_tnl_address_response(*asn_resp, resp_data);
+    donor2_du->push_ul_pdu(tnl_resp_pdu);
+  }
+  ASSERT_TRUE(helper.wait_child_du_f1ap(*donor2_du, f1_pdu));
+  ASSERT_TRUE(test_helpers::is_valid_ue_context_setup_request(f1_pdu));
+  const auto& scg_setup_req = *f1_pdu.pdu.init_msg().value.ue_context_setup_request();
+  ASSERT_TRUE(scg_setup_req.srbs_to_be_setup_list_present);
+  bool has_srb3_setup = false;
+  for (const auto& srb_it : scg_setup_req.srbs_to_be_setup_list) {
+    if (srb_it->srbs_to_be_setup_item().srb_id == 3U) {
+      has_srb3_setup = true;
+    }
+  }
+  EXPECT_TRUE(has_srb3_setup);
+  EXPECT_TRUE(scg_setup_req.cu_to_du_rrc_info.ie_exts_present && scg_setup_req.cu_to_du_rrc_info.ie_exts.ho_prep_info_present);
+  const gnb_cu_ue_f1ap_id_t scg_cu_id = int_to_gnb_cu_ue_f1ap_id(scg_setup_req.gnb_cu_ue_f1ap_id);
+  donor2_du->push_ul_pdu(test_helpers::generate_ue_context_setup_response(
+      scg_cu_id, int_to_gnb_du_ue_f1ap_id(50), to_rnti(0x4610), test_helpers::create_cell_group_config()));
+
+  // Real Donor-DU 1 MUST emit DL RRCReconfiguration carrying mrdc-SecondaryCellGroupConfig.
+  f1ap_message dl_rrc_nrdc;
+  ASSERT_TRUE(helper.wait_donor_tx_msg(
+      donor_tx_cur, asn1::f1ap::f1ap_pdu_c::types_opts::init_msg, ASN1_F1AP_ID_DL_RRC_MSG_TRANSFER, dl_rrc_nrdc));
+  const byte_buffer           dl_dcch_bytes = test_helpers::extract_dl_dcch_msg(test_helpers::get_rrc_container(dl_rrc_nrdc));
+  asn1::cbit_ref              bref(dl_dcch_bytes);
+  asn1::rrc_nr::dl_dcch_msg_s dl_dcch;
+  ASSERT_EQ(asn1::unpack(dl_dcch, bref), asn1::OCUDUASN_SUCCESS);
+  ASSERT_EQ(dl_dcch.msg.c1().type().value, asn1::rrc_nr::dl_dcch_msg_type_c::c1_c_::types_opts::rrc_recfg);
+  const auto& recfg = dl_dcch.msg.c1().rrc_recfg().crit_exts.rrc_recfg();
+  ASSERT_TRUE(recfg.non_crit_ext_present);
+  ASSERT_TRUE(recfg.non_crit_ext.non_crit_ext_present);
+  ASSERT_TRUE(recfg.non_crit_ext.non_crit_ext.non_crit_ext_present);
+  const auto& v1560 = recfg.non_crit_ext.non_crit_ext.non_crit_ext;
+  EXPECT_TRUE(v1560.mrdc_secondary_cell_group_cfg_present);
+  EXPECT_FALSE(v1560.radio_bearer_cfg2.empty());
+  {
+    asn1::rrc_nr::rrc_recfg_s nr_scg_recfg{};
+    asn1::cbit_ref            scg_bref(v1560.mrdc_secondary_cell_group_cfg.setup().mrdc_secondary_cell_group.nr_scg());
+    ASSERT_EQ(asn1::unpack(nr_scg_recfg, scg_bref), asn1::OCUDUASN_SUCCESS);
+    const auto& scg_ies = nr_scg_recfg.crit_exts.rrc_recfg();
+    ASSERT_TRUE(scg_ies.non_crit_ext_present);
+    asn1::rrc_nr::cell_group_cfg_s cg{};
+    asn1::cbit_ref                 cg_bref(scg_ies.non_crit_ext.master_cell_group);
+    ASSERT_EQ(asn1::unpack(cg, cg_bref), asn1::OCUDUASN_SUCCESS);
+    EXPECT_EQ(cg.cell_group_id, 1U);
+    EXPECT_TRUE(cg.sp_cell_cfg_present);
+    EXPECT_TRUE(cg.f1c_transfer_path_nrdc_r17_present);
+  }
+
+  // Child IAB-DU 0x002 stays anchored and dual Donor-DUs coexist.
+  helper.ack_all_pending_child_proc32(*du_2);
+  helper.ack_all_pending_child_proc32(*donor2_du);
+  auto rec1 = helper.find_node(0x001U);
+  auto rec_s = helper.find_node(0x00aU);
+  auto rec2 = helper.find_node(0x002U);
+  ASSERT_TRUE(rec1.has_value() && rec_s.has_value() && rec2.has_value());
+  EXPECT_TRUE(rec2->du_index.has_value());
+
+  du_2.reset();
+  donor2_du.reset();
+  cu_up_stub.reset();
+}

@@ -39,6 +39,7 @@ enum iab_ipc_msg_type {
   IAB_IPC_MSG_MT_UPDATE        = 7,
   IAB_IPC_MSG_PARENT_ROUTE_CFG = 8,
   IAB_IPC_MSG_BAP_ROUTE_CFG    = 9,
+  IAB_IPC_MSG_SCG_STATUS       = 10,
 };
 
 enum iab_ipc_bh_rlf_state {
@@ -132,6 +133,16 @@ typedef struct iab_ipc_bap_route_cfg {
   uint8_t  reserved[9];
 } iab_ipc_bap_route_cfg_t; /* 16 bytes */
 
+typedef struct iab_ipc_scg_status {
+  uint16_t scg_parent_bap_address;
+  uint16_t scg_donor_bap_address;
+  uint32_t scg_f1c_ipv4_be;
+  uint32_t scg_f1u_ipv4_be;
+  uint8_t  active;
+  uint8_t  link_up;
+  uint8_t  reserved[2];
+} iab_ipc_scg_status_t; /* 16 bytes */
+
 typedef struct iab_shm_slot {
   uint16_t prior_hop_bap;
   uint16_t next_hop_bap;
@@ -170,6 +181,7 @@ IAB_IPC_STATIC_ASSERT(sizeof(iab_ipc_pre_bsr_trigger_t) == 8, "iab_ipc_pre_bsr_t
 IAB_IPC_STATIC_ASSERT(sizeof(iab_ipc_bh_rlf_event_t) == 8, "iab_ipc_bh_rlf_event_t must be 8 bytes");
 IAB_IPC_STATIC_ASSERT(sizeof(iab_ipc_parent_route_cfg_t) == 16, "iab_ipc_parent_route_cfg_t must be 16 bytes");
 IAB_IPC_STATIC_ASSERT(sizeof(iab_ipc_bap_route_cfg_t) == 16, "iab_ipc_bap_route_cfg_t must be 16 bytes");
+IAB_IPC_STATIC_ASSERT(sizeof(iab_ipc_scg_status_t) == 16, "iab_ipc_scg_status_t must be 16 bytes");
 IAB_IPC_STATIC_ASSERT(sizeof(iab_shm_slot_t) == IAB_IPC_SHM_SLOT_BYTES, "iab_shm_slot_t must be 2112 bytes");
 IAB_IPC_STATIC_ASSERT(offsetof(iab_shm_slot_t, data) == 64, "iab_shm_slot_t.data must be at offset 64");
 IAB_IPC_STATIC_ASSERT(offsetof(iab_ipc_mt_ready_t, f1c_ipv4_be) == 12, "f1c_ipv4_be offset mismatch");
