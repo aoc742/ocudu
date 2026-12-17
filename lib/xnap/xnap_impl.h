@@ -5,11 +5,13 @@
 
 #pragma once
 
+#include "procedures/xnap_iab_transport_migration_procedure.h"
 #include "ue_context/xnap_ue_context.h"
 #include "xnap_context.h"
 #include "xnap_tx_pdu_notifier_with_log.h"
 #include "ocudu/asn1/xnap/xnap_pdu_contents.h"
 #include "ocudu/ran/gnb_id.h"
+#include "ocudu/support/async/fifo_async_task_scheduler.h"
 #include "ocudu/support/async/manual_event.h"
 #include "ocudu/xnap/xnap.h"
 #include "ocudu/xnap/xnap_configuration.h"
@@ -56,6 +58,15 @@ public:
   async_task<xnap_retrieve_ue_context_response>
   handle_retrieve_ue_context_required(const xnap_retrieve_ue_context_request& request) override;
 
+  async_task<xnap_iab_transport_migration_management_response>
+  handle_iab_transport_migration_management(const xnap_iab_transport_migration_management_request& req) override;
+
+  async_task<xnap_iab_transport_migration_modification_response>
+  handle_iab_transport_migration_modification(const xnap_iab_transport_migration_modification_request& req) override;
+
+  async_task<xnap_iab_resource_coordination_response>
+  handle_iab_resource_coordination(const xnap_iab_resource_coordination_request& req) override;
+
   xnap_ue_context_removal_handler& get_xnap_ue_context_removal_handler() override { return *this; }
 
   bool has_peer_gnb_id(const gnb_id_t& peer_gnb_id) const override
@@ -79,6 +90,14 @@ public:
     return std::any_of(peer_ctxt->list_of_served_cells_nr.begin(),
                        peer_ctxt->list_of_served_cells_nr.end(),
                        [peer_pci](const cu_cp_served_cell_info& cell) { return cell.nr_pci == peer_pci; });
+  }
+
+  std::vector<cu_cp_served_cell_info> get_peer_served_cells() const override
+  {
+    if (!peer_ctxt.has_value()) {
+      return {};
+    }
+    return peer_ctxt->list_of_served_cells_nr;
   }
 
 private:
@@ -124,6 +143,37 @@ private:
   /// \param[in] msg The received Retrieve UE Context Request message.
   void handle_retrieve_ue_context_request(const asn1::xnap::retrieve_ue_context_request_s& msg);
 
+  /// Handle incoming XnAP Proc 44 IABTransportMigrationManagementRequest.
+  void handle_iab_transport_migration_management_request(
+      const asn1::xnap::iab_transport_migration_management_request_s& msg);
+
+  /// Handle incoming XnAP Proc 45 IABTransportMigrationModificationRequest.
+  void handle_iab_transport_migration_modification_request(
+      const asn1::xnap::iab_transport_migration_mod_request_s& msg);
+
+  /// Handle incoming XnAP Proc 46 IABResourceCoordinationRequest.
+  void handle_iab_resource_coordination_request(const asn1::xnap::iab_res_coordination_request_s& msg);
+
+  /// Resolve UE index from either F1-terminating or non-F1-terminating XnAP UE ID.
+  cu_cp_ue_index_t resolve_iab_migration_ue_index(uint64_t id1, uint64_t id2) const;
+
+  /// Schedule an IAB migration responder coroutine on UE scheduler or standalone fallback.
+  template <typename TaskFactory>
+  void schedule_iab_migration_responder(cu_cp_ue_index_t ue_index, TaskFactory&& make_task)
+  {
+    if (ue_index != cu_cp_ue_index_t::invalid) {
+      if (cu_cp_notifier.schedule_async_task(ue_index, track_ue_procedure(make_task()))) {
+        return;
+      }
+      logger.debug("ue={}: UE task scheduler unavailable for IAB migration responder; using standalone scheduler",
+                   ue_index);
+    }
+    if (standalone_iab_sched == nullptr) {
+      standalone_iab_sched = std::make_unique<fifo_async_task_scheduler>(16);
+    }
+    standalone_iab_sched->schedule(track_ue_procedure(make_task()));
+  }
+
   /// \brief Resolve the configuration of a cell served by the Xn-C peer.
   /// \param[in] nci Identity of the served cell.
   /// \return The served cell configuration, or std::nullopt if the peer did not advertise the cell at XN setup.
@@ -167,6 +217,17 @@ private:
   /// NG-RAN Node Configuration Update Acknowledge/Failure Event Source.
   protocol_transaction_event_source<asn1::xnap::ngran_node_cfg_upd_ack_s, asn1::xnap::ngran_node_cfg_upd_fail_s>
       cfg_update_outcome;
+
+  /// IAB mIAB migration procedure event sources (Procs 44, 45, 46).
+  xnap_iab_migration_mgmt_event_source iab_migration_mgmt_outcome;
+  xnap_iab_migration_mod_event_source  iab_migration_mod_outcome;
+  xnap_iab_res_coord_event_source      iab_res_coord_outcome;
+
+  /// Lazy standalone scheduler used only if Procs 44/45/46 arrive without an associated UE context.
+  std::unique_ptr<fifo_async_task_scheduler> standalone_iab_sched;
+
+  /// Retained (XnAP UE ID -> CU-CP UE index) mapping for mIAB nodes after handover UEContextRelease.
+  std::unordered_map<uint64_t, cu_cp_ue_index_t> miab_retained_ue_ids;
 
   /// Number of UE-associated procedures that have not completed yet.
   unsigned nof_ue_procedures = 0;

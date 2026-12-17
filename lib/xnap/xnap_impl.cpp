@@ -47,7 +47,10 @@ xnap_impl::xnap_impl(xnc_peer_index_t          xnc_index_,
   timers(timers_),
   ctrl_exec(ctrl_exec_),
   xn_setup_outcome(timer_factory{timers, ctrl_exec}),
-  cfg_update_outcome(timer_factory{timers, ctrl_exec})
+  cfg_update_outcome(timer_factory{timers, ctrl_exec}),
+  iab_migration_mgmt_outcome(timer_factory{timers, ctrl_exec}),
+  iab_migration_mod_outcome(timer_factory{timers, ctrl_exec}),
+  iab_res_coord_outcome(timer_factory{timers, ctrl_exec})
 {
 }
 
@@ -67,10 +70,15 @@ async_task<void> xnap_impl::stop()
   // Stop NG-RAN node configuration update procedure if in progress.
   cfg_update_outcome.stop();
 
+  // Stop IAB transport migration procedures if in progress.
+  iab_migration_mgmt_outcome.stop();
+  iab_migration_mod_outcome.stop();
+  iab_res_coord_outcome.stop();
+
   // Cancel pending per-UE transactions (e.g. Handover Preparation, SN Status Transfer).
   ue_ctxt_list.cancel_all_transactions();
 
-  if (not await_callbacks and nof_ue_procedures == 0) {
+  if (not await_callbacks and nof_ue_procedures == 0 and standalone_iab_sched == nullptr) {
     return launch_no_op_task();
   }
 
@@ -90,6 +98,10 @@ async_task<void> xnap_impl::stop()
     while (nof_ue_procedures != 0) {
       ue_procedures_done.reset();
       CORO_AWAIT(ue_procedures_done);
+    }
+
+    if (standalone_iab_sched != nullptr) {
+      CORO_AWAIT(standalone_iab_sched->request_stop());
     }
 
     CORO_RETURN();
@@ -180,6 +192,15 @@ void xnap_impl::handle_initiating_message(const init_msg_s& msg)
     case xnap_elem_procs_o::init_msg_c::types_opts::retrieve_ue_context_request:
       handle_retrieve_ue_context_request(msg.value.retrieve_ue_context_request());
       break;
+    case xnap_elem_procs_o::init_msg_c::types_opts::iab_transport_migration_management_request:
+      handle_iab_transport_migration_management_request(msg.value.iab_transport_migration_management_request());
+      break;
+    case xnap_elem_procs_o::init_msg_c::types_opts::iab_transport_migration_mod_request:
+      handle_iab_transport_migration_modification_request(msg.value.iab_transport_migration_mod_request());
+      break;
+    case xnap_elem_procs_o::init_msg_c::types_opts::iab_res_coordination_request:
+      handle_iab_resource_coordination_request(msg.value.iab_res_coordination_request());
+      break;
     default:
       logger.error("Initiating message of type {} is not supported", msg.value.type().to_string());
   }
@@ -226,6 +247,15 @@ void xnap_impl::handle_successful_outcome(const successful_outcome_s& outcome)
         ue_ctxt->retrieve_ue_context_outcome.set(outcome.value.retrieve_ue_context_resp());
       }
     } break;
+    case xnap_elem_procs_o::successful_outcome_c::types_opts::iab_transport_migration_management_resp:
+      iab_migration_mgmt_outcome.set(outcome.value.iab_transport_migration_management_resp());
+      break;
+    case xnap_elem_procs_o::successful_outcome_c::types_opts::iab_transport_migration_mod_resp:
+      iab_migration_mod_outcome.set(outcome.value.iab_transport_migration_mod_resp());
+      break;
+    case xnap_elem_procs_o::successful_outcome_c::types_opts::iab_res_coordination_resp:
+      iab_res_coord_outcome.set(outcome.value.iab_res_coordination_resp());
+      break;
     default:
       logger.error("Successful outcome of type {} is not supported", outcome.value.type().to_string());
   }
@@ -273,6 +303,9 @@ void xnap_impl::handle_unsuccessful_outcome(const unsuccessful_outcome_s& outcom
         ue_ctxt->retrieve_ue_context_outcome.set(outcome.value.retrieve_ue_context_fail());
       }
     } break;
+    case xnap_elem_procs_o::unsuccessful_outcome_c::types_opts::iab_transport_migration_management_reject:
+      iab_migration_mgmt_outcome.set(outcome.value.iab_transport_migration_management_reject());
+      break;
     default:
       logger.error("Unsuccessful outcome of type {} is not supported", outcome.value.type().to_string());
   }
@@ -584,6 +617,8 @@ async_task<xnap_handover_preparation_response> xnap_impl::start_handover_request
     return launch_no_op_task(xnap_handover_preparation_response{false});
   }
   xnap_ue_context& ue_ctxt = *ue;
+  ue_ctxt.is_mobile_iab = ue_ctxt.is_mobile_iab or request.iab_node_indication or
+                          request.mobile_iab_authorization_status.has_value();
 
   // The event source this preparation awaits. A conditional handover gets its own, keyed by target cell, so that
   // parallel candidates each await their own outcome; an immediate handover uses the one of the UE context.
@@ -867,6 +902,11 @@ bool xnap_impl::handle_ue_context_release_required(cu_cp_ue_index_t ue_index)
   }
 
   // Remove UE context locally as well, as no further messages for this UE are expected.
+  // For mobile-IAB UEs (TS 38.401 §8.16), retain XnAP UE ID -> ue_index mapping for Proc 44/45/46.
+  if (ue_ctxt.is_mobile_iab) {
+    miab_retained_ue_ids[to_underlying(ue_ctxt.ue_ids.local_xnap_ue_id)] = ue_index;
+    miab_retained_ue_ids[to_underlying(ue_ctxt.ue_ids.peer_xnap_ue_id)]  = ue_index;
+  }
   ue_ctxt_list.remove_ue_context(ue_index);
 
   return true;
@@ -1000,4 +1040,163 @@ async_task<void> xnap_impl::track_ue_procedure(async_task<void> proc)
         CORO_AWAIT(std::move(proc));
         CORO_RETURN();
       });
+}
+
+cu_cp_ue_index_t xnap_impl::resolve_iab_migration_ue_index(uint64_t id1, uint64_t id2) const
+{
+  if (const auto* ue = ue_ctxt_list.find(uint_to_local_xnap_ue_id(id1))) {
+    return ue->ue_ids.ue_index;
+  }
+  if (const auto* ue = ue_ctxt_list.find(uint_to_peer_xnap_ue_id(id1))) {
+    return ue->ue_ids.ue_index;
+  }
+  if (const auto* ue = ue_ctxt_list.find(uint_to_local_xnap_ue_id(id2))) {
+    return ue->ue_ids.ue_index;
+  }
+  if (const auto* ue = ue_ctxt_list.find(uint_to_peer_xnap_ue_id(id2))) {
+    return ue->ue_ids.ue_index;
+  }
+  if (auto it = miab_retained_ue_ids.find(id1); it != miab_retained_ue_ids.end()) {
+    return it->second;
+  }
+  if (auto it = miab_retained_ue_ids.find(id2); it != miab_retained_ue_ids.end()) {
+    return it->second;
+  }
+  return cu_cp_ue_index_t::invalid;
+}
+
+async_task<xnap_iab_transport_migration_management_response>
+xnap_impl::handle_iab_transport_migration_management(const xnap_iab_transport_migration_management_request& req)
+{
+  return track_ue_procedure(launch_async<xnap_iab_transport_migration_management_procedure>(
+      xnap_cfg, req, tx_notifier, iab_migration_mgmt_outcome, logger));
+}
+
+async_task<xnap_iab_transport_migration_modification_response>
+xnap_impl::handle_iab_transport_migration_modification(const xnap_iab_transport_migration_modification_request& req)
+{
+  return track_ue_procedure(launch_async<xnap_iab_transport_migration_modification_procedure>(
+      xnap_cfg, req, tx_notifier, iab_migration_mod_outcome, logger));
+}
+
+async_task<xnap_iab_resource_coordination_response>
+xnap_impl::handle_iab_resource_coordination(const xnap_iab_resource_coordination_request& req)
+{
+  return track_ue_procedure(launch_async<xnap_iab_resource_coordination_procedure>(
+      xnap_cfg, req, tx_notifier, iab_res_coord_outcome, logger));
+}
+
+void xnap_impl::handle_iab_transport_migration_management_request(
+    const asn1::xnap::iab_transport_migration_management_request_s& msg)
+{
+  xnap_iab_transport_migration_management_request req;
+  asn1_to_iab_migration_mgmt_request(req, *msg);
+  req.ue_index =
+      resolve_iab_migration_ue_index(req.f1_terminating_donor_ue_xnap_id, req.non_f1_terminating_donor_ue_xnap_id);
+
+  logger.info("Received IABTransportMigrationManagementRequest (f1_ue_xnap_id={}, non_f1_ue_xnap_id={}, ue={})",
+              req.f1_terminating_donor_ue_xnap_id,
+              req.non_f1_terminating_donor_ue_xnap_id,
+              req.ue_index);
+
+  const cu_cp_ue_index_t ue_idx        = req.ue_index;
+  auto                   make_responder = [this, req = std::move(req)]() -> async_task<void> {
+    return launch_async(
+        [this, req, resp = xnap_iab_transport_migration_management_response{}](
+            coro_context<async_task<void>>& ctx) mutable {
+          CORO_BEGIN(ctx);
+          CORO_AWAIT_VALUE(resp, cu_cp_notifier.on_iab_transport_migration_management_request(req));
+          {
+            xnap_message reply = {};
+            iab_migration_mgmt_response_to_asn1(reply, req, resp);
+            if (not tx_notifier.on_new_message(reply)) {
+              logger.warning("Failed to transmit IABTransportMigrationManagement response");
+            }
+          }
+          CORO_RETURN();
+        });
+  };
+  schedule_iab_migration_responder(ue_idx, make_responder);
+}
+
+void xnap_impl::handle_iab_transport_migration_modification_request(
+    const asn1::xnap::iab_transport_migration_mod_request_s& msg)
+{
+  xnap_iab_transport_migration_modification_request req;
+  asn1_to_iab_migration_mod_request(req, *msg);
+  req.ue_index =
+      resolve_iab_migration_ue_index(req.f1_terminating_donor_ue_xnap_id, req.non_f1_terminating_donor_ue_xnap_id);
+
+  logger.info("Received IABTransportMigrationModificationRequest (f1_ue_xnap_id={}, non_f1_ue_xnap_id={}, ue={})",
+              req.f1_terminating_donor_ue_xnap_id,
+              req.non_f1_terminating_donor_ue_xnap_id,
+              req.ue_index);
+
+  const cu_cp_ue_index_t ue_idx        = req.ue_index;
+  auto                   make_responder = [this, req = std::move(req)]() -> async_task<void> {
+    return launch_async(
+        [this, req, resp = xnap_iab_transport_migration_modification_response{}](
+            coro_context<async_task<void>>& ctx) mutable {
+          CORO_BEGIN(ctx);
+          CORO_AWAIT_VALUE(resp, cu_cp_notifier.on_iab_transport_migration_modification_request(req));
+          if (resp.f1_terminating_donor_ue_xnap_id == 0) {
+            resp.f1_terminating_donor_ue_xnap_id = req.f1_terminating_donor_ue_xnap_id;
+          }
+          if (resp.non_f1_terminating_donor_ue_xnap_id == 0) {
+            resp.non_f1_terminating_donor_ue_xnap_id = req.non_f1_terminating_donor_ue_xnap_id;
+          }
+          {
+            xnap_message reply = {};
+            reply.pdu.set_successful_outcome();
+            reply.pdu.successful_outcome().load_info_obj(ASN1_XNAP_ID_I_AB_TRANSPORT_MIGRATION_MOD);
+            iab_migration_mod_response_to_asn1(*reply.pdu.successful_outcome().value.iab_transport_migration_mod_resp(),
+                                               resp);
+            if (not tx_notifier.on_new_message(reply)) {
+              logger.warning("Failed to transmit IABTransportMigrationModificationResponse");
+            }
+          }
+          CORO_RETURN();
+        });
+  };
+  schedule_iab_migration_responder(ue_idx, make_responder);
+}
+
+void xnap_impl::handle_iab_resource_coordination_request(const asn1::xnap::iab_res_coordination_request_s& msg)
+{
+  xnap_iab_resource_coordination_request req;
+  asn1_to_iab_res_coord_request(req, *msg);
+  req.ue_index =
+      resolve_iab_migration_ue_index(req.f1_terminating_donor_ue_xnap_id, req.non_f1_terminating_donor_ue_xnap_id);
+
+  logger.info("Received IABResourceCoordinationRequest (f1_ue_xnap_id={}, non_f1_ue_xnap_id={}, ue={})",
+              req.f1_terminating_donor_ue_xnap_id,
+              req.non_f1_terminating_donor_ue_xnap_id,
+              req.ue_index);
+
+  const cu_cp_ue_index_t ue_idx        = req.ue_index;
+  auto                   make_responder = [this, req = std::move(req)]() -> async_task<void> {
+    return launch_async(
+        [this, req, resp = xnap_iab_resource_coordination_response{}](
+            coro_context<async_task<void>>& ctx) mutable {
+          CORO_BEGIN(ctx);
+          CORO_AWAIT_VALUE(resp, cu_cp_notifier.on_iab_resource_coordination_request(req));
+          if (resp.f1_terminating_donor_ue_xnap_id == 0) {
+            resp.f1_terminating_donor_ue_xnap_id = req.f1_terminating_donor_ue_xnap_id;
+          }
+          if (resp.non_f1_terminating_donor_ue_xnap_id == 0) {
+            resp.non_f1_terminating_donor_ue_xnap_id = req.non_f1_terminating_donor_ue_xnap_id;
+          }
+          {
+            xnap_message reply = {};
+            reply.pdu.set_successful_outcome();
+            reply.pdu.successful_outcome().load_info_obj(ASN1_XNAP_ID_I_AB_RES_COORDINATION);
+            iab_res_coord_response_to_asn1(*reply.pdu.successful_outcome().value.iab_res_coordination_resp(), resp);
+            if (not tx_notifier.on_new_message(reply)) {
+              logger.warning("Failed to transmit IABResourceCoordinationResponse");
+            }
+          }
+          CORO_RETURN();
+        });
+  };
+  schedule_iab_migration_responder(ue_idx, make_responder);
 }

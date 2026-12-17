@@ -101,7 +101,8 @@ public:
     std::optional<gnb_du_ue_f1ap_id_t> gnb_du_ue_f1ap_id = ocudu::get_gnb_du_ue_f1ap_id(msg.pdu);
     std::optional<gnb_cu_ue_f1ap_id_t> gnb_cu_ue_f1ap_id = ocudu::get_gnb_cu_ue_f1ap_id(msg.pdu);
     if (gnb_du_ue_f1ap_id.has_value()) {
-      auto& ue_ctx = ue_contexts.at(gnb_du_ue_f1ap_id.value());
+      auto& ue_ctx    = ue_contexts[gnb_du_ue_f1ap_id.value()];
+      ue_ctx.du_ue_id = gnb_du_ue_f1ap_id.value();
       if (gnb_cu_ue_f1ap_id.has_value()) {
         ue_ctx.cu_ue_id = gnb_cu_ue_f1ap_id;
       }

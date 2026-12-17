@@ -95,6 +95,9 @@ public:
   ///
   /// This will make sure that no more packets will be enqueued for transmission to ensure safe destruction.
   virtual void stop() = 0;
+
+  /// \brief Dynamically update the external source IPv4 address used in IP_PKTINFO / bind-address queries.
+  virtual void update_ext_bind_addr(const std::string& new_ip) { (void)new_ip; }
 };
 
 class udp_network_gateway : public udp_network_gateway_data_handler, public udp_network_gateway_controller

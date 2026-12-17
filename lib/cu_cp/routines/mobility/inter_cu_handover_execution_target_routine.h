@@ -25,11 +25,24 @@ public:
   inter_cu_handover_execution_target_routine(
       cu_cp_ue*                                                    ue_,
       const std::optional<xnap_handover_target_execution_context>& xnap_ho_target_execution_ctxt_,
-      e1ap_bearer_context_manager&                                 e1ap_,
+      e1ap_bearer_context_manager*                                 e1ap_,
       ngap_interface&                                              ngap_,
       xnap_interface*                                              xnap_,
       f1ap_ue_context_manager&                                     f1ap_,
       ocudulog::basic_logger&                                      logger_);
+
+  inter_cu_handover_execution_target_routine(
+      cu_cp_ue*                                                    ue_,
+      const std::optional<xnap_handover_target_execution_context>& xnap_ho_target_execution_ctxt_,
+      e1ap_bearer_context_manager&                                 e1ap_,
+      ngap_interface&                                              ngap_,
+      xnap_interface*                                              xnap_,
+      f1ap_ue_context_manager&                                     f1ap_,
+      ocudulog::basic_logger&                                      logger_) :
+    inter_cu_handover_execution_target_routine(
+        ue_, xnap_ho_target_execution_ctxt_, &e1ap_, ngap_, xnap_, f1ap_, logger_)
+  {
+  }
 
   void operator()(coro_context<async_task<void>>& ctx);
 
@@ -62,7 +75,7 @@ private:
 
   cu_cp_ue*                                                   ue = nullptr;
   const std::optional<xnap_handover_target_execution_context> xnap_ho_target_execution_ctxt;
-  e1ap_bearer_context_manager&                                e1ap;
+  e1ap_bearer_context_manager*                                e1ap = nullptr;
   ngap_interface&                                             ngap;
   xnap_interface*                                             xnap = nullptr;
   f1ap_ue_context_manager&                                    f1ap;

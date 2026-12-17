@@ -216,6 +216,8 @@ public:
 
   expected<std::string> get_du_bind_address(gnb_du_id_t gnb_du_id) const override;
 
+  void update_du_bind_address(const std::string& new_ip) override;
+
 private:
   ocudulog::basic_logger& logger_du;
   // Key is the UL UP TNL Info (CU-CP address and UL TEID reserved by CU-CP)

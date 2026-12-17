@@ -608,7 +608,7 @@ public:
     EXPECT_NE(du, nullptr);
     du->push_ul_pdu(make_iab_f1_setup_request(du_id, name, bap_addr, ip_u32, cell));
     f1ap_message pdu;
-    bool         ok = run_until_bounded([&]() { return du->try_pop_dl_pdu(pdu); });
+    bool         ok = wait_child_du_f1ap(*du, pdu);
     EXPECT_TRUE(ok);
     if (ok) {
       EXPECT_EQ(pdu.pdu.type().value, asn1::f1ap::f1ap_pdu_c::types_opts::successful_outcome);
@@ -638,6 +638,22 @@ public:
           tmp.pdu.init_msg().proc_code == ASN1_F1AP_ID_BAP_MAP_CFG) {
         child_proc32_history[&du].push_back(asn1_to_bap_map_cfg_request(*tmp.pdu.init_msg().value.bap_map_cfg()));
         du.push_ul_pdu(make_bap_mapping_ack(tmp.pdu.init_msg().value.bap_map_cfg()->transaction_id));
+      } else if (tmp.pdu.type().value == asn1::f1ap::f1ap_pdu_c::types_opts::init_msg &&
+                 tmp.pdu.init_msg().proc_code == ASN1_F1AP_ID_GNB_DU_RES_CFG) {
+        ++child_proc33_count[&du];
+        f1ap_message ack;
+        ack.pdu.set_successful_outcome().load_info_obj(ASN1_F1AP_ID_GNB_DU_RES_CFG);
+        ack.pdu.successful_outcome().value.gnb_du_res_cfg_ack()->transaction_id =
+            tmp.pdu.init_msg().value.gnb_du_res_cfg()->transaction_id;
+        du.push_ul_pdu(ack);
+      } else if (tmp.pdu.type().value == asn1::f1ap::f1ap_pdu_c::types_opts::init_msg &&
+                 tmp.pdu.init_msg().proc_code == ASN1_F1AP_ID_GNB_CU_CFG_UPD) {
+        ++child_proc4_stc_count[&du];
+        f1ap_message ack;
+        ack.pdu.set_successful_outcome().load_info_obj(ASN1_F1AP_ID_GNB_CU_CFG_UPD);
+        ack.pdu.successful_outcome().value.gnb_cu_cfg_upd_ack()->transaction_id =
+            tmp.pdu.init_msg().value.gnb_cu_cfg_upd()->transaction_id;
+        du.push_ul_pdu(ack);
       } else {
         child_non_bap_queues[&du].push_back(std::move(tmp));
       }
@@ -790,11 +806,25 @@ public:
 
   void ack_all_pending_child_proc32(ocucp::mock_du& du) { drain_child_du(du); }
 
+  size_t get_child_proc33_count(const ocucp::mock_du& du) const
+  {
+    auto it = child_proc33_count.find(&du);
+    return it != child_proc33_count.end() ? it->second : 0U;
+  }
+
+  size_t get_child_proc4_stc_count(const ocucp::mock_du& du) const
+  {
+    auto it = child_proc4_stc_count.find(&du);
+    return it != child_proc4_stc_count.end() ? it->second : 0U;
+  }
+
   du_high_cu_test_simulator&                                                          sim;
   thread_safe_ngap_sink&                                                              ngap_sink;
   std::optional<slot_point>                                                           last_acked_ul_slot;
   std::map<const ocucp::mock_du*, std::deque<f1ap_message>>                           child_non_bap_queues;
   std::map<const ocucp::mock_du*, std::vector<f1ap_bap_mapping_configuration_request>> child_proc32_history;
+  std::map<const ocucp::mock_du*, size_t>                                             child_proc33_count;
+  std::map<const ocucp::mock_du*, size_t>                                             child_proc4_stc_count;
   std::vector<std::weak_ptr<ocucp::mock_du>>                                          child_dus;
 };
 
@@ -1158,6 +1188,77 @@ TEST(du_high_cu_iab_routing_test, child_du_binding_triggers_e1ap_proc24_to_conne
     helper.ack_all_pending_child_proc32(*du_2);
     auto plan = helper.get_committed_plan(0x001U);
     return plan.has_value() && !plan->bh_routing_info.empty();
+  }));
+
+  du_2.reset();
+  cu_up_stub.reset();
+}
+
+TEST(du_high_cu_iab_routing_test, proc33_hsna_stc_and_miab_child_du_binding_smoke)
+{
+  auto cfg                         = make_iab_donor_sim_config();
+  cfg.cu_cp_iab->tdd_hsna_enabled  = true;
+  cfg.cu_cp_iab->ai_rnti           = 0xfff0U;
+  cfg.cu_cp_iab->hsna_period_slots = 20U;
+  cfg.cu_cp_iab->hsna_hard_slots   = {0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U};
+  cfg.cu_cp_iab->hsna_soft_slots   = {8U, 9U};
+  cfg.cu_cp_iab->hsna_na_slots     = {10U, 11U};
+
+  cfg.du_iab_cfgs[0].dci_2_5_enabled    = true;
+  cfg.du_iab_cfgs[0].ai_rnti            = 0xfff0U;
+  cfg.du_iab_cfgs[0].dci_2_5_period_slots = 20U;
+  cfg.du_iab_cfgs[0].tdd_hsna_enforce   = true;
+
+  thread_safe_ngap_sink         ngap_sink;
+  du_high_cu_test_simulator     sim(cfg);
+  du_high_cu_iab_routing_helper helper(sim, ngap_sink);
+  auto                          cu_up_stub = helper.connect_cu_up();
+  ASSERT_NE(cu_up_stub, nullptr);
+  sim.start_dus();
+
+  ASSERT_TRUE(helper.run_until_bounded([&]() {
+    auto rec = helper.find_node(0x001U);
+    return rec.has_value() && rec->du_index.has_value();
+  }));
+
+  // Verify Donor-DU scheduler runs slots cleanly with H/S/NA and DCI 2_5 enabled.
+  for (unsigned s = 0; s < 5U; ++s) {
+    sim.run_slot();
+  }
+
+  // Attach mIAB-MT (is_mobile_iab=true) via real Donor-DU and bind mIAB-DU child.
+  ASSERT_NO_FATAL_FAILURE(helper.attach_iab_mt_on_real_donor_du(
+      to_rnti(0x4601), uint_to_amf_ue_id(401), /*is_mobile_iab=*/true, 0x002U, ipv4_u32(10, 53, 3, 10)));
+
+  const child_cell_desc cell_2{
+      nr_cell_identity::create(gnb_id_t{411, 22}, 2U).value(),
+      2,
+      plmn_identity::test_value(),
+      7};
+  auto du_2 = helper.connect_child_du(int_to_gnb_du_id(2), "miab-du-1", 0x002U, ipv4_u32(10, 53, 3, 10), cell_2);
+
+  e1ap_message e1_msg;
+  const bool   got_proc24 = helper.run_until_bounded([&]() {
+    if (!cu_up_stub->try_pop_rx_pdu(e1_msg)) {
+      return false;
+    }
+    return e1_msg.pdu.type().value == asn1::e1ap::e1ap_pdu_c::types_opts::init_msg &&
+           e1_msg.pdu.init_msg().proc_code == ASN1_E1AP_ID_I_AB_UP_TNL_ADDRESS_UPD;
+  });
+  ASSERT_TRUE(got_proc24);
+
+  e1ap_message e1_ack;
+  e1_ack.pdu.set_successful_outcome().load_info_obj(ASN1_E1AP_ID_I_AB_UP_TNL_ADDRESS_UPD);
+  auto& ack           = e1_ack.pdu.successful_outcome().value.iab_up_tnl_address_upd_ack();
+  ack->transaction_id = e1_msg.pdu.init_msg().value.iab_up_tnl_address_upd()->transaction_id;
+  cu_up_stub->push_tx_pdu(e1_ack);
+
+  // Child IAB-DU should receive and ACK F1AP Proc 33 (GNBDUResourceConfiguration) + Proc 4 (IAB-STC-Info) + Proc 32.
+  ASSERT_TRUE(helper.run_until_bounded([&]() {
+    helper.ack_all_pending_child_proc32(*du_2);
+    auto plan = helper.get_committed_plan(0x001U);
+    return plan.has_value() && !plan->bh_routing_info.empty() && helper.get_child_proc33_count(*du_2) > 0U &&
+           helper.get_child_proc4_stc_count(*du_2) > 0U;
   }));
 
   du_2.reset();

@@ -139,7 +139,9 @@ void xnap_source_handover_preparation_procedure::operator()(
     }
 
     // Forward procedure result to DU manager.
-    response.success = true;
+    response.success           = true;
+    response.local_xnap_ue_id  = ue_ids.local_xnap_ue_id;
+    response.peer_xnap_ue_id   = peer_xnap_ue_id;
   } else {
     // CHO: return the pre-packed RRC bytes and peer UE ID to the coordinator.
     // Execution is deferred until the UE satisfies the CHO conditions.
@@ -157,6 +159,7 @@ void xnap_source_handover_preparation_procedure::operator()(
 
     response.success          = true;
     response.packed_rrc_recfg = std::move(packed_rrc);
+    response.local_xnap_ue_id = ue_ids.local_xnap_ue_id;
     response.peer_xnap_ue_id  = peer_xnap_ue_id;
   }
 
@@ -240,6 +243,23 @@ bool xnap_source_handover_preparation_procedure::send_handover_request()
             static_cast<uint16_t>(duration.count() / cho_window_duration_step.count());
       }
     }
+  }
+
+  if (request.iab_node_indication) {
+    ho_request->iab_node_ind_present     = true;
+    ho_request->iab_node_ind.value       = iab_node_ind_opts::true_value;
+  }
+  if (request.iab_authorization_status.has_value()) {
+    ho_request->iab_authorization_status_present = true;
+    ho_request->iab_authorization_status.value   = *request.iab_authorization_status
+                                                       ? iab_authorization_status_opts::authorized
+                                                       : iab_authorization_status_opts::not_authorized;
+  }
+  if (request.mobile_iab_authorization_status.has_value()) {
+    ho_request->mobile_iab_authorization_status_present = true;
+    ho_request->mobile_iab_authorization_status.value =
+        *request.mobile_iab_authorization_status ? mobile_iab_authorization_status_opts::authorized
+                                                 : mobile_iab_authorization_status_opts::not_authorized;
   }
 
   // Fill UE history info.

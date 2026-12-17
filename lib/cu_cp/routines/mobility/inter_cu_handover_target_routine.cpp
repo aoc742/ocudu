@@ -57,7 +57,7 @@ static up_old_drb_association build_old_drb_association(
 
 inter_cu_handover_target_routine::inter_cu_handover_target_routine(
     const cu_cp_inter_cu_handover_request& request_,
-    e1ap_bearer_context_manager&           e1ap_bearer_ctxt_mng_,
+    e1ap_bearer_context_manager*           e1ap_bearer_ctxt_mng_,
     du_processor&                          du_proc_,
     cu_cp_ue_removal_handler&              ue_removal_handler_,
     ue_manager&                            ue_mng_,
@@ -88,6 +88,10 @@ void inter_cu_handover_target_routine::operator()(
   logger.debug("ue={}: \"{}\" started...", request.ue_index, name());
 
   ue = ue_mng.find_du_ue(request.ue_index);
+  if (ue == nullptr) {
+    logger.warning("ue={}: \"{}\" failed. Cause: UE not found", request.ue_index, name());
+    CORO_EARLY_RETURN(generate_handover_resource_allocation_response(false));
+  }
 
   // Perform initial sanity checks on incoming message.
   if (!ue->get_up_resource_manager().validate_request(request.pdu_session_res_setup_list)) {
@@ -97,7 +101,7 @@ void inter_cu_handover_target_routine::operator()(
     CORO_EARLY_RETURN(generate_handover_resource_allocation_response(false));
   }
 
-  {
+  if (e1ap_bearer_ctxt_mng != nullptr) {
     // Calculate next user-plane configuration based on incoming setup message.
     up_old_drb_association old_drb_association = build_old_drb_association(request.pdu_session_res_setup_list);
     merge_old_drb_association_from_as_config(old_drb_association, request.rrc_handover_preparation_information, logger);
@@ -113,6 +117,9 @@ void inter_cu_handover_target_routine::operator()(
       logger.warning("ue={}: \"{}\" failed. Cause: No PDU sessions admitted", request.ue_index, name());
       CORO_EARLY_RETURN(generate_handover_resource_allocation_response(false));
     }
+  } else if (not request.is_iab_node) {
+    logger.warning("ue={}: \"{}\" failed. Cause: No CU-UP available for non-IAB UE", request.ue_index, name());
+    CORO_EARLY_RETURN(generate_handover_resource_allocation_response(false));
   }
 
   // Prepare E1AP Bearer Context Setup Request and call E1AP notifier.
@@ -135,25 +142,33 @@ void inter_cu_handover_target_routine::operator()(
           cell_cfg->serving_cell_cfg.pci.value(), cell_cfg->serving_cell_cfg.ssb_arfcn.value().value());
     }
 
-    if (!fill_e1ap_bearer_context_setup_request(ue->get_security_manager().get_up_as_config())) {
-      logger.warning("ue={}: \"{}\" failed. Cause: Could not fill context at CU-UP", request.ue_index, name());
-      CORO_EARLY_RETURN(generate_handover_resource_allocation_response(false));
-    }
+    if (e1ap_bearer_ctxt_mng != nullptr) {
+      if (!fill_e1ap_bearer_context_setup_request(ue->get_security_manager().get_up_as_config())) {
+        logger.warning("ue={}: \"{}\" failed. Cause: Could not fill context at CU-UP", request.ue_index, name());
+        CORO_EARLY_RETURN(generate_handover_resource_allocation_response(false));
+      }
 
-    // Call E1AP procedure.
-    CORO_AWAIT_VALUE(bearer_context_setup_response,
-                     e1ap_bearer_ctxt_mng.handle_bearer_context_setup_request(bearer_context_setup_request));
+      // Call E1AP procedure.
+      CORO_AWAIT_VALUE(bearer_context_setup_response,
+                       e1ap_bearer_ctxt_mng->handle_bearer_context_setup_request(bearer_context_setup_request));
 
-    // Handle Bearer Context Setup Response.
-    if (!handle_bearer_context_setup_response(ue_context_setup_request,
-                                              next_config,
-                                              request.pdu_session_res_setup_list,
-                                              bearer_context_setup_response,
-                                              ue->get_up_resource_manager(),
-                                              default_security_indication,
-                                              logger)) {
-      logger.warning("ue={}: \"{}\" failed. Cause: Could not setup bearer at CU-UP", request.ue_index, name());
-      CORO_EARLY_RETURN(generate_handover_resource_allocation_response(false));
+      // Handle Bearer Context Setup Response.
+      if (!handle_bearer_context_setup_response(ue_context_setup_request,
+                                                next_config,
+                                                request.pdu_session_res_setup_list,
+                                                bearer_context_setup_response,
+                                                ue->get_up_resource_manager(),
+                                                default_security_indication,
+                                                logger)) {
+        logger.warning("ue={}: \"{}\" failed. Cause: Could not setup bearer at CU-UP", request.ue_index, name());
+        CORO_EARLY_RETURN(generate_handover_resource_allocation_response(false));
+      }
+    } else {
+      for (unsigned srb_id = 1; srb_id < 3; ++srb_id) {
+        f1ap_srb_to_setup srb_item;
+        srb_item.srb_id = int_to_srb_id(srb_id);
+        ue_context_setup_request.srbs_to_be_setup_list.push_back(srb_item);
+      }
     }
   }
 
@@ -193,6 +208,22 @@ void inter_cu_handover_target_routine::operator()(
       // this CU, so the packing is delegated to the RRC DU instead of the RRC UE.
       ue_context_setup_request.cu_to_du_rrc_info.meas_cfg =
           du_proc.get_rrc_du_handler().pack_meas_config(meas_cfg.value());
+    }
+
+    if (request.is_iab_node) {
+      uint16_t candidate_bap = static_cast<uint16_t>(0x002U + (static_cast<unsigned>(request.ue_index) % 0x3f0U));
+      if (candidate_bap == (request.iab_donor_bap_address & 0x3ffU)) {
+        candidate_bap = static_cast<uint16_t>((candidate_bap + 1U) & 0x3ffU);
+      }
+      if (candidate_bap == 0U) {
+        candidate_bap = 0x002U;
+      }
+      ue_context_setup_request.cfg_bap_address = candidate_bap;
+      f1ap_bh_ch_to_setup bh_ch{};
+      bh_ch.bh_rlc_ch_id     = 1;
+      bh_ch.mode             = rlc_mode::am;
+      bh_ch.bap_ctrl_pdu_ch  = true;
+      ue_context_setup_request.bh_chs_to_be_setup_list.push_back(bh_ch);
     }
 
     // Call F1AP procedure.
@@ -241,14 +272,14 @@ void inter_cu_handover_target_routine::operator()(
   }
 
   // Prepare Bearer Context Modification Request and call E1AP notifier.
-  {
+  if (e1ap_bearer_ctxt_mng != nullptr) {
     // Add remaining fields to Bearer Context Modification Request.
     bearer_context_modification_request.ue_index = request.ue_index;
 
     // Call E1AP procedure.
     CORO_AWAIT_VALUE(
         bearer_context_modification_response,
-        e1ap_bearer_ctxt_mng.handle_bearer_context_modification_request(bearer_context_modification_request));
+        e1ap_bearer_ctxt_mng->handle_bearer_context_modification_request(bearer_context_modification_request));
 
     // Handle BearerContextModificationResponse.
     if (!bearer_context_modification_response.success) {
@@ -276,6 +307,15 @@ void inter_cu_handover_target_routine::operator()(
       logger.warning("ue={}: \"{}\" failed to fill RRC Reconfiguration", request.ue_index, name());
       CORO_EARLY_RETURN(generate_handover_resource_allocation_response(false));
     }
+    if (request.is_iab_node) {
+      rrc_bap_config bap_cfg{};
+      bap_cfg.bap_address = ue_context_setup_request.cfg_bap_address.value_or(0x002U);
+      bap_cfg.default_ul_bap_routing_id = rrc_bap_routing_id{request.iab_donor_bap_address, 0U};
+      bap_cfg.default_ul_bh_rlc_channel = 1;
+      bap_cfg.flow_ctrl_feedback_type   = rrc_bap_config::flow_ctrl_feedback_type_t::per_bh_rlc_ch;
+      rrc_reconfig_args.bap_cfg_r16     = bap_cfg;
+    }
+
     // With full configuration, the UE releases its dedicated configuration before it applies the new one (TS 38.331
     // section 5.3.5.11).
     if (ue->get_ue_context().inter_gnb_handover_full_config) {
@@ -708,6 +748,17 @@ inter_cu_handover_target_routine::generate_handover_resource_allocation_response
                                             bearer_context_setup_request.pdu_session_res_to_setup_list,
                                             bearer_context_setup_response.pdu_session_resource_setup_list,
                                             logger);
+      if (e1ap_bearer_ctxt_mng == nullptr and request.is_iab_node and
+          ho_request_ack.pdu_session_res_admitted_list.empty() and not request.pdu_session_res_setup_list.empty()) {
+        const auto&                        ps = *request.pdu_session_res_setup_list.begin();
+        cu_cp_xn_pdu_session_res_admitted_item item{};
+        item.pdu_session_id     = ps.pdu_session_id;
+        item.dl_ngu_up_tnl_info = ps.ul_ngu_up_tnl_info;
+        for (const auto& qfi : ps.qos_flow_setup_request_items) {
+          item.qos_flows_setup_list.push_back({qfi.qos_flow_id, std::nullopt});
+        }
+        ho_request_ack.pdu_session_res_admitted_list.push_back(std::move(item));
+      }
     } else {
       fill_ng_pdu_session_res_admitted_list(ho_request_ack.pdu_session_res_admitted_list,
                                             bearer_context_setup_request.pdu_session_res_to_setup_list,

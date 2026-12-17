@@ -360,7 +360,12 @@ int main(int argc, char** argv)
       du_cfg.f1u_cfg.f1u_sockets.f1u_socket_cfg.emplace_back();
     }
     for (auto& sock_cfg : du_cfg.f1u_cfg.f1u_sockets.f1u_socket_cfg) {
-      sock_cfg.bind_addr = f1u_ip;
+      if (du_high_cfg.iab.du_role == "miab_du") {
+        sock_cfg.bind_addr           = "0.0.0.0";
+        sock_cfg.udp_config.ext_addr = f1u_ip;
+      } else {
+        sock_cfg.bind_addr = f1u_ip;
+      }
     }
 
     du_high_cfg.iab.bap_address          = mt_ready.bap_address;
@@ -372,9 +377,6 @@ int main(int argc, char** argv)
     du_high_cfg.iab.shm_name             = mt_ready.shm_name;
     o_du_app_unit->get_o_du_high_unit_config().iab_ipc_client = iab_ipc_client.get();
 
-    if (!iab_ipc_client->send_du_ready(static_cast<uint64_t>(du_high_cfg.gnb_du_id), mt_ready.bap_address, 0)) {
-      report_error("Failed to send DU_READY over IAB IPC\n");
-    }
     gnb_logger.info("IAB-DU dynamic bind ready: f1c={}, f1u={}, bap=0x{:03x}, donor=0x{:03x}, parent=0x{:03x}",
                     f1c_ip,
                     f1u_ip,
@@ -483,6 +485,13 @@ int main(int argc, char** argv)
                                           .remote_metrics_gateway = remote_server_gateway};
 
   auto du_inst_and_cmds = o_du_app_unit->create_flexible_o_du_unit(odu_dependencies);
+
+  // Signal DU_READY only after create_flexible_o_du_unit() has wired du_iab_manager::install_ipc_client() and
+  // registered all IPC callbacks (TDD_HSNA_CFG, TIMING_SYNC, MT_UPDATE), so buffered MT updates are never dropped.
+  if (iab_ipc_client != nullptr &&
+      !iab_ipc_client->send_du_ready(static_cast<uint64_t>(du_high_cfg.gnb_du_id), du_high_cfg.iab.bap_address, 0)) {
+    report_error("Failed to send DU_READY over IAB IPC\n");
+  }
 
   // Move app-units metrics to the application metrics.
   std::move(du_inst_and_cmds.metrics.begin(), du_inst_and_cmds.metrics.end(), std::back_inserter(app_metrics));

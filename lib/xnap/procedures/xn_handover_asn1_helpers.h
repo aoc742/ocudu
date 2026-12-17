@@ -151,6 +151,16 @@ inline bool asn1_to_handover_request(xnap_handover_request& request, const asn1:
         cho_window_duration_step * asn1_request->ch_oinfo_req.ie_exts.cho_time_based_info.cho_ho_win_dur;
   }
 
+  request.iab_node_indication = asn1_request->iab_node_ind_present;
+  if (asn1_request->iab_authorization_status_present) {
+    request.iab_authorization_status =
+        (asn1_request->iab_authorization_status.value == asn1::xnap::iab_authorization_status_opts::authorized);
+  }
+  if (asn1_request->mobile_iab_authorization_status_present) {
+    request.mobile_iab_authorization_status =
+        (asn1_request->mobile_iab_authorization_status.value == asn1::xnap::mobile_iab_authorization_status_opts::authorized);
+  }
+
   // TODO: fill missing optional parameters.
 
   return true;

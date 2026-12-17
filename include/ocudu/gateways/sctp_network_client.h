@@ -6,6 +6,8 @@
 
 #include "ocudu/adt/byte_buffer.h"
 #include <memory>
+#include <string>
+#include <vector>
 
 namespace ocudu {
 
@@ -38,6 +40,20 @@ public:
   /// \brief Connect to remote SCTP server.
   [[nodiscard]] virtual std::unique_ptr<sctp_association_sdu_notifier>
   connect(std::unique_ptr<sctp_association_sdu_notifier> recv_handler) = 0;
+
+  /// \brief Migrate active SCTP association to a new local bind IP via RFC 5061 ADDIP (sctp_bindx + SET_PEER_PRIMARY_ADDR).
+  /// \return True if ADDIP succeeded on the live association, false if caller should fall back to controlled rebind.
+  virtual bool migrate_local_address(const std::string& new_ip)
+  {
+    (void)new_ip;
+    return false;
+  }
+
+  /// \brief Update local bind addresses used for subsequent connect() calls.
+  virtual void set_local_bind_addresses(std::vector<std::string> bind_addrs) { (void)bind_addrs; }
+
+  /// \brief Configure whether closing the active association aborts immediately instead of graceful SHUTDOWN.
+  virtual void set_abort_on_close(bool enable) { (void)enable; }
 };
 
 } // namespace ocudu

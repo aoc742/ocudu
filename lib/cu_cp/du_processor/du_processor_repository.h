@@ -7,6 +7,7 @@
 
 #include "../adapters/du_processor_adapters.h"
 #include "du_configuration_manager.h"
+#include "ocudu/cu_cp/cu_cp_configuration.h"
 #include "ocudu/cu_cp/cu_cp_ref_time_report_notifier.h"
 #include "ocudu/f1ap/cu_cp/gnb_cu_ue_f1ap_id_allocator.h"
 
@@ -35,8 +36,9 @@ struct du_repository_config {
   /// Coarse UE location to TAC mappings, one entry per NTN cell.
   std::vector<ntn_cell_location_mapping> ntn_location_mappings;
   /// Stage-1 IAB donor BAP address and F1 IP pool prefix forwarded to DU processors.
-  uint16_t    default_bap_address = 0x001;
-  std::string f1_ip_pool_prefix   = "10.53.3.";
+  uint16_t         default_bap_address = 0x001;
+  std::string      f1_ip_pool_prefix   = "10.53.3.";
+  cu_cp_iab_config iab                 = {};
 };
 
 /// DU processor repository dependencies.
@@ -59,6 +61,7 @@ class du_processor_repository : public du_repository_metrics_handler
 {
 public:
   du_processor_repository(const du_repository_config& configuration_, const du_repository_dependencies& dependencies);
+  ~du_processor_repository() override;
 
   /// \brief Checks whether a cell with the specified PCI is served by any of the connected DUs.
   /// \param[in] pci The serving cell PCI.
@@ -113,20 +116,43 @@ public:
   /// \return asynchronous task for the DU processor removal.
   async_task<void> remove_du(cu_cp_du_index_t du_index);
 
+  /// \brief Find an already-configured DU index by its gNB-DU-Id.
+  cu_cp_du_index_t find_du_by_id(gnb_du_id_t du_id) const;
+
+  /// \brief Enables buffering on a DU's outbound F1AP Tx proxy ahead of/during controlled TNL migration.
+  void begin_du_tnl_migration_buffering(cu_cp_du_index_t du_index);
+
+  /// \brief Detaches the closed F1-C transport notifier from a migrating DU while preserving/buffering Tx PDUs.
+  void detach_du_transport_for_migration(cu_cp_du_index_t du_index);
+
+  /// \brief Stops Tx buffering and clears pending PDUs (e.g., on migration grace timeout or DU removal).
+  void stop_du_tnl_migration_buffering(cu_cp_du_index_t du_index);
+
+  /// \brief Transfers the new SCTP Tx notifier from \p placeholder_du_index to \p preserved_du_index,
+  /// flushes buffered F1AP PDUs, and removes the empty placeholder DU entry without triggering handle_du_removed().
+  void complete_du_tnl_migration_rebind(cu_cp_du_index_t placeholder_du_index, cu_cp_du_index_t preserved_du_index);
+
   /// Number of DUs managed by the CU-CP.
   size_t get_nof_dus() const { return du_db.size(); }
 
 private:
+  class swappable_tx_pdu_notifier;
+
   /// Holds the DU context.
   struct du_context {
+    du_context();
+    ~du_context();
+    du_context(du_context&&) noexcept;
+    du_context& operator=(du_context&&) noexcept;
+
     /// CU-CP handler of DU processor events.
     du_processor_cu_cp_adapter du_to_cu_cp_notifier;
 
     /// DU processor.
     std::unique_ptr<du_processor> processor;
 
-    /// Notifier used by the CU-CP to push F1AP Tx messages to the respective DU.
-    std::unique_ptr<f1ap_message_notifier> f1ap_tx_pdu_notifier;
+    /// Permanent swappable/buffering proxy used by the CU-CP to push F1AP Tx messages to the respective DU.
+    std::unique_ptr<swappable_tx_pdu_notifier> f1ap_tx_pdu_notifier;
   };
 
   /// \brief Get the next available index from the DU processor database.

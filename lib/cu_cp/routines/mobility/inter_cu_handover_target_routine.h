@@ -44,7 +44,10 @@ struct cu_cp_inter_cu_handover_request {
   slotted_id_vector<pdu_session_id_t, cu_cp_pdu_session_res_setup_item> pdu_session_res_setup_list;
   byte_buffer                                                           rrc_handover_preparation_information;
   std::optional<location_report_request>                                location_report_request_type;
-  bool                                                                  is_conditional_handover = false;
+  bool is_iab_node             = false;
+  bool is_mobile_iab_node      = false;
+  bool is_conditional_handover = false;
+  uint16_t iab_donor_bap_address = 0x001;
 
   void from_ngap_handover_request(const ngap_handover_request& ng_handover_request)
   {
@@ -115,12 +118,24 @@ struct cu_cp_inter_cu_handover_request {
     amf_ue_id               = xnap_request.ue_context_info_ho_request.amf_ue_id;
     amf_addr                = xnap_request.ue_context_info_ho_request.amf_addr;
     is_conditional_handover = xnap_request.is_conditional_handover;
+    is_iab_node             = xnap_request.iab_node_indication;
+    is_mobile_iab_node      = xnap_request.mobile_iab_authorization_status.has_value();
   }
 };
 
 class inter_cu_handover_target_routine
 {
 public:
+  inter_cu_handover_target_routine(const cu_cp_inter_cu_handover_request& request_,
+                                   e1ap_bearer_context_manager*           e1ap_bearer_ctxt_mng_,
+                                   du_processor&                          du_proc_,
+                                   cu_cp_ue_removal_handler&              ue_removal_handler_,
+                                   ue_manager&                            ue_mng_,
+                                   cell_meas_manager&                     cell_meas_mng_,
+                                   ngap_location_reporting_handler&       ngap_loc_report_handler_,
+                                   const security_indication_t&           default_security_indication_,
+                                   ocudulog::basic_logger&                logger_);
+
   inter_cu_handover_target_routine(const cu_cp_inter_cu_handover_request& request_,
                                    e1ap_bearer_context_manager&           e1ap_bearer_ctxt_mng_,
                                    du_processor&                          du_proc_,
@@ -129,7 +144,18 @@ public:
                                    cell_meas_manager&                     cell_meas_mng_,
                                    ngap_location_reporting_handler&       ngap_loc_report_handler_,
                                    const security_indication_t&           default_security_indication_,
-                                   ocudulog::basic_logger&                logger_);
+                                   ocudulog::basic_logger&                logger_) :
+    inter_cu_handover_target_routine(request_,
+                                     &e1ap_bearer_ctxt_mng_,
+                                     du_proc_,
+                                     ue_removal_handler_,
+                                     ue_mng_,
+                                     cell_meas_mng_,
+                                     ngap_loc_report_handler_,
+                                     default_security_indication_,
+                                     logger_)
+  {
+  }
 
   void operator()(coro_context<async_task<cu_cp_handover_resource_allocation_response>>& ctx);
 
@@ -144,7 +170,7 @@ private:
 
   const cu_cp_inter_cu_handover_request request;
 
-  e1ap_bearer_context_manager&     e1ap_bearer_ctxt_mng; // to trigger bearer context modification at CU-UP.
+  e1ap_bearer_context_manager*     e1ap_bearer_ctxt_mng = nullptr; // to trigger bearer context modification at CU-UP.
   du_processor&                    du_proc; // to trigger UE context creation and access RRC-DU for measConfig packing.
   cu_cp_ue_removal_handler&        ue_removal_handler; // to trigger UE removal if the UE Context Setup fails.
   ue_manager&                      ue_mng;

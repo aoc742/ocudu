@@ -91,6 +91,13 @@ public:
     return metrics;
   }
 
+  void update_ext_bind_addr(const std::string& new_ip) override
+  {
+    if (udp_gw != nullptr) {
+      udp_gw->update_ext_bind_addr(new_ip);
+    }
+  }
+
 private:
   network_gateway_data_notifier_with_src_addr& data_notifier;
   ocudulog::basic_logger&                      logger = ocudulog::fetch_basic_logger("CU-UP");

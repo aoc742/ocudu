@@ -66,15 +66,23 @@ void inter_cu_handover_source_routine::operator()(coro_context<async_task<bool>>
   mobility_mng.get_metrics_handler().aggregate_requested_inter_gnb_handover_execution();
 
   // Get the PDCP state from the CU-UP and give it the forwarding tunnels to send the held data to.
-  fill_e1ap_bearer_context_modification_request();
+  // For IAB-MTs without active UP PDU sessions or CU-UP association, skip E1AP and send an empty SNStatusTransfer.
+  du_ue = ue_mng.find_du_ue(ue_index);
+  cu_up_proc = nullptr;
+  if (du_ue != nullptr and not du_ue->get_up_resource_manager().get_pdu_sessions().empty() and
+      du_ue->get_cu_up_index() != cu_cp_cu_up_index_t::invalid) {
+    cu_up_proc = cu_up_db.find_cu_up_processor(du_ue->get_cu_up_index());
+  }
+  if (cu_up_proc != nullptr) {
+    fill_e1ap_bearer_context_modification_request();
 
-  CORO_AWAIT_VALUE(bearer_mod_resp,
-                   cu_up_db.find_cu_up_processor(ue_mng.find_du_ue(ue_index)->get_cu_up_index())
-                       ->get_e1ap_bearer_context_manager()
-                       .handle_bearer_context_modification_request(bearer_mod_req));
+    CORO_AWAIT_VALUE(
+        bearer_mod_resp,
+        cu_up_proc->get_e1ap_bearer_context_manager().handle_bearer_context_modification_request(bearer_mod_req));
 
-  if (not bearer_mod_resp.success) {
-    CORO_EARLY_RETURN(false);
+    if (not bearer_mod_resp.success) {
+      CORO_EARLY_RETURN(false);
+    }
   }
 
   if (not fill_status_transfer()) {

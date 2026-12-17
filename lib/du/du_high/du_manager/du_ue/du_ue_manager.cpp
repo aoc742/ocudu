@@ -483,6 +483,30 @@ void du_ue_manager::register_iab_ipc_client(du_iab_ipc_client* client)
   ipc_client.store(client, std::memory_order_release);
 }
 
+void du_ue_manager::handle_child_ul_bsr_trigger(uint8_t lcg_id, uint32_t buffer_bytes, bool is_extended_lcg)
+{
+  if (!cfg.ran.iab.pre_bsr_enabled || buffer_bytes == 0) {
+    return;
+  }
+  if (cfg.ran.iab.role != du_iab_role::iab_du && cfg.ran.iab.role != du_iab_role::miab_du) {
+    return;
+  }
+  du_iab_ipc_client* client = ipc_client.load(std::memory_order_acquire);
+  if (client == nullptr) {
+    return;
+  }
+  iab_ipc_pre_bsr_trigger_t trig{};
+  trig.lcg_id        = lcg_id;
+  trig.pending_bytes = buffer_bytes;
+  trig.reserved      = is_extended_lcg ? 1U : 0U;
+  if (client->send_pre_bsr_trigger(trig)) {
+    logger.debug("IAB Pre-emptive BSR trigger sent to MT (lcg={}, bytes={}, ext={})",
+                 static_cast<unsigned>(lcg_id),
+                 buffer_bytes,
+                 is_extended_lcg);
+  }
+}
+
 void du_ue_manager::register_ul_ipc_transit_sink(ul_ipc_transit_sink_t sink)
 {
   std::lock_guard<std::mutex> lock(ipc_hook_mutex);

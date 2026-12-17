@@ -470,3 +470,52 @@ du_cell_index_t du_cell_manager::get_cell_index(pci_t pci) const
   }
   return cell_index;
 }
+
+bool du_cell_manager::reconfigure_pci_prach_while_stopped(du_cell_index_t         cell_index,
+                                                          std::optional<pci_t>    new_pci,
+                                                          std::optional<uint16_t> new_prach_root_seq_idx,
+                                                          std::optional<uint8_t>  new_msg1_fdm)
+{
+  if (!has_cell(cell_index)) {
+    logger.warning("cell={}: reconfigure_pci_prach_while_stopped called for non-existent cell", cell_index);
+    return false;
+  }
+  du_cell_context& cell = *cells[cell_index];
+  if (cell.state != du_cell_context::state_t::inactive) {
+    logger.warning("cell={}: Cannot reconfigure PCI/PRACH while cell is active", cell_index);
+    return false;
+  }
+
+  bool changed = false;
+  if (new_pci.has_value() && cell.cfg.ran.pci != *new_pci) {
+    cell.cfg.ran.pci = *new_pci;
+    changed          = true;
+  }
+  if (cell.cfg.ran.ul_cfg_common.init_ul_bwp.rach_cfg_common.has_value()) {
+    auto& rach = *cell.cfg.ran.ul_cfg_common.init_ul_bwp.rach_cfg_common;
+    if (new_prach_root_seq_idx.has_value() && rach.prach_root_seq_index != *new_prach_root_seq_idx) {
+      rach.prach_root_seq_index = *new_prach_root_seq_idx;
+      changed                   = true;
+    }
+    if (new_msg1_fdm.has_value() && rach.rach_cfg_generic.msg1_fdm != *new_msg1_fdm) {
+      rach.rach_cfg_generic.msg1_fdm = *new_msg1_fdm;
+      changed                        = true;
+    }
+  }
+
+  if (changed) {
+    std::vector<bcch_dl_sch_payload_type> bcch_msgs = asn1_packer::pack_all_bcch_dl_sch_msgs(cell.cfg);
+    ocudu_assert(!bcch_msgs.empty() && bcch_msgs[0].size() == 1, "SIB-1 cannot be segmented");
+    cell.si_cfg.sib1 = bcch_msgs[0].front().copy();
+    span<const bcch_dl_sch_payload_type> si_messages =
+        span<const bcch_dl_sch_payload_type>(bcch_msgs).last(bcch_msgs.size() - 1);
+    cell.si_cfg.si_messages.assign(si_messages.begin(), si_messages.end());
+    std::vector<bcch_dl_sch_payload_type> pws_msgs = asn1_packer::pack_pws_si_messages(cell.cfg);
+    cell.si_cfg.pws_si_messages.assign(pws_msgs.begin(), pws_msgs.end());
+    fill_si_scheduler_config(
+        cell.si_cfg.si_sched_cfg, cell.cfg, cell.si_cfg.sib1, cell.si_cfg.si_messages, cell.si_cfg.pws_si_messages);
+
+    logger.info("cell={}: PCI/PRACH collision resolved while stopped (pci={})", cell_index, cell.cfg.ran.pci);
+  }
+  return true;
+}

@@ -49,6 +49,7 @@ public:
   // cu_cp_cell_command_handler.
   async_task<cu_cp_cell_command_response> deactivate_cell(const nr_cell_global_id_t& cgi) override;
   async_task<cu_cp_cell_command_response> activate_cell(const nr_cell_global_id_t& cgi) override;
+  async_task<cu_cp_cell_command_response> activate_cell_with_pci(const nr_cell_global_id_t& cgi, pci_t new_pci);
   async_task<cu_cp_cell_command_response> bar_cell(const nr_cell_global_id_t& cgi, bool barred) override;
   bool                                    dispatch_deactivate_cell(const nr_cell_global_id_t& cgi) override;
   bool                                    dispatch_activate_cell(const nr_cell_global_id_t& cgi) override;
@@ -75,7 +76,8 @@ public:
 
 private:
   /// Marshal the validation and scheduling of a cell command onto the CU-CP executor.
-  bool dispatch_cell_command(const char* name, std::function<bool()> validate_and_schedule);
+  bool                                    dispatch_cell_command(const char* name, std::function<bool()> validate_and_schedule);
+  async_task<cu_cp_cell_command_response> activate_cell_impl(const nr_cell_global_id_t& cgi, std::optional<pci_t> override_pci);
 
   const logical_cell_controller_configuration cfg;
   du_processor_repository&                    du_db;

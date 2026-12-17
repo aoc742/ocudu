@@ -583,6 +583,35 @@ void mobility_manager::handle_xnap_handover(ngap_interface&  ngap,
             source_cell_group_cfg),
         source_ue->get_location_manager().get_location_reporting_request());
 
+    if (source_ue->get_ue_context().is_iab_node) {
+      request.iab_node_indication    = true;
+      request.iab_authorization_status = source_ue->get_ue_context().iab_authorized;
+      if (source_ue->get_ue_context().is_mobile_iab_node) {
+        request.mobile_iab_authorization_status = source_ue->get_ue_context().iab_authorized;
+      }
+      // XnAP HandoverRequest mandates PDUSessionResourcesToBeSetup-List SIZE(1..256).
+      // If an IAB-MT has zero UP PDU sessions, include a fallback OAM signaling session entry.
+      if (request.ue_context_info_ho_request.pdu_session_res_to_be_setup_list.empty()) {
+        cu_cp_pdu_session_res_setup_item oam_ps;
+        oam_ps.pdu_session_id = uint_to_pdu_session_id(1);
+        oam_ps.s_nssai        = s_nssai_t{slice_service_type{1}};
+        oam_ps.pdu_session_type = pdu_session_type_t::ipv4;
+        oam_ps.ul_ngu_up_tnl_info =
+            up_transport_layer_info{amf_addr.to_bytes().empty()
+                                        ? transport_layer_address::create_from_string("127.0.0.1")
+                                        : amf_addr,
+                                    int_to_gtpu_teid(1)};
+        qos_flow_setup_request_item qfi_item{};
+        qfi_item.qos_flow_id = qos_flow_id_t{1};
+        non_dyn_5qi_descriptor nondyn;
+        nondyn.five_qi = five_qi_t{9};
+        qfi_item.qos_flow_level_qos_params.qos_desc                       = nondyn;
+        qfi_item.qos_flow_level_qos_params.alloc_retention_prio.prio_level_arp = 8;
+        oam_ps.qos_flow_setup_request_items.emplace(qos_flow_id_t{1}, qfi_item);
+        request.ue_context_info_ho_request.pdu_session_res_to_be_setup_list.emplace(oam_ps.pdu_session_id, oam_ps);
+      }
+    }
+
     // The Xn-C peer can stop and be removed during the query. XNAP tracks the handover task from this call, so that
     // its shutdown awaits the handover.
     xnap = xnap_db.find_xnap(target_gnb_id);
@@ -591,6 +620,16 @@ void mobility_manager::handle_xnap_handover(ngap_interface&  ngap,
       CORO_EARLY_RETURN();
     }
     CORO_AWAIT_VALUE(response, xnap->handle_handover_request_required(request));
+    if (response.success) {
+      if (auto* live_ue = ue_mng.find_du_ue(ue_index); live_ue != nullptr) {
+        if (response.local_xnap_ue_id != local_xnap_ue_id_t::invalid) {
+          live_ue->get_ue_context().miab_f1_term_xnap_id = to_underlying(response.local_xnap_ue_id);
+        }
+        if (response.peer_xnap_ue_id != peer_xnap_ue_id_t::invalid) {
+          live_ue->get_ue_context().miab_non_f1_term_xnap_id = to_underlying(response.peer_xnap_ue_id);
+        }
+      }
+    }
     CORO_RETURN();
   };
   if (!ue.get_task_sched().schedule_async_task(launch_async(std::move(ho_trigger)))) {

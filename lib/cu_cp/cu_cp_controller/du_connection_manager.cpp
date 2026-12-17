@@ -46,11 +46,20 @@ public:
     msg_handler = nullptr;
   }
 
+  /// Detaches this connection context from its DU without triggering remove_du() (used when another TNL
+  /// connection takes over the preserved DU during controlled F1-C migration).
+  void detach_without_closing()
+  {
+    du_idx      = cu_cp_du_index_t::invalid;
+    msg_handler = nullptr;
+  }
+
   /// Handle F1AP message coming from the DU.
   void handle_message(const f1ap_message& msg)
   {
     if (!connected()) {
       parent.logger.warning("Discarding DU F1AP message. Cause: DU connection has been closed.");
+      return;
     }
 
     // Forward message.
@@ -109,7 +118,8 @@ du_connection_manager::du_connection_manager(const du_connection_manager_config&
   dus(dependencies.dus),
   cu_cp_exec(dependencies.cu_cp_exec),
   common_task_sched(dependencies.common_task_sched),
-  logger(dependencies.logger)
+  logger(dependencies.logger),
+  timers(dependencies.timers)
 {
 }
 
@@ -123,8 +133,8 @@ du_connection_manager::handle_new_du_connection(std::unique_ptr<f1ap_message_not
     return nullptr;
   }
 
-  // Verify that there is space for new DU connection.
-  if (du_count.load(std::memory_order_acquire) >= max_nof_dus) {
+  // Verify that there is space for new DU connection (allowing overlapping TNL sockets during controlled migration).
+  if (du_count.load(std::memory_order_acquire) >= max_nof_dus + awaiting_migration_count.load(std::memory_order_acquire)) {
     logger.warning("Rejecting new DU connection. Cause: Maximum number of DUs connected ({})", max_nof_dus);
     fmt::print("DU connection failed. Cause: Maximum number of DUs connected ({}). To increase the number of allowed "
                "DUs change the \"--max_nof_dus\" in the CU-CP configuration\n",
@@ -162,14 +172,117 @@ du_connection_manager::handle_new_du_connection(std::unique_ptr<f1ap_message_not
   return rx_pdu_notifier;
 }
 
+void du_connection_manager::arm_du_tnl_migration(cu_cp_du_index_t du_idx, std::chrono::milliseconds grace)
+{
+  if (stopped.load(std::memory_order_acquire) || du_connections.find(du_idx) == du_connections.end() ||
+      pending_du_removals.find(du_idx) != pending_du_removals.end()) {
+    return;
+  }
+
+  dus.begin_du_tnl_migration_buffering(du_idx);
+
+  auto& mig = awaiting_tnl_migrations[du_idx];
+  awaiting_migration_count.store(static_cast<unsigned>(awaiting_tnl_migrations.size()), std::memory_order_release);
+  if (timers != nullptr) {
+    mig.grace_timer = timers->create_unique_timer(cu_cp_exec);
+    mig.grace_timer.set(grace, [this, du_idx]() { handle_du_tnl_migration_timeout(du_idx); });
+    mig.grace_timer.run();
+  }
+  logger.info("du={}: Armed controlled F1-C TNL migration preservation (grace={}ms)", du_idx, grace.count());
+}
+
+bool du_connection_manager::is_du_awaiting_tnl_migration(cu_cp_du_index_t du_idx) const
+{
+  return awaiting_tnl_migrations.find(du_idx) != awaiting_tnl_migrations.end();
+}
+
+bool du_connection_manager::rebind_du_connection_for_migration(cu_cp_du_index_t placeholder_du_idx,
+                                                               cu_cp_du_index_t preserved_du_idx)
+{
+  if (placeholder_du_idx == preserved_du_idx) {
+    return false;
+  }
+  auto mig_it  = awaiting_tnl_migrations.find(preserved_du_idx);
+  auto ph_it   = du_connections.find(placeholder_du_idx);
+  auto pres_it = du_connections.find(preserved_du_idx);
+  if (mig_it == awaiting_tnl_migrations.end() || ph_it == du_connections.end() || pres_it == du_connections.end() ||
+      ph_it->second == nullptr) {
+    return false;
+  }
+
+  mig_it->second.grace_timer.stop();
+  awaiting_tnl_migrations.erase(mig_it);
+  awaiting_migration_count.store(static_cast<unsigned>(awaiting_tnl_migrations.size()), std::memory_order_release);
+
+  std::shared_ptr<shared_du_connection_context> new_ctxt = std::move(ph_it->second);
+  du_connections.erase(ph_it);
+
+  if (pres_it->second != nullptr) {
+    pres_it->second->detach_without_closing();
+  }
+  new_ctxt->connect_du(preserved_du_idx);
+  pres_it->second = std::move(new_ctxt);
+
+  logger.info("Rebound preserved du={} connection from placeholder du={} after TNL migration",
+              preserved_du_idx,
+              placeholder_du_idx);
+
+  if (!cu_cp_exec.defer([this, placeholder_du_idx, preserved_du_idx]() {
+        dus.complete_du_tnl_migration_rebind(placeholder_du_idx, preserved_du_idx);
+      })) {
+    logger.warning("du={}: Failed to defer TNL migration transport swap from placeholder du={}",
+                   preserved_du_idx,
+                   placeholder_du_idx);
+  }
+  return true;
+}
+
+void du_connection_manager::handle_du_tnl_migration_timeout(cu_cp_du_index_t du_idx)
+{
+  auto mig_it = awaiting_tnl_migrations.find(du_idx);
+  if (mig_it == awaiting_tnl_migrations.end()) {
+    return;
+  }
+  const bool old_closed = mig_it->second.old_connection_closed;
+  awaiting_tnl_migrations.erase(mig_it);
+  awaiting_migration_count.store(static_cast<unsigned>(awaiting_tnl_migrations.size()), std::memory_order_release);
+  dus.stop_du_tnl_migration_buffering(du_idx);
+
+  logger.warning("du={}: Controlled F1-C TNL migration grace timer expired (old_closed={})", du_idx, old_closed);
+  if (old_closed) {
+    handle_f1c_gw_connection_closed(du_idx);
+  }
+}
+
 void du_connection_manager::handle_f1c_gw_connection_closed(cu_cp_du_index_t du_idx)
 {
   // Note: Called from within CU-CP execution context.
+
+  if (!stopped.load(std::memory_order_acquire)) {
+    if (auto mig_it = awaiting_tnl_migrations.find(du_idx); mig_it != awaiting_tnl_migrations.end()) {
+      mig_it->second.old_connection_closed = true;
+      dus.detach_du_transport_for_migration(du_idx);
+      if (auto conn_it = du_connections.find(du_idx); conn_it != du_connections.end()) {
+        conn_it->second.reset();
+      }
+      logger.info("du={}: Old F1-C TNL association closed while awaiting controlled migration; keeping DU & UEs",
+                  du_idx);
+      return;
+    }
+  }
+
+  awaiting_tnl_migrations.erase(du_idx);
+  awaiting_migration_count.store(static_cast<unsigned>(awaiting_tnl_migrations.size()), std::memory_order_release);
+  dus.stop_du_tnl_migration_buffering(du_idx);
+  if (!pending_du_removals.insert(du_idx).second) {
+    return;
+  }
 
   common_task_sched.schedule(launch_async([this, du_idx](coro_context<async_task<void>>& ctx) {
     CORO_BEGIN(ctx);
     if (du_connections.find(du_idx) == du_connections.end()) {
       // DU was already removed.
+      pending_du_removals.erase(du_idx);
       CORO_EARLY_RETURN();
     }
 
@@ -178,6 +291,7 @@ void du_connection_manager::handle_f1c_gw_connection_closed(cu_cp_du_index_t du_
 
     // Mark the connection as closed.
     du_connections.erase(du_idx);
+    pending_du_removals.erase(du_idx);
 
     // Flag that all DUs got removed.
     if (stopped && du_connections.empty()) {
@@ -197,6 +311,13 @@ void du_connection_manager::stop()
   stopped        = true;
 
   while (!cu_cp_exec.execute([this]() mutable {
+    for (auto& [du_idx, mig] : awaiting_tnl_migrations) {
+      (void)du_idx;
+      mig.grace_timer.stop();
+    }
+    awaiting_tnl_migrations.clear();
+    awaiting_migration_count.store(0, std::memory_order_release);
+
     if (du_connections.empty()) {
       // No DUs connected. Notify completion.
       std::unique_lock<std::mutex> lock(stop_mutex);
@@ -209,11 +330,16 @@ void du_connection_manager::stop()
     std::vector<cu_cp_du_index_t> du_idxs;
     du_idxs.reserve(du_connections.size());
     for (const auto& [du_idx, ctxt] : du_connections) {
+      (void)ctxt;
       du_idxs.push_back(du_idx);
     }
     for (cu_cp_du_index_t du_idx : du_idxs) {
-      // Disconnect DU notifier.
-      du_connections[du_idx]->disconnect();
+      // Disconnect DU notifier (or trigger direct cleanup if old TNL already closed during awaiting migration).
+      if (du_connections[du_idx] != nullptr) {
+        du_connections[du_idx]->disconnect();
+      } else {
+        handle_f1c_gw_connection_closed(du_idx);
+      }
     }
   })) {
     logger.debug("Failed to dispatch CU-CP DU disconnection task. Retrying...");

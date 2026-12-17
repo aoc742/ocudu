@@ -173,7 +173,8 @@ cu_cp_impl::cu_cp_impl(const cu_cp_configuration& config_, const cu_cp_dependenc
                                  }(cfg),
                              .ntn_location_mappings          = cfg.ntn_location_mappings,
                              .default_bap_address            = cfg.iab.default_bap_address,
-                             .f1_ip_pool_prefix              = cfg.iab.f1_ip_pool_prefix},
+                             .f1_ip_pool_prefix              = cfg.iab.f1_ip_pool_prefix,
+                             .iab                            = cfg.iab},
         du_repository_dependencies{.cu_cp_executor           = dependencies.cu_cp_executor,
                                    .timers                   = dependencies.timers,
                                    .cu_cp_du_handler         = *this,
@@ -1747,9 +1748,6 @@ void cu_cp_impl::handle_inter_cu_target_handover_execution(
 {
   cu_cp_ue* ue = ue_mng.find_du_ue(ue_index);
   ocudu_assert(ue != nullptr, "ue={}: Could not find DU UE", ue_index);
-  ocudu_assert(cu_up_db.find_cu_up_processor(uint_to_cu_cp_cu_up_index(0)) != nullptr,
-               "cu_up_index={}: could not find CU-UP",
-               uint_to_cu_cp_cu_up_index(0));
 
   ngap_interface* ngap = ngap_db.find_ngap(ue->get_ue_context().amf_index);
   if (ngap == nullptr) {
@@ -1765,14 +1763,18 @@ void cu_cp_impl::handle_inter_cu_target_handover_execution(
   }
   f1ap_ue_context_manager& f1ap = du->get_f1ap_handler();
 
-  cu_cp_cu_up_index_t cu_up_index =
-      uint_to_cu_cp_cu_up_index(0); // TODO: Update when mapping from UE index to CU-UP exists
-  cu_up_processor* cu_up = cu_up_db.find_cu_up_processor(cu_up_index);
-  if (cu_up == nullptr) {
+  e1ap_bearer_context_manager* e1ap = nullptr;
+  cu_cp_cu_up_index_t          cu_up_index =
+      ue->get_cu_up_index() != cu_cp_cu_up_index_t::invalid ? ue->get_cu_up_index() : cu_up_db.select_cu_up();
+  if (cu_up_index != cu_cp_cu_up_index_t::invalid) {
+    if (cu_up_processor* cu_up = cu_up_db.find_cu_up_processor(cu_up_index); cu_up != nullptr) {
+      e1ap = &cu_up->get_e1ap_bearer_context_manager();
+    }
+  }
+  if (e1ap == nullptr and not ue->get_ue_context().is_iab_node) {
     logger.warning("ue={}: could not find CU-UP for handover execution. cu_up={}", ue_index, cu_up_index);
     return;
   }
-  e1ap_bearer_context_manager& e1ap = cu_up->get_e1ap_bearer_context_manager();
 
   xnap_interface* xnap = nullptr;
   if (xnap_ho_target_execution_ctxt.has_value()) {
@@ -1784,8 +1786,12 @@ void cu_cp_impl::handle_inter_cu_target_handover_execution(
   }
 
   if (xnap_ho_target_execution_ctxt.has_value() && xnap_ho_target_execution_ctxt->is_conditional_handover) {
+    if (e1ap == nullptr) {
+      logger.warning("ue={}: CHO execution requires an active CU-UP", ue_index);
+      return;
+    }
     ue->get_task_sched().schedule_async_task(launch_async<inter_cu_conditional_handover_target_execution_routine>(
-        ue, xnap_ho_target_execution_ctxt.value(), e1ap, *ngap, xnap, f1ap, *this, mobility_mng, logger));
+        ue, xnap_ho_target_execution_ctxt.value(), *e1ap, *ngap, xnap, f1ap, *this, mobility_mng, logger));
   } else {
     ue->get_task_sched().schedule_async_task(launch_async<inter_cu_handover_execution_target_routine>(
         ue, xnap_ho_target_execution_ctxt, e1ap, *ngap, xnap, f1ap, logger));
@@ -1859,9 +1865,17 @@ cu_cp_impl::handle_xnap_handover_request(const xnap_handover_request& request)
   // Store UE AMBR in UE context.
   ue->set_ue_ambr(request.ue_context_info_ho_request.ue_ambr);
 
+  // Propagate IAB / mIAB flags onto the target UE context (TS 38.423 section 9.1.1.1).
+  if (request.iab_node_indication) {
+    ue->get_ue_context().is_iab_node        = true;
+    ue->get_ue_context().iab_authorized     = request.iab_authorization_status.value_or(true);
+    ue->get_ue_context().is_mobile_iab_node = request.mobile_iab_authorization_status.has_value();
+  }
+
   // Convert the XNAP handover request to an intra-CU handover target request.
   cu_cp_inter_cu_handover_request inter_cu_handover_request;
   inter_cu_handover_request.from_xnap_handover_request(request);
+  inter_cu_handover_request.iab_donor_bap_address = cfg.iab.default_bap_address;
 
   return handle_inter_cu_handover_request(inter_cu_handover_request);
 }
@@ -1954,6 +1968,43 @@ void cu_cp_impl::handle_xnap_ue_context_release_received(cu_cp_ue_index_t ue_ind
   if (ue->get_ue_context().inter_gnb_handover_execution_requested) {
     // Notify mobility manager metrics handler about the successful handover execution over Xn.
     mobility_mng.get_metrics_handler().aggregate_successful_inter_gnb_handover_execution();
+  }
+
+  if (ue->get_ue_context().is_mobile_iab_node and cfg.iab.mobile_iab_enabled and
+      ue->get_ue_context().miab_f1_term_xnap_id.has_value() and
+      ue->get_ue_context().miab_non_f1_term_xnap_id.has_value()) {
+    miab_migration_params params{};
+    params.old_mt_ue_index                    = ue_index;
+    params.old_donor_du_index                 = ue->get_du_index();
+    params.xnc_index                          = ue->get_xnc_peer_index();
+    params.f1_terminating_donor_ue_xnap_id    = *ue->get_ue_context().miab_f1_term_xnap_id;
+    params.non_f1_terminating_donor_ue_xnap_id = *ue->get_ue_context().miab_non_f1_term_xnap_id;
+    params.donor_plmn                         = ue->get_ue_context().plmn;
+    params.donor_gnb_id                       = cfg.node.gnb_id;
+    params.max_nof_cu_ups                     = cfg.admission.max_nof_cu_ups;
+    if (iab_topo_mng != nullptr) {
+      if (auto bap_opt = iab_topo_mng->find_bap_by_ue_index(ue_index); bap_opt.has_value()) {
+        params.miab_bap_address = *bap_opt;
+        if (const auto* node = iab_topo_mng->find_node(*bap_opt); node != nullptr) {
+          params.miab_du_index = node->du_index;
+          params.old_f1c_ips   = node->tnl_ipv4_addrs;
+          params.old_f1u_ips   = not node->f1u_tnl_ipv4_addrs.empty() ? node->f1u_tnl_ipv4_addrs : node->tnl_ipv4_addrs;
+        }
+      }
+    }
+    params.on_arm_tnl_migration = [this](cu_cp_du_index_t du_idx) {
+      controller.du_connection_handler().arm_du_tnl_migration(du_idx);
+    };
+    common_task_sched.schedule(launch_async<iab_miab_migration_routine>(std::move(params),
+                                                                        ue_mng,
+                                                                        du_db,
+                                                                        cu_up_db,
+                                                                        xnap_db,
+                                                                        cell_ctrl,
+                                                                        iab_topo_mng.get(),
+                                                                        [this]() { schedule_iab_route_update(); },
+                                                                        logger));
+    return;
   }
 
   cu_cp_ue_context_release_command command;
@@ -2880,29 +2931,50 @@ async_task<cu_cp_handover_resource_allocation_response>
 cu_cp_impl::handle_inter_cu_handover_request(const cu_cp_inter_cu_handover_request& request)
 {
   cu_cp_ue* ue = ue_mng.find_du_ue(request.ue_index);
-  ocudu_assert(ue != nullptr, "ue={}: Could not find DU UE", request.ue_index);
+  if (ue == nullptr) {
+    logger.warning("ue={}: Could not find DU UE for inter-CU handover request", request.ue_index);
+    return launch_no_op_task(cu_cp_handover_resource_allocation_response{
+        cu_cp_handover_request_failure{.ue_index = request.ue_index, .cause = xnap_cause_misc_t::unspecified}});
+  }
 
-  // Select a CU-UP to serve the UE.
+  // Select a CU-UP to serve the UE (optional for IAB-MT if no CU-UP is configured on target Donor-CU).
   ue->set_cu_up_index(cu_up_db.select_cu_up());
-  ocudu_assert(ue->get_cu_up_index() != cu_cp_cu_up_index_t::invalid,
-               "ue={}: could not find a CU-UP to serve the UE",
-               request.ue_index);
+  e1ap_bearer_context_manager* e1ap_bearer_ctxt_mng = nullptr;
+  if (ue->get_cu_up_index() != cu_cp_cu_up_index_t::invalid) {
+    if (auto* cu_up_proc = cu_up_db.find_cu_up_processor(ue->get_cu_up_index()); cu_up_proc != nullptr) {
+      e1ap_bearer_ctxt_mng = &cu_up_proc->get_e1ap_bearer_context_manager();
+    }
+  }
+  if (e1ap_bearer_ctxt_mng == nullptr and not request.is_iab_node) {
+    logger.warning("ue={}: Could not find a CU-UP to serve the UE", request.ue_index);
+    return launch_no_op_task(cu_cp_handover_resource_allocation_response{
+        cu_cp_handover_request_failure{.ue_index = request.ue_index, .cause = xnap_cause_misc_t::unspecified}});
+  }
 
   auto* ngap = ngap_db.find_ngap(ue->get_ue_context().amf_index);
-  ocudu_assert(
-      ngap != nullptr, "ue={}: NGAP not found for amf_index={}", request.ue_index, ue->get_ue_context().amf_index);
+  if (ngap == nullptr) {
+    logger.warning("ue={}: NGAP not found for amf_index={}", request.ue_index, ue->get_ue_context().amf_index);
+    return launch_no_op_task(cu_cp_handover_resource_allocation_response{
+        cu_cp_handover_request_failure{.ue_index = request.ue_index, .cause = xnap_cause_misc_t::unspecified}});
+  }
+
+  du_processor* target_du = du_db.find_du_processor(ue->get_du_index());
+  if (target_du == nullptr) {
+    logger.warning("ue={}: Target DU {} not found", request.ue_index, ue->get_du_index());
+    return launch_no_op_task(cu_cp_handover_resource_allocation_response{
+        cu_cp_handover_request_failure{.ue_index = request.ue_index, .cause = xnap_cause_misc_t::unspecified}});
+  }
 
   async_task<cu_cp_handover_resource_allocation_response> target_routine =
-      launch_async<inter_cu_handover_target_routine>(
-          request,
-          cu_up_db.find_cu_up_processor(ue->get_cu_up_index())->get_e1ap_bearer_context_manager(),
-          du_db.get_du_processor(ue->get_du_index()),
-          get_cu_cp_ue_removal_handler(),
-          ue_mng,
-          cell_meas_mng,
-          ngap->get_ngap_location_reporting_handler(),
-          cfg.security.default_security_indication,
-          logger);
+      launch_async<inter_cu_handover_target_routine>(request,
+                                                     e1ap_bearer_ctxt_mng,
+                                                     *target_du,
+                                                     get_cu_cp_ue_removal_handler(),
+                                                     ue_mng,
+                                                     cell_meas_mng,
+                                                     ngap->get_ngap_location_reporting_handler(),
+                                                     cfg.security.default_security_indication,
+                                                     logger);
   if (request.is_conditional_handover) {
     return target_routine;
   }
@@ -2982,8 +3054,8 @@ void cu_cp_impl::handle_e_cid_measurement_failure_indication(const e_cid_measure
 
 void cu_cp_impl::handle_du_added(cu_cp_du_index_t du_index)
 {
+  auto& du_impl = static_cast<du_processor_impl&>(du_db.get_du_processor(du_index));
   if (iab_topo_mng != nullptr) {
-    auto& du_impl = static_cast<du_processor_impl&>(du_db.get_du_processor(du_index));
     du_impl.attach_iab_topology_manager(
         iab_topo_mng.get(),
         [this]() { schedule_iab_route_update(); },
@@ -3000,10 +3072,83 @@ void cu_cp_impl::handle_du_added(cu_cp_du_index_t du_index)
         });
   }
 
+  du_impl.attach_tnl_migration_handler(
+      [this, placeholder_du_idx = du_index](const du_setup_request& req) -> std::optional<du_setup_result::accepted> {
+        const cu_cp_du_index_t preserved_idx = du_db.find_du_by_id(req.gnb_du_id);
+        if (preserved_idx == cu_cp_du_index_t::invalid || preserved_idx == placeholder_du_idx ||
+            not controller.du_connection_handler().is_du_awaiting_tnl_migration(preserved_idx)) {
+          return std::nullopt;
+        }
+        du_processor*                   preserved_du = du_db.find_du_processor(preserved_idx);
+        const du_configuration_context* du_ctxt      = (preserved_du != nullptr) ? preserved_du->get_context() : nullptr;
+        if (du_ctxt == nullptr) {
+          return std::nullopt;
+        }
+
+        du_setup_result::accepted accepted{};
+        accepted.gnb_cu_name        = cfg.node.ran_node_name;
+        accepted.gnb_cu_rrc_version = cfg.rrc.rrc_version;
+        accepted.cells_to_be_activ_list.reserve(du_ctxt->served_cells.size());
+        for (const du_cell_configuration& cell : du_ctxt->served_cells) {
+          auto& item  = accepted.cells_to_be_activ_list.emplace_back();
+          item.nr_cgi = cell.cgi;
+          item.nr_pci = cell.pci;
+        }
+
+        if (iab_topo_mng != nullptr) {
+          std::optional<uint16_t> bap_opt = iab_topo_mng->find_bap_by_du_index(preserved_idx);
+          if (bap_opt.has_value()) {
+            accepted.bap_address = *bap_opt;
+            if (const auto* node = iab_topo_mng->find_node(*bap_opt);
+                node != nullptr and not req.tnl_addr_info_to_add.empty()) {
+              std::vector<uint32_t> f1c_ips;
+              std::vector<uint32_t> f1u_ips;
+              for (const auto& info : req.tnl_addr_info_to_add) {
+                if (auto ip = iab_topology_manager::tla_to_u32(info.ipsec_tnl_address); ip.has_value()) {
+                  if (std::find(f1c_ips.begin(), f1c_ips.end(), *ip) == f1c_ips.end()) {
+                    f1c_ips.push_back(*ip);
+                  }
+                }
+                for (const auto& gtp : info.gtp_tnl_addresses) {
+                  if (auto ip = iab_topology_manager::tla_to_u32(gtp); ip.has_value()) {
+                    if (std::find(f1u_ips.begin(), f1u_ips.end(), *ip) == f1u_ips.end()) {
+                      f1u_ips.push_back(*ip);
+                    }
+                  }
+                }
+              }
+              if (not f1c_ips.empty()) {
+                const auto& cur_f1u = not f1u_ips.empty() ? f1u_ips : node->f1u_tnl_ipv4_addrs;
+                iab_topo_mng->update_node_tnl_ips(*bap_opt, f1c_ips, cur_f1u);
+              }
+            }
+          } else if (req.bap_address.has_value()) {
+            accepted.bap_address = static_cast<uint16_t>(*req.bap_address & 0x3ffU);
+          }
+        }
+
+        if (not controller.du_connection_handler().rebind_du_connection_for_migration(placeholder_du_idx,
+                                                                                     preserved_idx)) {
+          return std::nullopt;
+        }
+        logger.info("du={}: Controlled F1-C TNL migration rebound gnb_du_id={} from placeholder du={}",
+                    preserved_idx,
+                    fmt::underlying(req.gnb_du_id),
+                    placeholder_du_idx);
+        return accepted;
+      });
+
   // Give NRPPa a route to the DU's F1AP, so that the positioning procedures can reach it.
   auto it = nrppa_f1ap_ev_notifiers.emplace(du_index, nrppa_f1ap_adapter{}).first;
   it->second.connect_f1ap(du_db.get_du_processor(du_index).get_f1ap_handler());
   nrppa_entity->get_nrppa_du_context_handler().handle_du_addition(du_index, it->second);
+}
+
+void cu_cp_impl::handle_du_placeholder_removed(cu_cp_du_index_t placeholder_du_index)
+{
+  iab_stage1_handlers.erase(placeholder_du_index);
+  nrppa_entity->get_nrppa_du_context_handler().handle_du_removal(placeholder_du_index);
+  nrppa_f1ap_ev_notifiers.erase(placeholder_du_index);
 }
 
 void cu_cp_impl::register_iab_stage1_handler(cu_cp_du_index_t du_index, cu_cp_iab_stage1_handler* handler)
@@ -3346,4 +3491,244 @@ bool cu_cp_impl::set_periodic_report(nr_cell_identity nci, std::optional<report_
              "set_periodic_report",
              [this, nci, report_cfg_id]() { return cell_meas_mng.set_periodic_report_config(nci, report_cfg_id); })
       .value_or(false);
+}
+
+async_task<xnap_iab_resource_coordination_response>
+cu_cp_impl::handle_xnap_iab_resource_coordination_request(const xnap_iab_resource_coordination_request& request)
+{
+  xnap_iab_resource_coordination_response resp{};
+  resp.success                            = true;
+  resp.f1_terminating_donor_ue_xnap_id     = request.f1_terminating_donor_ue_xnap_id;
+  resp.non_f1_terminating_donor_ue_xnap_id = request.non_f1_terminating_donor_ue_xnap_id;
+
+  const auto served = du_db.get_served_cells();
+  for (const auto& cell : served) {
+    xnap_iab_cell_info info{};
+    info.nr_cgi = cell.nr_cgi;
+    resp.parent_node_cells.push_back(std::move(info));
+  }
+
+  for (const auto& bcell : request.boundary_node_cells) {
+    for (const auto& scell : served) {
+      if (bcell.nr_cgi == scell.nr_cgi) {
+        logger.warning("IABResourceCoordination: NR-CGI collision on {}", bcell.nr_cgi);
+      }
+    }
+  }
+  return launch_no_op_task(std::move(resp));
+}
+
+async_task<xnap_iab_transport_migration_management_response>
+cu_cp_impl::handle_xnap_iab_transport_migration_management_request(
+    const xnap_iab_transport_migration_management_request& request)
+{
+  if (not cfg.iab.mobile_iab_enabled) {
+    xnap_iab_transport_migration_management_response rej{};
+    rej.success                            = false;
+    rej.f1_terminating_donor_ue_xnap_id     = request.f1_terminating_donor_ue_xnap_id;
+    rej.non_f1_terminating_donor_ue_xnap_id = request.non_f1_terminating_donor_ue_xnap_id;
+    rej.cause                              = xnap_cause_radio_network_t::unspecified;
+    return launch_no_op_task(std::move(rej));
+  }
+
+  return launch_async(
+      [this,
+       request,
+       f1_tnl_req = f1ap_iab_tnl_address_request{},
+       tnl_resp   = f1ap_iab_tnl_address_response{},
+       bap_req    = f1ap_bap_mapping_configuration_request{},
+       bap_resp   = f1ap_bap_mapping_configuration_response{},
+       rrc_req    = rrc_reconfiguration_procedure_request{},
+       rrc_ok     = false,
+       donor_bap  = static_cast<uint16_t>(cfg.iab.default_bap_address),
+       miab_bap   = static_cast<uint16_t>(request.miab_mt_bap_address.value_or(0x002U)),
+       du_idx     = cu_cp_du_index_t::invalid,
+       target_du  = static_cast<du_processor*>(nullptr),
+       rrc_ue     = static_cast<rrc_ue_interface*>(nullptr)](
+          coro_context<async_task<xnap_iab_transport_migration_management_response>>& ctx) mutable {
+        CORO_BEGIN(ctx);
+
+        if (iab_topo_mng != nullptr) {
+          donor_bap = iab_topo_mng->donor_bap_address();
+        }
+        if (cu_cp_ue* ue = ue_mng.find_du_ue(request.ue_index); ue != nullptr) {
+          du_idx = ue->get_du_index();
+        }
+        if (du_idx == cu_cp_du_index_t::invalid and iab_topo_mng != nullptr) {
+          if (const auto* donor = iab_topo_mng->find_node(donor_bap); donor != nullptr and donor->du_index.has_value()) {
+            du_idx = *donor->du_index;
+          }
+        }
+        if (du_idx == cu_cp_du_index_t::invalid) {
+          const auto dus = du_db.get_du_processor_indexes();
+          if (not dus.empty()) {
+            du_idx = dus.front();
+          }
+        }
+
+        if (du_db.find_du_processor(du_idx) == nullptr) {
+          xnap_iab_transport_migration_management_response rej{};
+          rej.success                            = false;
+          rej.f1_terminating_donor_ue_xnap_id     = request.f1_terminating_donor_ue_xnap_id;
+          rej.non_f1_terminating_donor_ue_xnap_id = request.non_f1_terminating_donor_ue_xnap_id;
+          rej.cause                              = xnap_cause_radio_network_t::unspecified;
+          CORO_EARLY_RETURN(rej);
+        }
+
+        // Step 1: Run F1AP Proc 34 (IABTNLAddressAllocation) on Donor-DU 2.
+        {
+          f1ap_iab_tnl_addresses_requested v4{};
+          if (request.tnl_address_request.has_value()) {
+            if (request.tnl_address_request->num_ipv4_all > 0) {
+              v4.all_traffic = request.tnl_address_request->num_ipv4_all;
+            }
+            if (request.tnl_address_request->num_ipv4_f1_c > 0) {
+              v4.f1_c = request.tnl_address_request->num_ipv4_f1_c;
+            }
+            if (request.tnl_address_request->num_ipv4_f1_u > 0) {
+              v4.f1_u = request.tnl_address_request->num_ipv4_f1_u;
+            }
+            if (request.tnl_address_request->num_ipv4_non_f1 > 0) {
+              v4.non_f1 = request.tnl_address_request->num_ipv4_non_f1;
+            }
+          } else {
+            v4.all_traffic = 1;
+          }
+          f1_tnl_req.ipv4_addresses_requested = v4;
+        }
+        CORO_AWAIT_VALUE(tnl_resp,
+                         du_db.get_du_processor(du_idx).get_f1ap_handler().handle_iab_tnl_address_allocation(f1_tnl_req));
+
+        if (not tnl_resp.success or tnl_resp.allocated_tnl_addresses.empty()) {
+          xnap_iab_transport_migration_management_response rej{};
+          rej.success                            = false;
+          rej.f1_terminating_donor_ue_xnap_id     = request.f1_terminating_donor_ue_xnap_id;
+          rej.non_f1_terminating_donor_ue_xnap_id = request.non_f1_terminating_donor_ue_xnap_id;
+          rej.cause                              = xnap_cause_radio_network_t::unspecified;
+          CORO_EARLY_RETURN(rej);
+        }
+
+        // Step 2: Run F1AP Proc 32 (BAPMappingConfiguration) with non_f1_terminating_topology_ind=true on Donor-DU 2.
+        target_du = du_db.find_du_processor(du_idx);
+        if (target_du != nullptr) {
+          bap_req = f1ap_bap_mapping_configuration_request{};
+          bap_req.bh_routing_info_added_list.push_back(f1ap_bh_routing_info_added_item{
+              .routing_id                     = f1ap_bap_routing_id{miab_bap, 0U},
+              .next_hop_bap_address           = miab_bap,
+              .non_f1_terminating_topology_ind = true,
+          });
+          bap_req.bap_layer_bh_rlc_map_to_add.push_back(f1ap_bap_layer_bh_rlc_ch_mapping_item{
+              .mapping_info_idx     = 1U,
+              .next_hop_bap_address = miab_bap,
+              .egress_bh_rlc_ch_id  = 1U,
+          });
+          uint32_t map_idx = 1;
+          for (const auto& tnl : tnl_resp.allocated_tnl_addresses) {
+            f1ap_ip_to_layer2_traffic_mapping_item ip_map{};
+            ip_map.mapping_info_idx                        = map_idx++;
+            ip_map.dest_iab_tnl_address                    = tnl;
+            ip_map.bh_info.bap_routing_id                  = f1ap_bap_routing_id{miab_bap, 0U};
+            ip_map.bh_info.non_f1_terminating_topology_ind = true;
+            ip_map.bh_info.egress_bh_rlc_ch_list.push_back({miab_bap, 1U});
+            bap_req.ip_to_l2_traffic_map_to_add.push_back(std::move(ip_map));
+          }
+        }
+        if (target_du != nullptr) {
+          CORO_AWAIT_VALUE(bap_resp, target_du->get_f1ap_handler().handle_bap_mapping_configuration(bap_req));
+        }
+
+        // Step 3: Send post-HO RRCReconfiguration carrying 10.53.4.y IAB-IP-AddressConfigurationList-r16 to mIAB-MT.
+        if (cu_cp_ue* ue = ue_mng.find_du_ue(request.ue_index); ue != nullptr and ue->get_rrc_ue() != nullptr) {
+          rrc_ue = ue->get_rrc_ue();
+          rrc_req = rrc_reconfiguration_procedure_request{};
+          rrc_bap_config bap_cfg{};
+          bap_cfg.bap_address               = miab_bap;
+          bap_cfg.default_ul_bap_routing_id = rrc_bap_routing_id{donor_bap, 0U};
+          bap_cfg.default_ul_bh_rlc_channel = 1;
+          bap_cfg.flow_ctrl_feedback_type   = rrc_bap_config::flow_ctrl_feedback_type_t::per_bh_rlc_ch;
+          rrc_req.bap_cfg_r16               = bap_cfg;
+
+          rrc_iab_ip_addr_cfg_list ip_list{};
+          uint8_t                  idx = 1;
+          for (const auto& tnl : tnl_resp.allocated_tnl_addresses) {
+            if (idx > 32U) {
+              break;
+            }
+            rrc_iab_ip_addr_cfg item{};
+            item.ip_address_idx       = idx++;
+            item.donor_du_bap_address = donor_bap;
+            if (tnl.usage == f1ap_iab_tnl_address_usage::f1_c) {
+              item.usage = rrc_iab_ip_addr_cfg::ip_usage_t::f1_c;
+            } else if (tnl.usage == f1ap_iab_tnl_address_usage::f1_u) {
+              item.usage = rrc_iab_ip_addr_cfg::ip_usage_t::f1_u;
+            } else if (tnl.usage == f1ap_iab_tnl_address_usage::non_f1) {
+              item.usage = rrc_iab_ip_addr_cfg::ip_usage_t::non_f1;
+            }
+            if (tnl.type == f1ap_iab_tnl_address::addr_type::ipv4) {
+              item.ipv4_address = tnl.ipv4_addr;
+            }
+            ip_list.to_add_mod_list.push_back(item);
+          }
+          rrc_req.iab_ip_addr_cfg_list_r16 = std::move(ip_list);
+          rrc_req.meas_cfg                 = rrc_ue->generate_meas_config(std::nullopt);
+        } else {
+          rrc_ue = nullptr;
+        }
+        if (rrc_ue != nullptr) {
+          CORO_AWAIT_VALUE(rrc_ok, rrc_ue->handle_rrc_reconfiguration_request(rrc_req));
+        }
+
+        // Step 4: Build IABTransportMigrationManagementResponse.
+        xnap_iab_transport_migration_management_response resp{};
+        resp.success                            = true;
+        resp.f1_terminating_donor_ue_xnap_id     = request.f1_terminating_donor_ue_xnap_id;
+        resp.non_f1_terminating_donor_ue_xnap_id = request.non_f1_terminating_donor_ue_xnap_id;
+        for (const auto& tnl : tnl_resp.allocated_tnl_addresses) {
+          xnap_iab_tnl_addr_item item{};
+          if (tnl.type == f1ap_iab_tnl_address::addr_type::ipv4) {
+            item.addr = transport_layer_address::create_from_bytes(tnl.ipv4_addr);
+          }
+          item.usage = tnl.usage == f1ap_iab_tnl_address_usage::f1_c     ? 0
+                       : tnl.usage == f1ap_iab_tnl_address_usage::f1_u   ? 1
+                       : tnl.usage == f1ap_iab_tnl_address_usage::non_f1 ? 2
+                                                                         : 3;
+          item.associated_donor_du_bap_address = donor_bap;
+          resp.allocated_tnl_addresses.push_back(std::move(item));
+        }
+        for (const auto& t : request.traffic_to_be_added) {
+          xnap_iab_traffic_added_item added{};
+          added.traffic_idx = t.traffic_idx;
+          xnap_iab_non_f1_terminating_bh_info bh{};
+          bh.bh_info_idx               = 1;
+          bh.dl_ingress_bap_routing_id = xnap_iab_bap_routing_id{miab_bap, 0U};
+          bh.dl_ingress_bh_rlc_ch_id   = 1;
+          bh.dl_priorhop_bap_address   = donor_bap;
+          bh.ul_egress_bap_routing_id  = xnap_iab_bap_routing_id{donor_bap, 0U};
+          bh.ul_egress_bh_rlc_ch_id    = 1;
+          bh.ul_nexthop_bap_address    = donor_bap;
+          added.non_f1_term_bh_info_list.push_back(bh);
+          resp.traffic_added.push_back(std::move(added));
+        }
+        CORO_RETURN(resp);
+      });
+}
+
+async_task<xnap_iab_transport_migration_modification_response>
+cu_cp_impl::handle_xnap_iab_transport_migration_modification_request(
+    const xnap_iab_transport_migration_modification_request& request)
+{
+  xnap_iab_transport_migration_modification_response resp{};
+  resp.success                            = true;
+  resp.f1_terminating_donor_ue_xnap_id     = request.f1_terminating_donor_ue_xnap_id;
+  resp.non_f1_terminating_donor_ue_xnap_id = request.non_f1_terminating_donor_ue_xnap_id;
+  for (const auto& t : request.traffic_required_to_be_modified) {
+    resp.traffic_modified_ids.push_back(t.traffic_idx);
+  }
+  if (request.mobile_iab_authorization_status.has_value() and not *request.mobile_iab_authorization_status) {
+    if (cu_cp_ue* ue = ue_mng.find_du_ue(request.ue_index); ue != nullptr) {
+      ue->get_ue_context().iab_authorized = false;
+      request_ue_release(*ue, ngap_cause_t{cause_nas_t::mobile_iab_not_authorized});
+    }
+  }
+  return launch_no_op_task(std::move(resp));
 }

@@ -150,3 +150,28 @@ expected<std::string> f1u_split_connector::get_du_bind_address(gnb_du_id_t gnb_d
   }
   return ip_address;
 }
+
+void f1u_split_connector::update_du_bind_address(const std::string& new_ip)
+{
+  if (new_ip.empty()) {
+    return;
+  }
+  {
+    std::unique_lock<std::mutex> lock(map_mutex);
+    f1u_ext_addr = new_ip;
+  }
+  for (auto& session : f1u_sessions.default_gw_sessions) {
+    if (session != nullptr) {
+      session->update_ext_bind_addr(new_ip);
+    }
+  }
+  for (auto& [nssai, five_qi_map] : f1u_sessions.session_maps) {
+    for (auto& [five_qi, list] : five_qi_map) {
+      for (auto& session : list) {
+        if (session != nullptr) {
+          session->update_ext_bind_addr(new_ip);
+        }
+      }
+    }
+  }
+}

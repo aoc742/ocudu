@@ -52,6 +52,8 @@ private:
   f1ap_ue_context_modification_response     ue_context_mod_response = {};
   f1ap_ue_context_modification_request      ue_context_mod_request  = {};
   cu_cp_status_transfer                     status_transfer         = {};
+  cu_cp_ue*                                 du_ue                   = nullptr;
+  cu_up_processor*                          cu_up_proc              = nullptr;
 };
 
 } // namespace ocudu::ocucp

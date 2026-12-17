@@ -47,6 +47,9 @@ struct cu_cp_ue_context {
   bool                              iab_authorized        = false;
   bool                              iab_stage1_configured = false;
   std::optional<rrc_iab_other_info> iab_other_info;
+  /// Retained XNAP UE IDs for inter-donor mIAB transport migration (TS 38.401 §8.16).
+  std::optional<uint64_t>           miab_f1_term_xnap_id;
+  std::optional<uint64_t>           miab_non_f1_term_xnap_id;
 };
 
 /// Holds the CU-CP UE handover context.

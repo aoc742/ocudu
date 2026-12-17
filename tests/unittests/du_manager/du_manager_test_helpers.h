@@ -279,6 +279,7 @@ public:
     wait_manual_event_tester<void>           wait_start;
     wait_manual_event_tester<void>           wait_stop;
     std::optional<mac_cell_reconfig_request> last_cell_recfg_req;
+    unsigned                                 new_sys_info_reconf_count = 0;
     /// Deep copies of the SI PDU buffers, taken while reconfigure() runs. The request only carries a non-owning span,
     /// so a test must copy the bytes here to inspect them after the async update completes; reading each buffer also
     /// exercises the SI message path under ASan.
@@ -305,6 +306,9 @@ public:
     async_task<mac_cell_reconfig_response> reconfigure(const mac_cell_reconfig_request& request) override
     {
       last_cell_recfg_req = request;
+      if (request.new_sys_info.has_value()) {
+        ++new_sys_info_reconf_count;
+      }
       last_si_msg_bytes.clear();
       if (request.new_si_pdu_info.has_value()) {
         for (const byte_buffer& si_msg : request.new_si_pdu_info->si_messages) {

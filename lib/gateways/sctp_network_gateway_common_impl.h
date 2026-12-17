@@ -50,7 +50,7 @@ protected:
 
   [[nodiscard]] bool validate_and_log_sctp_notification(span<const uint8_t> payload) const;
 
-  const sctp_network_gateway_config node_cfg;
+  sctp_network_gateway_config       node_cfg;
   ocudulog::basic_logger&           logger;
 
   sctp_socket socket;

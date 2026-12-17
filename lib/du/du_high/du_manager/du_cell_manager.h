@@ -149,6 +149,13 @@ public:
   /// Stop all cells in the DU.
   async_task<void> stop_all() const;
 
+  /// Reconfigure PCI and/or PRACH root sequence / msg1-FDM while the cell is stopped (used after mIAB handover
+  /// PCI/PRACH collision detection) and repack SIB1 + SI scheduling config.
+  bool reconfigure_pci_prach_while_stopped(du_cell_index_t         cell_index,
+                                           std::optional<pci_t>    new_pci,
+                                           std::optional<uint16_t> new_prach_root_seq_idx,
+                                           std::optional<uint8_t>  new_msg1_fdm);
+
   /// Remove all cell configurations.
   void remove_all_cells();
 

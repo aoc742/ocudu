@@ -29,7 +29,8 @@ private:
   const du_proc_context_view ctxt;
   du_procedure_logger        proc_logger;
 
-  unsigned i = 0;
+  unsigned i                    = 0;
+  bool     controlled_migration = false;
 };
 
 } // namespace odu

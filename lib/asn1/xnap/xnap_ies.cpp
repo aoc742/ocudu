@@ -20118,7 +20118,7 @@ const asn1::table::seq_desc iab_tnl_address_to_rem_item_s::desc = {{seq_table_ia
 // IAB-TNL-Address-Request ::= SEQUENCE
 static const asn1::table::seq_field seq_table_iab_tnl_address_request_s_fields[] = {
     {offsetof(iab_tnl_address_request_s, iab_ip_v4_addresses_requested),
-     asn1::table::seq_field::mandatory,
+     (int32_t)offsetof(iab_tnl_address_request_s, iab_ip_v4_addresses_requested_present),
      asn1::table::field_op::sequence,
      false,
      false,
@@ -20127,7 +20127,7 @@ static const asn1::table::seq_field seq_table_iab_tnl_address_request_s_fields[]
      nullptr,
      &iab_tnl_addresses_requested_s::desc},
     {offsetof(iab_tnl_address_request_s, iab_ip_v6_request_type),
-     asn1::table::seq_field::mandatory,
+     (int32_t)offsetof(iab_tnl_address_request_s, iab_ip_v6_request_type_present),
      asn1::table::field_op::choice,
      false,
      false,
@@ -20136,7 +20136,7 @@ static const asn1::table::seq_field seq_table_iab_tnl_address_request_s_fields[]
      nullptr,
      &iab_ip_v6_request_type_c::desc},
     {offsetof(iab_tnl_address_request_s, iab_tnl_address_to_rem_list),
-     asn1::table::seq_field::mandatory,
+     (int32_t)offsetof(iab_tnl_address_request_s, iab_tnl_address_to_rem_list_present),
      asn1::table::field_op::codec,
      false,
      true,
@@ -20161,13 +20161,16 @@ static const asn1::table::field_name seq_table_iab_tnl_address_request_s_names[]
     {"iABTNLAddressToRemove-List", nullptr},
     {"iE-Extensions", nullptr}};
 static const asn1::table::seq_opt seq_table_iab_tnl_address_request_s_opts[] = {
+    {0, (int32_t)offsetof(iab_tnl_address_request_s, iab_ip_v4_addresses_requested_present)},
+    {1, (int32_t)offsetof(iab_tnl_address_request_s, iab_ip_v6_request_type_present)},
+    {2, (int32_t)offsetof(iab_tnl_address_request_s, iab_tnl_address_to_rem_list_present)},
     {3, (int32_t)offsetof(iab_tnl_address_request_s, ie_exts_present)}};
 const asn1::table::seq_desc iab_tnl_address_request_s::desc = {{seq_table_iab_tnl_address_request_s_fields,
-                                                                uint64_t{0x7},
+                                                                uint64_t{0x0},
                                                                 seq_table_iab_tnl_address_request_s_opts,
                                                                 seq_table_iab_tnl_address_request_s_names,
                                                                 4,
-                                                                1},
+                                                                4},
                                                                true,
                                                                true,
                                                                nullptr,

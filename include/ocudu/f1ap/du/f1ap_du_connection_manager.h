@@ -191,6 +191,22 @@ public:
   {
     (void)msg;
   }
+
+  /// \brief Migrate active F1-C SCTP association to a new local IP via ADDIP.
+  virtual bool migrate_local_address(const std::string& new_ip)
+  {
+    (void)new_ip;
+    return false;
+  }
+
+  /// \brief Update local F1-C bind addresses used when re-establishing SCTP.
+  virtual void set_local_bind_addresses(std::vector<std::string> bind_addrs) { (void)bind_addrs; }
+
+  /// \brief Begins controlled F1-C TNL migration (buffers non-setup UL PDUs across TNL rebind).
+  virtual void begin_controlled_f1c_migration() {}
+
+  /// \brief Ends controlled F1-C TNL migration after F1SetupResponse and flushes buffered UL PDUs.
+  virtual void end_controlled_f1c_migration() {}
 };
 
 /// Notifier used by F1AP to signal to the DU any CU-initiated requests related with the F1AP interface management.

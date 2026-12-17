@@ -33,6 +33,7 @@
 #include "ocudu/ran/nr_cgi.h"
 #include "ocudu/ran/pcch/paging_helper.h"
 #include <algorithm>
+#include <mutex>
 
 using namespace ocudu;
 using namespace asn1::f1ap;
@@ -60,6 +61,74 @@ private:
   std::unique_ptr<f1ap_message_notifier> decorated;
 };
 
+class f1ap_du_impl::swappable_tx_pdu_notifier final : public f1ap_message_notifier
+{
+public:
+  explicit swappable_tx_pdu_notifier(ocudulog::basic_logger& logger_) : logger(logger_) {}
+
+  void on_new_message(const f1ap_message& msg) override
+  {
+    const bool is_f1_setup_req =
+        msg.pdu.type().value == asn1::f1ap::f1ap_pdu_c::types_opts::init_msg &&
+        msg.pdu.init_msg().value.type().value == asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::f1_setup_request;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (hold_non_setup_tx && !is_f1_setup_req) {
+      if (buffered_msgs.size() < max_buffered_msgs) {
+        buffered_msgs.push_back(msg);
+      } else {
+        logger.warning("DU F1AP UL Tx buffer full ({}); dropping PDU", max_buffered_msgs);
+      }
+      return;
+    }
+    if (decorated == nullptr) {
+      logger.warning("Dropping F1AP Tx PDU. Cause: The F1-C TNL association is down");
+      return;
+    }
+    decorated->on_new_message(msg);
+  }
+
+  void bind_transport(std::unique_ptr<f1ap_message_notifier> new_decorated)
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    decorated = std::move(new_decorated);
+  }
+
+  void detach_transport()
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    decorated.reset();
+  }
+
+  void begin_controlled_migration()
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    hold_non_setup_tx = true;
+  }
+
+  void end_controlled_migration()
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    hold_non_setup_tx = false;
+    if (decorated == nullptr || buffered_msgs.empty()) {
+      return;
+    }
+    std::vector<f1ap_message> pending = std::move(buffered_msgs);
+    buffered_msgs.clear();
+    logger.info("Flushing {} buffered DU F1AP UL Tx PDU(s) after controlled F1-C migration", pending.size());
+    for (const auto& msg : pending) {
+      decorated->on_new_message(msg);
+    }
+  }
+
+private:
+  static constexpr size_t                max_buffered_msgs = 128;
+  ocudulog::basic_logger&                logger;
+  std::mutex                             mutex;
+  std::unique_ptr<f1ap_message_notifier> decorated;
+  bool                                   hold_non_setup_tx = false;
+  std::vector<f1ap_message>              buffered_msgs;
+};
+
 f1ap_du_impl::f1ap_du_impl(f1c_connection_client&   f1c_client_handler_,
                            f1ap_du_configurator&    du_mng_,
                            task_executor&           ctrl_exec_,
@@ -76,8 +145,10 @@ f1ap_du_impl::f1ap_du_impl(f1c_connection_client&   f1c_client_handler_,
   connection_handler(f1c_client_handler_, *this, du_mng, ctxt, ctrl_exec),
   ues(du_mng, ctrl_exec, ue_exec_mapper_, timers_),
   events(std::make_unique<f1ap_event_manager>(du_mng.get_timer_factory())),
+  tx_pdu_notifier(std::make_unique<swappable_tx_pdu_notifier>(logger)),
   metrics(true, ctxt)
 {
+  ues.update_tx_pdu_notifier(*tx_pdu_notifier);
 }
 
 // Note: For fwd declaration of member types, dtor cannot be trivial.
@@ -96,12 +167,12 @@ bool f1ap_du_impl::connect_to_cu_cp()
 
   if (logger.info.enabled()) {
     // Decorate notifier with logging, if the logger is enabled.
-    tx_pdu_notifier.reset(new tx_pdu_notifier_with_logging(*this, std::move(pdu_notifier)));
+    tx_pdu_notifier->bind_transport(std::make_unique<tx_pdu_notifier_with_logging>(*this, std::move(pdu_notifier)));
   } else {
-    tx_pdu_notifier = std::move(pdu_notifier);
+    tx_pdu_notifier->bind_transport(std::move(pdu_notifier));
   }
 
-  // Update other components Tx PDU notifier.
+  // Ensure UE manager references the stable proxy notifier.
   ues.update_tx_pdu_notifier(*tx_pdu_notifier);
 
   return true;
@@ -113,6 +184,22 @@ async_task<void> f1ap_du_impl::disconnect_from_cu_cp()
   stop_cu_cp_association_procedures();
 
   return connection_handler.handle_tnl_association_removal();
+}
+
+void f1ap_du_impl::begin_controlled_f1c_migration()
+{
+  connection_handler.set_abort_on_close(true);
+  if (tx_pdu_notifier != nullptr) {
+    tx_pdu_notifier->begin_controlled_migration();
+  }
+}
+
+void f1ap_du_impl::end_controlled_f1c_migration()
+{
+  connection_handler.set_abort_on_close(false);
+  if (tx_pdu_notifier != nullptr) {
+    tx_pdu_notifier->end_controlled_migration();
+  }
 }
 
 async_task<f1_setup_result> f1ap_du_impl::handle_f1_setup_request(const f1_setup_request_message& request)
@@ -502,6 +589,9 @@ void f1ap_du_impl::handle_initiating_message(const init_msg_s& msg)
       break;
     case msg_types::miabf1_setup_outcome_notif:
       handle_miab_f1_setup_outcome_notif(msg.value.miabf1_setup_outcome_notif());
+      break;
+    case msg_types::gnb_du_res_cfg:
+      handle_gnb_du_res_cfg(msg.value.gnb_du_res_cfg());
       break;
     default:
       logger.error("Initiating message of type {} is not supported", msg.value.type().to_string());
@@ -900,4 +990,10 @@ void f1ap_du_impl::handle_miab_f1_setup_trigger(const asn1::f1ap::miabf1_setup_t
 void f1ap_du_impl::handle_miab_f1_setup_outcome_notif(const asn1::f1ap::miabf1_setup_outcome_notif_s& msg)
 {
   du_mng.on_miab_f1_setup_outcome_notification(asn1_to_miab_f1_setup_outcome_notif(*msg));
+}
+
+void f1ap_du_impl::handle_gnb_du_res_cfg(const asn1::f1ap::gnb_du_res_cfg_s& msg)
+{
+  du_mng.schedule_async_task(
+      launch_async<f1ap_du_gnb_du_resource_configuration_responder>(msg, du_mng, *tx_pdu_notifier));
 }

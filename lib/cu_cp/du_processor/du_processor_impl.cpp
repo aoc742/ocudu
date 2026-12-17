@@ -168,6 +168,13 @@ du_setup_result du_processor_impl::handle_du_setup_request(const du_setup_reques
 {
   du_setup_result res;
 
+  if (not du_cfg_hdlr->has_context() and tnl_migration_handler) {
+    if (auto rebound = tnl_migration_handler(request); rebound.has_value()) {
+      res.result = std::move(*rebound);
+      return res;
+    }
+  }
+
   // Extract cell info from served cell list. A cell whose RRC containers cannot be read is left out, so that
   // the remaining cells of the DU still come up.
   // TODO: How to handle missing optional freq and timing in meas timing config?
@@ -316,6 +323,80 @@ du_setup_result du_processor_impl::handle_du_setup_request(const du_setup_reques
       accepted.ul_bh_non_up_traffic_map = std::move(child_bind.ul_bh_non_up_traffic_map);
       if (on_iab_routes_dirty) {
         on_iab_routes_dirty();
+      }
+      if (cfg.iab.tdd_hsna_enabled) {
+        f1ap_gnb_du_resource_config_request hsna_req;
+        f1ap_gnb_cu_configuration_update    stc_upd;
+        const uint32_t period_slots = std::max<uint32_t>(1U, cfg.iab.hsna_period_slots);
+        auto           to_period    = [](uint32_t p) -> f1ap_hsna_tx_periodicity {
+          if (p <= 2U) {
+            return f1ap_hsna_tx_periodicity::ms1;
+          }
+          if (p <= 4U) {
+            return f1ap_hsna_tx_periodicity::ms2;
+          }
+          if (p <= 10U) {
+            return f1ap_hsna_tx_periodicity::ms5;
+          }
+          if (p <= 20U) {
+            return f1ap_hsna_tx_periodicity::ms10;
+          }
+          return f1ap_hsna_tx_periodicity::ms20;
+        };
+        std::vector<f1ap_hsna_slot_cfg> slot_cfgs(period_slots,
+                                                  f1ap_hsna_slot_cfg{f1ap_hsna_resource_type::hard,
+                                                                     f1ap_hsna_resource_type::hard,
+                                                                     f1ap_hsna_resource_type::hard});
+        for (uint32_t s : cfg.iab.hsna_soft_slots) {
+          if (s < period_slots) {
+            slot_cfgs[s] = {f1ap_hsna_resource_type::soft,
+                            f1ap_hsna_resource_type::soft,
+                            f1ap_hsna_resource_type::soft};
+          }
+        }
+        for (uint32_t s : cfg.iab.hsna_na_slots) {
+          if (s < period_slots) {
+            slot_cfgs[s] = {f1ap_hsna_resource_type::not_available,
+                            f1ap_hsna_resource_type::not_available,
+                            f1ap_hsna_resource_type::not_available};
+          }
+        }
+        for (const auto& [cgi, cell_info] : cell_info_db) {
+          f1ap_iab_du_cell_resource_cfg c_res;
+          c_res.nr_cgi                 = cgi;
+          c_res.subcarrier_spacing_khz = 30;
+          c_res.hsna_tx_periodicity    = to_period(period_slots);
+          c_res.hsna_slot_cfg_list     = slot_cfgs;
+          hsna_req.cells_to_be_updated_list.push_back(std::move(c_res));
+
+          f1ap_cell_to_activate act_cell;
+          act_cell.cgi = cgi;
+          act_cell.pci = cell_info.nr_pci;
+          f1ap_iab_stc_info      stc;
+          f1ap_iab_stc_info_item stc_item{};
+          if (not cell_info.meas_timings.empty() and cell_info.meas_timings.begin()->freq_and_timing.has_value()) {
+            const auto& ft                  = cell_info.meas_timings.begin()->freq_and_timing.value();
+            stc_item.ssb_freq_info          = ft.carrier_freq;
+            stc_item.ssb_subcarrier_spacing_khz = scs_to_khz(ft.ssb_subcarrier_spacing);
+          }
+          stc_item.ssb_tx_periodicity_sf = 20;
+          stc_item.ssb_tx_timing_offset  = 0;
+          stc_item.ssb_tx_bitmap         = 1;
+          stc_item.ssb_tx_bitmap_len     = 8;
+          stc.items.push_back(stc_item);
+          act_cell.iab_stc_info = std::move(stc);
+          stc_upd.cells_to_be_activated_list.push_back(std::move(act_cell));
+        }
+        if (not hsna_req.cells_to_be_updated_list.empty()) {
+          f1ap_ev_notifier->schedule_async_task(launch_async(
+              [this, hsna_req = std::move(hsna_req), stc_upd = std::move(stc_upd)](
+                  coro_context<async_task<void>>& ctx) mutable {
+                CORO_BEGIN(ctx);
+                CORO_AWAIT(f1ap->handle_gnb_du_resource_configuration(hsna_req));
+                CORO_AWAIT(f1ap->handle_gnb_cu_configuration_update(stc_upd));
+                CORO_RETURN();
+              }));
+        }
       }
     } else {
       const uint16_t default_donor_bap = iab_topo_mng->donor_bap_address();
@@ -1004,7 +1085,7 @@ f1ap_iab_tnl_address_response du_processor_impl::handle_iab_tnl_address_request(
     resp.cause   = f1ap_cause_transport_t::transport_res_unavailable;
   };
 
-  auto alloc_v4 = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+  auto alloc_v4 = [&](uint16_t count, std::optional<f1ap_iab_tnl_address_usage> usage) {
     for (uint16_t i = 0; i != count; ++i) {
       std::optional<uint8_t> chosen;
       for (unsigned attempt = 0; attempt < 240U; ++attempt) {
@@ -1031,7 +1112,7 @@ f1ap_iab_tnl_address_response du_processor_impl::handle_iab_tnl_address_request(
     return true;
   };
 
-  auto alloc_v6 = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+  auto alloc_v6 = [&](uint16_t count, std::optional<f1ap_iab_tnl_address_usage> usage) {
     for (uint16_t i = 0; i != count; ++i) {
       std::optional<uint8_t> chosen;
       for (unsigned attempt = 0; attempt < 240U; ++attempt) {
@@ -1058,7 +1139,7 @@ f1ap_iab_tnl_address_response du_processor_impl::handle_iab_tnl_address_request(
     return true;
   };
 
-  auto alloc_v6_prefix = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+  auto alloc_v6_prefix = [&](uint16_t count, std::optional<f1ap_iab_tnl_address_usage> usage) {
     for (uint16_t i = 0; i != count; ++i) {
       std::optional<uint8_t> chosen;
       for (unsigned attempt = 0; attempt < 240U; ++attempt) {
@@ -1087,7 +1168,7 @@ f1ap_iab_tnl_address_response du_processor_impl::handle_iab_tnl_address_request(
 
   if (req.ipv4_addresses_requested.has_value()) {
     const auto& v4 = *req.ipv4_addresses_requested;
-    if ((v4.all_traffic.has_value() and not alloc_v4(*v4.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) or
+    if ((v4.all_traffic.has_value() and not alloc_v4(*v4.all_traffic, std::nullopt)) or
         (v4.f1_c.has_value() and not alloc_v4(*v4.f1_c, f1ap_iab_tnl_address_usage::f1_c)) or
         (v4.f1_u.has_value() and not alloc_v4(*v4.f1_u, f1ap_iab_tnl_address_usage::f1_u)) or
         (v4.non_f1.has_value() and not alloc_v4(*v4.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
@@ -1097,7 +1178,7 @@ f1ap_iab_tnl_address_response du_processor_impl::handle_iab_tnl_address_request(
   }
   if (req.ipv6_addresses_requested.has_value()) {
     const auto& v6 = *req.ipv6_addresses_requested;
-    if ((v6.all_traffic.has_value() and not alloc_v6(*v6.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) or
+    if ((v6.all_traffic.has_value() and not alloc_v6(*v6.all_traffic, std::nullopt)) or
         (v6.f1_c.has_value() and not alloc_v6(*v6.f1_c, f1ap_iab_tnl_address_usage::f1_c)) or
         (v6.f1_u.has_value() and not alloc_v6(*v6.f1_u, f1ap_iab_tnl_address_usage::f1_u)) or
         (v6.non_f1.has_value() and not alloc_v6(*v6.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
@@ -1107,7 +1188,7 @@ f1ap_iab_tnl_address_response du_processor_impl::handle_iab_tnl_address_request(
   }
   if (req.ipv6_prefixes_requested.has_value()) {
     const auto& p6 = *req.ipv6_prefixes_requested;
-    if ((p6.all_traffic.has_value() and not alloc_v6_prefix(*p6.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) or
+    if ((p6.all_traffic.has_value() and not alloc_v6_prefix(*p6.all_traffic, std::nullopt)) or
         (p6.f1_c.has_value() and not alloc_v6_prefix(*p6.f1_c, f1ap_iab_tnl_address_usage::f1_c)) or
         (p6.f1_u.has_value() and not alloc_v6_prefix(*p6.f1_u, f1ap_iab_tnl_address_usage::f1_u)) or
         (p6.non_f1.has_value() and not alloc_v6_prefix(*p6.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
@@ -1183,7 +1264,8 @@ async_task<bool> du_processor_impl::configure_iab_stage1_node(cu_cp_ue_index_t  
                                                  ue_mng,
                                                  iab_topo_mng,
                                                  on_iab_routes_dirty,
-                                                 logger);
+                                                 logger,
+                                                 cfg.iab);
   }
 
   const std::optional<uint16_t> allocated_bap = allocate_stage1_bap_address(ue_index);
@@ -1199,7 +1281,8 @@ async_task<bool> du_processor_impl::configure_iab_stage1_node(cu_cp_ue_index_t  
                                                  *f1ap,
                                                  *f1ap,
                                                  ue_mng,
-                                                 logger);
+                                                 logger,
+                                                 cfg.iab);
 }
 
 cu_cp_metrics_report::du_info du_processor_impl::handle_du_metrics_report_request() const

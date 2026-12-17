@@ -723,6 +723,9 @@ void sctp_network_server_impl::handle_sctp_shutdown_comp(int assoc_id)
 
 void sctp_network_server_impl::handle_sctp_comm_lost(int assoc_id)
 {
+  if (associations.find(assoc_id) == associations.end()) {
+    return;
+  }
   handle_association_shutdown(assoc_id, "SCTP_COMM_LOST");
   remove_association(assoc_id);
 }
@@ -784,13 +787,20 @@ bool sctp_network_server_impl::subscribe_to_broker()
 
 bool sctp_network_server_impl::subscribe_association_to_broker(unique_fd assoc_fd, sctp_associaton_context& assoc_ctxt)
 {
-  assoc_ctxt.io_sub = broker.register_fd(
+  const int assoc_id = assoc_ctxt.assoc_id;
+  assoc_ctxt.io_sub  = broker.register_fd(
       std::move(assoc_fd),
       io_rx_executor,
       [&assoc_ctxt]() { assoc_ctxt.receive(); },
-      [this](io_broker::error_code code) {
-        logger.info("Connection loss due to IO error code={}.", (int)code);
-        defer_socket_shutdown(nullptr);
+      [this, assoc_id](io_broker::error_code code) {
+        logger.info("{} assoc={}: Connection loss due to IO error code={}.", node_cfg.if_name, assoc_id, (int)code);
+        while (not app_exec.defer([this, assoc_id, keepalive = keepalive_token]() {
+          if (*keepalive) {
+            handle_sctp_comm_lost(assoc_id);
+          }
+        })) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
       });
   return assoc_ctxt.io_sub.registered();
 }

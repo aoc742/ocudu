@@ -85,7 +85,8 @@ public:
                                              bool                              is_mobile_iab,
                                              std::optional<rrc_iab_other_info> other_info) override;
 
-  using donor_f1ap_if_lookup_fn = std::function<f1ap_interface_management_handler*()>;
+  using donor_f1ap_if_lookup_fn  = std::function<f1ap_interface_management_handler*()>;
+  using tnl_migration_handler_t = std::function<std::optional<du_setup_result::accepted>(const du_setup_request&)>;
 
   /// Attaches the CU-CP-wide dynamic IAB topology manager and route-dirty notification callback.
   void attach_iab_topology_manager(iab_topology_manager*   topo_mng_,
@@ -95,6 +96,12 @@ public:
     iab_topo_mng        = topo_mng_;
     on_iab_routes_dirty = std::move(on_routes_dirty_);
     donor_f1ap_lookup   = std::move(donor_f1ap_lookup_);
+  }
+
+  /// Attaches the controlled F1-C TNL migration rebind handler invoked on incoming F1SetupRequest.
+  void attach_tnl_migration_handler(tnl_migration_handler_t handler)
+  {
+    tnl_migration_handler = std::move(handler);
   }
 
 private:
@@ -204,6 +211,7 @@ private:
   iab_topology_manager*   iab_topo_mng = nullptr;
   std::function<void()>   on_iab_routes_dirty;
   donor_f1ap_if_lookup_fn donor_f1ap_lookup;
+  tnl_migration_handler_t tnl_migration_handler;
 
   /// Components.
   std::unique_ptr<f1ap_cu> f1ap;

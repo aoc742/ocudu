@@ -38,6 +38,9 @@ public:
 
   /// \brief Handle Msg3 C-RNTI CE detection.
   virtual void handle_crnti_ce_indication(const ul_crnti_ce_indication_message& msg) = 0;
+
+  /// \brief Forward child UE UL BSR to IAB Pre-emptive BSR IPC trigger (no-op for access_du/donor_du).
+  virtual void handle_iab_pre_bsr_trigger(uint8_t lcg_id, uint32_t buffer_bytes, bool is_extended_lcg) {}
 };
 
 /// Interface used to handle metric reports from the DU-high remaining layers.
@@ -136,6 +139,17 @@ public:
     (void)request;
     return launch_no_op_task(f1ap_iab_up_configuration_update_response{true, {}, std::nullopt});
   }
+
+  /// Apply GNB-DU Resource Configuration (IAB H/S/NA) at the DU (F1AP proc 33, TS 38.473).
+  virtual async_task<f1ap_gnb_du_resource_config_response>
+  handle_gnb_du_resource_configuration(const f1ap_gnb_du_resource_config_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(f1ap_gnb_du_resource_config_response{true, std::nullopt});
+  }
+
+  /// Handle Rel-18 mIAB F1 Setup Triggering from Donor-CU (F1AP proc 90, TS 38.473).
+  virtual void on_miab_f1_setup_triggering(const f1ap_miab_f1_setup_triggering& msg) { (void)msg; }
 };
 
 /// Interface to initiate and stop the DU manager activity.

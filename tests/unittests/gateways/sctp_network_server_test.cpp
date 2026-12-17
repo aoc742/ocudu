@@ -342,6 +342,36 @@ TEST_F(sctp_network_server_test, when_multiple_clients_connect_then_multiple_ass
   ASSERT_TRUE(assoc_factory.association_destroyed) << "Client 2 shutdown was not processed";
 }
 
+TEST_F(sctp_network_server_test, when_one_client_has_io_error_then_only_that_association_is_closed)
+{
+  server = create_sctp_network_server(server_cfg);
+  ASSERT_TRUE(server->listen());
+
+  const uint16_t port = server->get_listen_port().value();
+  ASSERT_TRUE(connect_client());
+  const int assoc_fd1 = broker.get_last_registered_fd();
+
+  dummy_sctp_client client2;
+  ASSERT_TRUE(client2.connect(server_cfg.sctp.ppid, server_cfg.sctp.bind_addresses[0], port));
+  trigger_broker();
+  const int assoc_fd2 = broker.get_last_registered_fd();
+  ASSERT_EQ(assoc_factory.association_count(), 2U);
+
+  // Simulate EPOLLERR on client 1's peeled-off association fd.
+  broker.handle_error(assoc_fd1, io_broker::error_code::error);
+
+  // Only client 1's association is removed; client 2 and the listening socket remain active.
+  EXPECT_EQ(assoc_factory.association_count(), 1U);
+  EXPECT_TRUE(broker.is_socket_registered(server->get_socket_fd()));
+  EXPECT_TRUE(broker.is_socket_registered(assoc_fd2));
+
+  // Client 2 can still send data to the server.
+  std::vector<uint8_t> bytes = {0xaa, 0xbb, 0xcc, 0xdd};
+  ASSERT_TRUE(client2.send_data(bytes));
+  trigger_broker(assoc_fd2);
+  EXPECT_EQ(assoc_factory.last_sdu, bytes);
+}
+
 // IPv6 tests
 
 TEST_F(sctp_network_server_test, when_binding_on_bogus_v6_address_then_server_is_not_created)

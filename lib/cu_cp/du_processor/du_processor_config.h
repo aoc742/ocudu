@@ -6,6 +6,7 @@
 #pragma once
 
 #include "../cu_cp_controller/node_connection_notifier.h"
+#include "ocudu/cu_cp/cu_cp_configuration.h"
 #include "ocudu/cu_cp/cu_cp_ref_time_report_notifier.h"
 #include "ocudu/f1ap/cu_cp/f1ap_configuration.h"
 #include "ocudu/f1ap/cu_cp/gnb_cu_ue_f1ap_id_allocator.h"
@@ -35,8 +36,9 @@ struct du_processor_config {
   unsigned                                        rrc_version;
   f1ap_configuration                              f1ap;
   /// Default donor DU 10-bit BAP address and Stage-1 F1 TNL IPv4 pool prefix.
-  uint16_t                                        default_bap_address = 0x001;
-  std::string                                     f1_ip_pool_prefix   = "10.53.3.";
+  uint16_t         default_bap_address = 0x001;
+  std::string      f1_ip_pool_prefix   = "10.53.3.";
+  cu_cp_iab_config iab                 = {};
 };
 
 /// DU processor dependencies.

@@ -162,6 +162,17 @@ public:
     return du_mng->handle_iab_up_configuration_update(request);
   }
 
+  async_task<f1ap_gnb_du_resource_config_response>
+  request_gnb_du_resource_configuration(const f1ap_gnb_du_resource_config_request& request) override
+  {
+    return du_mng->handle_gnb_du_resource_configuration(request);
+  }
+
+  void on_miab_f1_setup_triggering(const f1ap_miab_f1_setup_triggering& msg) override
+  {
+    du_mng->on_miab_f1_setup_triggering(msg);
+  }
+
 private:
   timer_factory                                                 timers;
   du_manager_f1ap_event_handler*                                du_mng = nullptr;

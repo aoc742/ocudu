@@ -250,6 +250,18 @@ void odu::configure_du_cells(const du_proc_context_view& ctxt)
                                                 ctxt.cell_mng.get_cell_rrm_cfg(cell_index),
                                                 sys_info.si_sched_cfg,
                                                 max_nof_established_ue_ctxts + max_nof_rejected_ue_ctxts);
+    if (ctxt.params.ran.iab.dci_2_5_enabled) {
+      sched_cell_iab_hsna_update hsna_init{};
+      hsna_init.cell_index                  = cell_index;
+      hsna_init.enabled                     = false;
+      hsna_init.enforce_strict_soft_dci_2_5 = ctxt.params.ran.iab.enforce_strict_soft_dci_2_5;
+      hsna_init.dci_2_5_cfg.enabled         = true;
+      hsna_init.dci_2_5_cfg.ai_rnti         = to_rnti(ctxt.params.ran.iab.ai_rnti);
+      hsna_init.dci_2_5_cfg.payload_size_bits = ctxt.params.ran.iab.dci_2_5_payload_size_bits;
+      hsna_init.dci_2_5_cfg.period_slots    = ctxt.params.ran.iab.dci_2_5_period_slots;
+      hsna_init.dci_2_5_cfg.active_ai_index = ctxt.params.ran.iab.dci_2_5_active_ai_index;
+      sched_cfg.iab_hsna_cfg                = std::move(hsna_init);
+    }
     error_type<std::string> result =
         config_validators::validate_sched_cell_configuration_request_message(sched_cfg, ctxt.params.mac.sched_cfg);
     if (not result.has_value()) {
@@ -392,6 +404,7 @@ async_task<void> du_setup_procedure::handle_f1_setup_response(const f1_setup_res
   }
 
   // Success case.
+  ctxt.params.f1ap.conn_mng.end_controlled_f1c_migration();
   if (resp.value().bap_address.has_value()) {
     ctxt.ue_mng.set_bap_address(*resp.value().bap_address);
   }
@@ -401,15 +414,20 @@ async_task<void> du_setup_procedure::handle_f1_setup_response(const f1_setup_res
 
   // Activate respective cells.
   return launch_async(
-      [this, cells_to_activ = resp.value().cells_to_activate, i = 0U](coro_context<async_task<void>>& ctx) mutable {
+      [this, cells_to_activ = resp.value().cells_to_activate, i = 0U, cell_idx = INVALID_DU_CELL_INDEX](
+          coro_context<async_task<void>>& ctx) mutable {
         CORO_BEGIN(ctx);
 
         for (; i != cells_to_activ.size(); ++i) {
+          cell_idx = ctxt.cell_mng.get_cell_index(cells_to_activ[i].cgi);
+          if (cell_idx == INVALID_DU_CELL_INDEX || ctxt.cell_mng.is_cell_active(cell_idx)) {
+            continue;
+          }
           // Start MAC cell.
-          CORO_AWAIT(ctxt.cell_mng.start(ctxt.cell_mng.get_cell_index(cells_to_activ[i].cgi)));
+          CORO_AWAIT(ctxt.cell_mng.start(cell_idx));
 
           // Add cell to metrics.
-          ctxt.metrics.handle_cell_start(ctxt.cell_mng.get_cell_index(cells_to_activ[i].cgi));
+          ctxt.metrics.handle_cell_start(cell_idx);
         }
 
         CORO_RETURN();

@@ -19,6 +19,7 @@
 #include "logical_cell_controller.h"
 #include "metrics_handler/metrics_handler_impl.h"
 #include "ngap_repository.h"
+#include "routines/iab/iab_miab_migration_routine.h"
 #include "routines/mobility/inter_cu_handover_target_routine.h"
 #include "ue_manager/ue_manager_impl.h"
 #include "xnap_repository.h"
@@ -178,6 +179,17 @@ public:
   async_task<xnap_retrieve_ue_context_response>
   handle_xnap_retrieve_ue_context_request(const xnap_retrieve_ue_context_request& request) override;
 
+  async_task<xnap_iab_transport_migration_management_response>
+  handle_xnap_iab_transport_migration_management_request(
+      const xnap_iab_transport_migration_management_request& request) override;
+
+  async_task<xnap_iab_transport_migration_modification_response>
+  handle_xnap_iab_transport_migration_modification_request(
+      const xnap_iab_transport_migration_modification_request& request) override;
+
+  async_task<xnap_iab_resource_coordination_response>
+  handle_xnap_iab_resource_coordination_request(const xnap_iab_resource_coordination_request& request) override;
+
   // cu_cp_nrppa_handler.
   nrppa_cu_cp_ue_notifier* handle_new_nrppa_ue(cu_cp_ue_index_t ue_index) override;
   void                     handle_ul_nrppa_pdu(const byte_buffer&                                nrppa_pdu,
@@ -290,6 +302,8 @@ private:
   void handle_du_added(cu_cp_du_index_t du_index) override;
 
   void handle_du_removed(cu_cp_du_index_t du_index) override;
+
+  void handle_du_placeholder_removed(cu_cp_du_index_t placeholder_du_index) override;
 
   async_task<void> handle_transaction_info_loss(const ue_transaction_info_loss_event& ev) override;
 

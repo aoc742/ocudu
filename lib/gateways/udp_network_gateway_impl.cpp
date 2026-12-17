@@ -44,6 +44,23 @@ udp_network_gateway_impl::udp_network_gateway_impl(udp_network_gateway_config   
                   config.pool_occupancy_threshold,
                   config.ext_bind_addr,
                   config.reuse_addr);
+  if (config.ext_bind_addr != "" && config.ext_bind_addr != "auto") {
+    struct in_addr addr{};
+    if (::inet_pton(AF_INET, config.ext_bind_addr.c_str(), &addr) == 1) {
+      active_ext_ipv4_be.store(addr.s_addr, std::memory_order_relaxed);
+    }
+  }
+}
+
+void udp_network_gateway_impl::update_ext_bind_addr(const std::string& new_ip)
+{
+  struct in_addr addr{};
+  if (::inet_pton(AF_INET, new_ip.c_str(), &addr) != 1) {
+    logger.log_warning("Ignoring invalid F1-U UDP ext_bind_addr update '{}'", new_ip);
+    return;
+  }
+  active_ext_ipv4_be.store(addr.s_addr, std::memory_order_release);
+  logger.log_info("F1-U UDP ext_bind_addr updated to {}", new_ip);
 }
 
 void udp_network_gateway_impl::stop()
@@ -89,7 +106,8 @@ void udp_network_gateway_impl::build_tx_msghdr(udp_tx_pdu_t& pdu,
                                                span<::iovec> iovs,
                                                unsigned      iov_len,
                                                ::msghdr&     hdr,
-                                               span<uint8_t> cmsg_buf)
+                                               span<uint8_t> cmsg_buf,
+                                               uint32_t      src_ipv4_be)
 {
   if (pdu.dst_addr.ss_family == AF_INET6 && pdu.qos_params.ipv6_flow_label.has_value()) {
     auto* sin6          = reinterpret_cast<::sockaddr_in6*>(&pdu.dst_addr);
@@ -104,14 +122,18 @@ void udp_network_gateway_impl::build_tx_msghdr(udp_tx_pdu_t& pdu,
   hdr.msg_controllen = 0;
   hdr.msg_flags      = 0;
 
-  if (pdu.qos_params.dscp.has_value() && cmsg_buf.size() >= transmit_context::cmsg_buf_size &&
-      (pdu.dst_addr.ss_family == AF_INET || pdu.dst_addr.ss_family == AF_INET6)) {
+  const bool need_dscp =
+      pdu.qos_params.dscp.has_value() && (pdu.dst_addr.ss_family == AF_INET || pdu.dst_addr.ss_family == AF_INET6);
+  const bool need_pktinfo = (src_ipv4_be != 0) && (pdu.dst_addr.ss_family == AF_INET);
+
+  if ((need_dscp || need_pktinfo) && cmsg_buf.size() >= transmit_context::cmsg_buf_size) {
     std::memset(cmsg_buf.data(), 0, transmit_context::cmsg_buf_size);
     hdr.msg_control    = cmsg_buf.data();
     hdr.msg_controllen = transmit_context::cmsg_buf_size;
 
-    ::cmsghdr* cmsg = CMSG_FIRSTHDR(&hdr);
-    if (cmsg != nullptr) {
+    size_t     total_len = 0;
+    ::cmsghdr* cmsg      = CMSG_FIRSTHDR(&hdr);
+    if (need_dscp && cmsg != nullptr) {
       int tos = static_cast<int>((*pdu.qos_params.dscp & 0x3fU) << 2U);
       if (pdu.dst_addr.ss_family == AF_INET) {
         cmsg->cmsg_level = IPPROTO_IP;
@@ -122,7 +144,20 @@ void udp_network_gateway_impl::build_tx_msghdr(udp_tx_pdu_t& pdu,
       }
       cmsg->cmsg_len = CMSG_LEN(sizeof(int));
       std::memcpy(CMSG_DATA(cmsg), &tos, sizeof(int));
-      hdr.msg_controllen = CMSG_SPACE(sizeof(int));
+      total_len += CMSG_SPACE(sizeof(int));
+      cmsg = CMSG_NXTHDR(&hdr, cmsg);
+    }
+    if (need_pktinfo && cmsg != nullptr) {
+      struct in_pktinfo pkt{};
+      pkt.ipi_spec_dst.s_addr = src_ipv4_be;
+      cmsg->cmsg_level        = IPPROTO_IP;
+      cmsg->cmsg_type         = IP_PKTINFO;
+      cmsg->cmsg_len          = CMSG_LEN(sizeof(struct in_pktinfo));
+      std::memcpy(CMSG_DATA(cmsg), &pkt, sizeof(struct in_pktinfo));
+      total_len += CMSG_SPACE(sizeof(struct in_pktinfo));
+    }
+    if (total_len > 0) {
+      hdr.msg_controllen = total_len;
     } else {
       hdr.msg_control    = nullptr;
       hdr.msg_controllen = 0;
@@ -159,8 +194,14 @@ void udp_network_gateway_impl::handle_pdu_impl(span<udp_tx_pdu_t> pdus)
       }
     }
 
-    build_tx_msghdr(
-        pdu, tx_ctx.msgs[msg_index], segment_index, tx_ctx.mmsg[msg_index].msg_hdr, tx_ctx.cmsg_bufs[msg_index]);
+    const uint32_t pktinfo_ip_be =
+        (config.bind_address == "0.0.0.0") ? active_ext_ipv4_be.load(std::memory_order_acquire) : 0U;
+    build_tx_msghdr(pdu,
+                    tx_ctx.msgs[msg_index],
+                    segment_index,
+                    tx_ctx.mmsg[msg_index].msg_hdr,
+                    tx_ctx.cmsg_bufs[msg_index],
+                    pktinfo_ip_be);
 
     segment_index = 0;
     msg_index++;
@@ -421,6 +462,17 @@ bool udp_network_gateway_impl::get_bind_address(std::string& ip_address) const
   if (not sock_fd.is_open()) {
     logger.log_error("Socket of UDP network gateway not initialized.");
     return false;
+  }
+
+  const uint32_t cur_be = active_ext_ipv4_be.load(std::memory_order_acquire);
+  if (cur_be != 0) {
+    char           buf[INET_ADDRSTRLEN] = {};
+    struct in_addr in{};
+    in.s_addr = cur_be;
+    if (::inet_ntop(AF_INET, &in, buf, sizeof(buf)) != nullptr) {
+      ip_address = buf;
+      return true;
+    }
   }
 
   if (config.ext_bind_addr != "" and config.ext_bind_addr != "auto") {

@@ -110,6 +110,7 @@ public:
                                                    uint16_t            flags,
                                                    span<const uint8_t> pdu)>;
   void register_iab_ipc_client(du_iab_ipc_client* client);
+  void handle_child_ul_bsr_trigger(uint8_t lcg_id, uint32_t buffer_bytes, bool is_extended_lcg);
   void register_ul_ipc_transit_sink(ul_ipc_transit_sink_t sink);
 
   /// Registers/clears and dispatches F1SetupResponse UL-BH-Non-UP-Traffic-Mapping items.

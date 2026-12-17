@@ -38,7 +38,7 @@ struct receive_context {
 
 /// Transmit context used by the sendmmsg syscall.
 struct transmit_context {
-  static constexpr size_t cmsg_buf_size = CMSG_SPACE(sizeof(int));
+  static constexpr size_t cmsg_buf_size = CMSG_SPACE(sizeof(int)) + CMSG_SPACE(sizeof(struct in_pktinfo));
 
   explicit transmit_context(unsigned tx_max_mmsg, unsigned tx_max_segments)
   {
@@ -68,12 +68,15 @@ public:
 
   bool subscribe_to(io_broker& broker) override;
 
-  /// Populate msghdr (plus optional IPv6 sin6_flowinfo and DSCP ancillary cmsg) without heap allocation.
-  static void build_tx_msghdr(udp_tx_pdu_t&    pdu,
-                              span<::iovec>    iovs,
-                              unsigned         iov_len,
-                              ::msghdr&        hdr,
-                              span<uint8_t>    cmsg_buf);
+  /// Populate msghdr (plus optional IPv6 sin6_flowinfo, DSCP, and IPv4 IP_PKTINFO ancillary cmsg) without heap alloc.
+  static void build_tx_msghdr(udp_tx_pdu_t& pdu,
+                              span<::iovec> iovs,
+                              unsigned      iov_len,
+                              ::msghdr&     hdr,
+                              span<uint8_t> cmsg_buf,
+                              uint32_t      src_ipv4_be = 0);
+
+  void update_ext_bind_addr(const std::string& new_ip) override;
 
 private:
   bool set_sockopts();
@@ -124,6 +127,9 @@ private:
 
   // Helper boolean to avoid spamming the logs in case of buffer pool depletion
   bool warn_low_buffer_pool = true;
+
+  /// Dynamic IPv4 external source address (network byte order) for IP_PKTINFO on wildcard-bound mIAB sockets.
+  std::atomic<uint32_t> active_ext_ipv4_be{0};
 
   /// Traffic counters, written from the IO executors and read from any execution context.
   struct {

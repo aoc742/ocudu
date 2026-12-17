@@ -8,8 +8,11 @@
 #include "ocudu/gateways/sctp_socket.h"
 #include "ocudu/support/executors/inline_task_executor.h"
 #include "ocudu/support/executors/unique_thread.h"
+#include <condition_variable>
 #include <gtest/gtest.h>
+#include <mutex>
 #include <netinet/in.h>
+#include <queue>
 #include <sys/socket.h>
 
 using namespace ocudu;
@@ -686,4 +689,145 @@ TEST_F(sctp_network_client_test,
   int fd = client->get_socket_fd();
   ASSERT_GT(fd, 0);
   ASSERT_EQ(get_fd_family(fd), AF_INET);
+}
+
+TEST_F(sctp_network_client_test, migrate_local_address_handles_noop_invalid_and_loopback_addip)
+{
+  dummy_sctp_server server_ipv4;
+  client_cfg.sctp.bind_addresses    = {"127.0.0.2"};
+  client_cfg.sctp.connect_addresses = {server_ipv4.address};
+  client_cfg.sctp.connect_port      = server_ipv4.bind_port;
+  client_cfg.sctp.dest_name         = "server_ipv4";
+  client                            = create_sctp_network_client(client_cfg);
+  ASSERT_TRUE(client != nullptr);
+  ASSERT_TRUE(connect_to_server());
+
+  EXPECT_FALSE(client->migrate_local_address(""));
+  EXPECT_FALSE(client->migrate_local_address("not_an_ip"));
+  EXPECT_TRUE(client->migrate_local_address("127.0.0.2"));
+
+  // Loopback ADDIP may succeed or return false depending on net.sctp.addip_enable in test host,
+  // but must never crash and must keep the association healthy.
+  (void)client->migrate_local_address("127.0.0.3");
+  std::vector<uint8_t> sent_data = {0x1, 0x2, 0x3};
+  ASSERT_TRUE(send_data(sent_data));
+}
+
+TEST_F(sctp_network_client_test, abort_on_close_terminates_immediately_and_allows_rebind_reconnect)
+{
+  dummy_sctp_server server_ipv4;
+  client_cfg.sctp.bind_addresses    = {"127.0.0.2"};
+  client_cfg.sctp.connect_addresses = {server_ipv4.address};
+  client_cfg.sctp.connect_port      = server_ipv4.bind_port;
+  client_cfg.sctp.dest_name         = "server_ipv4";
+  client                            = create_sctp_network_client(client_cfg);
+  ASSERT_TRUE(client != nullptr);
+  ASSERT_TRUE(connect_to_server());
+  ASSERT_FALSE(recv_notifier_factory.destroyed);
+
+  client->set_abort_on_close(true);
+  client->set_local_bind_addresses({"127.0.0.4"});
+  client_sender.reset();
+
+  // Abortive close notifies recv_notifier destruction synchronously via io_rx_executor without waiting for SHUTDOWN.
+  EXPECT_TRUE(recv_notifier_factory.destroyed);
+
+  recv_notifier_factory.destroyed = false;
+  client->set_abort_on_close(false);
+  ASSERT_TRUE(connect_to_server());
+  std::vector<uint8_t> sent_data = {0x4, 0x5, 0x6};
+  ASSERT_TRUE(send_data(sent_data));
+}
+
+TEST_F(sctp_network_client_test, abort_on_close_dtor_after_sender_reset_does_not_deadlock_and_empty_bind_reconnects)
+{
+  class async_worker_executor final : public task_executor
+  {
+  public:
+    async_worker_executor() : worker("sctp_abort_exec", [this]() { run(); }) {}
+    ~async_worker_executor() override
+    {
+      {
+        std::lock_guard<std::mutex> lock(mtx);
+        stop = true;
+      }
+      cv.notify_all();
+      worker.join();
+    }
+
+    bool execute(unique_task task) override
+    {
+      return defer(std::move(task));
+    }
+
+    bool defer(unique_task task) override
+    {
+      {
+        std::lock_guard<std::mutex> lock(mtx);
+        if (stop) {
+          return false;
+        }
+        q.push(std::move(task));
+      }
+      cv.notify_one();
+      return true;
+    }
+
+  private:
+    void run()
+    {
+      while (true) {
+        unique_task t;
+        {
+          std::unique_lock<std::mutex> lock(mtx);
+          cv.wait(lock, [this]() { return stop || !q.empty(); });
+          if (stop && q.empty()) {
+            return;
+          }
+          t = std::move(q.front());
+          q.pop();
+        }
+        t();
+      }
+    }
+
+    std::mutex              mtx;
+    std::condition_variable cv;
+    std::queue<unique_task> q;
+    bool                    stop = false;
+    unique_thread           worker;
+  };
+
+  async_worker_executor async_exec;
+  dummy_sctp_server     server_ipv4;
+  sctp_network_client_config async_cfg{sctp_network_connector_config{}, broker, async_exec};
+  async_cfg.sctp.if_name           = "async_client";
+  async_cfg.sctp.ppid              = NGAP_PPID;
+  async_cfg.sctp.dest_name         = "server_ipv4";
+  async_cfg.sctp.connect_addresses = {server_ipv4.address};
+  async_cfg.sctp.connect_port      = server_ipv4.bind_port;
+
+  // 1) Verify empty-bind_addresses reconnect creates a fresh socket cleanly after abortive termination.
+  auto local_client = create_sctp_network_client(async_cfg);
+  ASSERT_NE(local_client, nullptr);
+  auto sender = local_client->connect(recv_notifier_factory.create());
+  ASSERT_NE(sender, nullptr);
+  local_client->set_abort_on_close(true);
+  sender.reset();
+
+  // Wait briefly for deferred force_abort_connection() on async_exec, then reconnect with empty bind_addresses.
+  for (unsigned i = 0; i < 100 && !recv_notifier_factory.destroyed; ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds{5});
+  }
+  ASSERT_TRUE(recv_notifier_factory.destroyed);
+  local_client->set_abort_on_close(false);
+  sender = local_client->connect(recv_notifier_factory.create());
+  ASSERT_NE(sender, nullptr);
+  std::vector<uint8_t> sent_data = {0x7, 0x8, 0x9};
+  ASSERT_TRUE(sender->on_new_sdu(byte_buffer::create(sent_data).value()));
+
+  // 2) Destroy local_client IMMEDIATELY after sender.reset() in abort_mode while async_exec drains the deferred abort.
+  local_client->set_abort_on_close(true);
+  sender.reset();
+  local_client.reset();
 }

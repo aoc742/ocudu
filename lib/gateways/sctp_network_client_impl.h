@@ -10,8 +10,10 @@
 #include "sctp_network_gateway_dtls_interface.h"
 #include "ocudu/gateways/sctp_network_client.h"
 #include "ocudu/support/io/transport_layer_address.h"
+#include <atomic>
 #include <condition_variable>
 #include <mutex>
+#include <netinet/sctp.h>
 
 struct sctp_sndrcvinfo;
 
@@ -39,10 +41,18 @@ public:
   std::unique_ptr<sctp_association_sdu_notifier>
   connect(std::unique_ptr<sctp_association_sdu_notifier> recv_handler) override;
 
+  bool migrate_local_address(const std::string& new_ip) override;
+
+  void set_local_bind_addresses(std::vector<std::string> bind_addrs) override;
+
+  void set_abort_on_close(bool enable) override;
+
   int get_socket_fd() const override { return socket.fd().value(); }
 
 private:
   class sctp_send_notifier;
+
+  void force_abort_connection();
 
   void receive();
   void receive_plain();
@@ -85,7 +95,11 @@ private:
   std::shared_ptr<std::atomic<bool>> shutdown_received;
 
   // shared between client frontend (public interface) and backend (io_broker) and needs to be mutexed on read/write.
-  transport_layer_address server_addr;
+  transport_layer_address             server_addr;
+  sctp_assoc_t                        current_assoc_id = 0;
+  std::shared_ptr<std::atomic<int>>   live_fd          = std::make_shared<std::atomic<int>>(-1);
+  std::shared_ptr<std::atomic<bool>>  abort_on_close   = std::make_shared<std::atomic<bool>>(false);
+  std::shared_ptr<std::atomic<bool>>  client_alive     = std::make_shared<std::atomic<bool>>(true);
 
   std::mutex              connection_mutex;
   std::condition_variable connection_cvar;

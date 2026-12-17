@@ -17,7 +17,9 @@
 #include "ocudu/ran/cu_cp_cell_configuration.h"
 #include "ocudu/ran/plmn_identity.h"
 #include "ocudu/rrc/rrc_ue.h"
+#include "ocudu/support/async/async_no_op_task.h"
 #include "ocudu/xnap/xnap_handover.h"
+#include "ocudu/xnap/xnap_iab_migration.h"
 #include "ocudu/xnap/xnap_ue_context_retrieval.h"
 
 namespace ocudu::ocucp {
@@ -292,6 +294,10 @@ public:
 
   /// \brief Register (or clear when nullptr) the Stage-1 IAB handler for a connected DU.
   virtual void register_iab_stage1_handler(cu_cp_du_index_t du_index, class cu_cp_iab_stage1_handler* handler) {}
+
+  /// \brief Cleans up CU-CP bookkeeping (NRPPa/IAB registration) for an empty placeholder DU replaced during
+  /// controlled F1-C TNL migration, without tearing down logical cells.
+  virtual void handle_du_placeholder_removed(cu_cp_du_index_t placeholder_du_index) { (void)placeholder_du_index; }
 };
 
 /// Interface for an RRC UE entity to communicate with the CU-CP.
@@ -613,6 +619,32 @@ public:
   /// \returns The UE context to transfer, or a failed response carrying the rejection cause.
   virtual async_task<xnap_retrieve_ue_context_response>
   handle_xnap_retrieve_ue_context_request(const xnap_retrieve_ue_context_request& request) = 0;
+
+  /// \brief Handle XnAP Proc 44 IABTransportMigrationManagementRequest (TS 38.423).
+  virtual async_task<xnap_iab_transport_migration_management_response>
+  handle_xnap_iab_transport_migration_management_request(
+      const xnap_iab_transport_migration_management_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(xnap_iab_transport_migration_management_response{});
+  }
+
+  /// \brief Handle XnAP Proc 45 IABTransportMigrationModificationRequest (TS 38.423).
+  virtual async_task<xnap_iab_transport_migration_modification_response>
+  handle_xnap_iab_transport_migration_modification_request(
+      const xnap_iab_transport_migration_modification_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(xnap_iab_transport_migration_modification_response{});
+  }
+
+  /// \brief Handle XnAP Proc 46 IABResourceCoordinationRequest (TS 38.423).
+  virtual async_task<xnap_iab_resource_coordination_response>
+  handle_xnap_iab_resource_coordination_request(const xnap_iab_resource_coordination_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(xnap_iab_resource_coordination_response{});
+  }
 };
 
 class cu_cp_impl_interface : public cu_cp_e1ap_event_handler,

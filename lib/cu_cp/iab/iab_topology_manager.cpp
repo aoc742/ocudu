@@ -219,7 +219,7 @@ iab_topology_manager::allocate_tnl_addresses_for_du(const f1ap_iab_tnl_address_r
     resp.cause   = f1ap_cause_transport_t::transport_res_unavailable;
   };
 
-  auto alloc_v4 = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+  auto alloc_v4 = [&](uint16_t count, std::optional<f1ap_iab_tnl_address_usage> usage) {
     for (uint16_t i = 0; i != count; ++i) {
       std::optional<uint32_t> chosen;
       for (unsigned attempt = 0; attempt < 253U; ++attempt) {
@@ -248,7 +248,7 @@ iab_topology_manager::allocate_tnl_addresses_for_du(const f1ap_iab_tnl_address_r
     return true;
   };
 
-  auto alloc_v6 = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+  auto alloc_v6 = [&](uint16_t count, std::optional<f1ap_iab_tnl_address_usage> usage) {
     for (uint16_t i = 0; i != count; ++i) {
       std::optional<uint8_t> chosen;
       for (unsigned attempt = 0; attempt < 240U; ++attempt) {
@@ -275,7 +275,7 @@ iab_topology_manager::allocate_tnl_addresses_for_du(const f1ap_iab_tnl_address_r
     return true;
   };
 
-  auto alloc_v6_prefix = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+  auto alloc_v6_prefix = [&](uint16_t count, std::optional<f1ap_iab_tnl_address_usage> usage) {
     for (uint16_t i = 0; i != count; ++i) {
       std::optional<uint8_t> chosen;
       for (unsigned attempt = 0; attempt < 240U; ++attempt) {
@@ -304,7 +304,7 @@ iab_topology_manager::allocate_tnl_addresses_for_du(const f1ap_iab_tnl_address_r
 
   if (req.ipv4_addresses_requested.has_value()) {
     const auto& v4 = *req.ipv4_addresses_requested;
-    if ((v4.all_traffic.has_value() and not alloc_v4(*v4.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) or
+    if ((v4.all_traffic.has_value() and not alloc_v4(*v4.all_traffic, std::nullopt)) or
         (v4.f1_c.has_value() and not alloc_v4(*v4.f1_c, f1ap_iab_tnl_address_usage::f1_c)) or
         (v4.f1_u.has_value() and not alloc_v4(*v4.f1_u, f1ap_iab_tnl_address_usage::f1_u)) or
         (v4.non_f1.has_value() and not alloc_v4(*v4.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
@@ -314,7 +314,7 @@ iab_topology_manager::allocate_tnl_addresses_for_du(const f1ap_iab_tnl_address_r
   }
   if (req.ipv6_addresses_requested.has_value()) {
     const auto& v6 = *req.ipv6_addresses_requested;
-    if ((v6.all_traffic.has_value() and not alloc_v6(*v6.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) or
+    if ((v6.all_traffic.has_value() and not alloc_v6(*v6.all_traffic, std::nullopt)) or
         (v6.f1_c.has_value() and not alloc_v6(*v6.f1_c, f1ap_iab_tnl_address_usage::f1_c)) or
         (v6.f1_u.has_value() and not alloc_v6(*v6.f1_u, f1ap_iab_tnl_address_usage::f1_u)) or
         (v6.non_f1.has_value() and not alloc_v6(*v6.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
@@ -324,7 +324,7 @@ iab_topology_manager::allocate_tnl_addresses_for_du(const f1ap_iab_tnl_address_r
   }
   if (req.ipv6_prefixes_requested.has_value()) {
     const auto& p6 = *req.ipv6_prefixes_requested;
-    if ((p6.all_traffic.has_value() and not alloc_v6_prefix(*p6.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) or
+    if ((p6.all_traffic.has_value() and not alloc_v6_prefix(*p6.all_traffic, std::nullopt)) or
         (p6.f1_c.has_value() and not alloc_v6_prefix(*p6.f1_c, f1ap_iab_tnl_address_usage::f1_c)) or
         (p6.f1_u.has_value() and not alloc_v6_prefix(*p6.f1_u, f1ap_iab_tnl_address_usage::f1_u)) or
         (p6.non_f1.has_value() and not alloc_v6_prefix(*p6.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
@@ -502,6 +502,56 @@ bool iab_topology_manager::migrate_iab_mt_parent(cu_cp_ue_index_t old_ue_index,
               child_bap,
               clean_parent_bap,
               new_parent_du_index);
+  return true;
+}
+
+bool iab_topology_manager::detach_miab_mt_for_inter_donor(uint16_t bap_addr)
+{
+  const uint16_t clean_bap = static_cast<uint16_t>(bap_addr & 0x3ffU);
+  auto           node_it   = nodes.find(clean_bap);
+  if (node_it == nodes.end() or node_it->second.role == iab_node_role::donor_du) {
+    return false;
+  }
+  if (node_it->second.mt_ue_index.has_value()) {
+    reserved_ue_bap_addrs.erase(*node_it->second.mt_ue_index);
+    node_it->second.mt_ue_index.reset();
+  }
+  node_it->second.parent_du_index.reset();
+  node_it->second.parent_bap_address.reset();
+  links.erase(std::remove_if(links.begin(),
+                             links.end(),
+                             [clean_bap](const iab_bh_link& l) { return l.child_bap_addr == clean_bap; }),
+              links.end());
+  logger.info("Detached old Donor-1 BH leg for migrating mIAB node bap=0x{:03x} (DU anchor preserved)", clean_bap);
+  return true;
+}
+
+bool iab_topology_manager::update_node_tnl_ips(uint16_t             bap_addr,
+                                               span<const uint32_t> f1c_ips,
+                                               span<const uint32_t> f1u_ips)
+{
+  const uint16_t clean_bap = static_cast<uint16_t>(bap_addr & 0x3ffU);
+  auto           node_it   = nodes.find(clean_bap);
+  if (node_it == nodes.end()) {
+    return false;
+  }
+  release_node_ips(node_it->second);
+  node_it->second.tnl_ipv4_addrs.assign(f1c_ips.begin(), f1c_ips.end());
+  if (not f1u_ips.empty()) {
+    node_it->second.f1u_tnl_ipv4_addrs.assign(f1u_ips.begin(), f1u_ips.end());
+  } else {
+    node_it->second.f1u_tnl_ipv4_addrs.assign(f1c_ips.begin(), f1c_ips.end());
+  }
+  for (uint32_t ip : node_it->second.tnl_ipv4_addrs) {
+    allocated_ipv4_u32s.insert(ip);
+  }
+  for (uint32_t ip : node_it->second.f1u_tnl_ipv4_addrs) {
+    allocated_ipv4_u32s.insert(ip);
+  }
+  logger.info("Updated TNL IPv4 addresses for mIAB node bap=0x{:03x} (f1c={} f1u={})",
+              clean_bap,
+              node_it->second.tnl_ipv4_addrs.size(),
+              node_it->second.f1u_tnl_ipv4_addrs.size());
   return true;
 }
 

@@ -116,6 +116,18 @@ async_task<cu_cp_cell_command_response> logical_cell_controller::deactivate_cell
 
 async_task<cu_cp_cell_command_response> logical_cell_controller::activate_cell(const nr_cell_global_id_t& cgi)
 {
+  return activate_cell_impl(cgi, std::nullopt);
+}
+
+async_task<cu_cp_cell_command_response> logical_cell_controller::activate_cell_with_pci(const nr_cell_global_id_t& cgi,
+                                                                                        pci_t                      new_pci)
+{
+  return activate_cell_impl(cgi, new_pci);
+}
+
+async_task<cu_cp_cell_command_response>
+logical_cell_controller::activate_cell_impl(const nr_cell_global_id_t& cgi, std::optional<pci_t> override_pci)
+{
   // Any-state lookup: the cell to activate is currently in the DU's deactivated list, which the strict
   // served-cells lookup would miss.
   cu_cp_du_index_t du_index = du_db.find_du_any_state(cgi);
@@ -129,6 +141,7 @@ async_task<cu_cp_cell_command_response> logical_cell_controller::activate_cell(c
   return launch_async([this,
                        cgi,
                        du_index,
+                       override_pci,
                        targets     = std::vector<cell_lifecycle_target>{},
                        reapply_bar = false,
                        prev_state  = std::optional<cell_admin_state>{},
@@ -143,17 +156,15 @@ async_task<cu_cp_cell_command_response> logical_cell_controller::activate_cell(c
       CORO_EARLY_RETURN(cu_cp_cell_command_response{false});
     }
     reapply_bar = logical_cells.find_cell(cgi.nci)->barred;
-    // Restore the PLMNs that were parked when the cell was deactivated, and carry the recorded PCI, so the
-    // activation brings the cell back with the same parameters the DU originally reported. Resolved when the
-    // task runs, not when the command was created: a lock queued right before this unlock parks the PLMNs
-    // only when it executes.
+    // Restore the PLMNs that were parked when the cell was deactivated, and carry the recorded PCI (or explicit
+    // override PCI when resolving a collision), so the activation brings the cell back with valid parameters.
     {
       std::optional<pci_t>       pci;
       std::vector<plmn_identity> plmns_to_activate;
       if (du_processor* du_proc = du_db.find_du_processor(du_index); du_proc != nullptr) {
         if (const du_configuration_context* du_ctxt = du_proc->get_context(); du_ctxt != nullptr) {
           if (const du_cell_configuration* cell_record = du_ctxt->find_cell_any_state(cgi); cell_record != nullptr) {
-            pci               = cell_record->pci;
+            pci               = override_pci.has_value() ? override_pci : cell_record->pci;
             plmns_to_activate = cell_record->deactivated_plmns;
           }
         }

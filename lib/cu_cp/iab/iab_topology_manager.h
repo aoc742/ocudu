@@ -131,6 +131,15 @@ public:
                              uint16_t         new_parent_bap_addr,
                              uint16_t         default_bh_ch_id = 1);
 
+  /// Detaches the old serving MT UE leg of a mobile IAB node during inter-donor Xn handover while preserving
+  /// its child IAB-DU state and TNL IP anchoring at this F1-terminating Donor-CU (TS 38.401 §8.16).
+  bool detach_miab_mt_for_inter_donor(uint16_t bap_addr);
+
+  /// Updates the active F1-C / F1-U IPv4 TNL addresses of an integrated IAB node (e.g., 10.53.3.x -> 10.53.4.y).
+  bool update_node_tnl_ips(uint16_t             bap_addr,
+                           span<const uint32_t> f1c_ips,
+                           span<const uint32_t> f1u_ips);
+
   /// Adds or updates an additional BH link (e.g. dual-parent / diamond topology). Returns true if topology changed.
   bool add_or_update_bh_link(const iab_bh_link& link);
 

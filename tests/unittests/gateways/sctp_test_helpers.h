@@ -61,6 +61,13 @@ public:
     }
     sub_map[fd].handle_receive();
   }
+  void handle_error(int fd, error_code code = error_code::error)
+  {
+    if (not is_socket_registered(fd)) {
+      return;
+    }
+    sub_map[fd].handle_error(code);
+  }
   bool accept_next_fd = true;
 
 private:

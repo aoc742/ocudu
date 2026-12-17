@@ -12,8 +12,10 @@
 #include "ocudu/ran/gnb_id.h"
 #include "ocudu/ran/inter_cu_handover_messages.h"
 #include "ocudu/ran/pci.h"
+#include "ocudu/support/async/async_no_op_task.h"
 #include "ocudu/support/async/async_task.h"
 #include "ocudu/xnap/xnap_handover.h"
+#include "ocudu/xnap/xnap_iab_migration.h"
 #include "ocudu/xnap/xnap_ue_context_retrieval.h"
 
 namespace ocudu::ocucp {
@@ -91,6 +93,30 @@ public:
   /// UE that arrived at this node from the peer that still holds it.
   virtual async_task<xnap_retrieve_ue_context_response>
   handle_retrieve_ue_context_required(const xnap_retrieve_ue_context_request& request) = 0;
+
+  /// \brief Initiates XnAP Proc 44 IABTransportMigrationManagement (TS 38.423).
+  virtual async_task<xnap_iab_transport_migration_management_response>
+  handle_iab_transport_migration_management(const xnap_iab_transport_migration_management_request& req)
+  {
+    (void)req;
+    return launch_no_op_task(xnap_iab_transport_migration_management_response{});
+  }
+
+  /// \brief Initiates XnAP Proc 45 IABTransportMigrationModification (TS 38.423).
+  virtual async_task<xnap_iab_transport_migration_modification_response>
+  handle_iab_transport_migration_modification(const xnap_iab_transport_migration_modification_request& req)
+  {
+    (void)req;
+    return launch_no_op_task(xnap_iab_transport_migration_modification_response{});
+  }
+
+  /// \brief Initiates XnAP Proc 46 IABResourceCoordination (TS 38.423).
+  virtual async_task<xnap_iab_resource_coordination_response>
+  handle_iab_resource_coordination(const xnap_iab_resource_coordination_request& req)
+  {
+    (void)req;
+    return launch_no_op_task(xnap_iab_resource_coordination_response{});
+  }
 };
 
 /// This interface for the CU-CP to stop an XNAP instance.
@@ -177,6 +203,30 @@ public:
   /// \returns The UE context to transfer, or a failed response carrying the rejection cause.
   virtual async_task<xnap_retrieve_ue_context_response>
   on_xnap_retrieve_ue_context_request(const xnap_retrieve_ue_context_request& request) = 0;
+
+  /// \brief Notify CU-CP about XnAP Proc 44 IABTransportMigrationManagementRequest (TS 38.423).
+  virtual async_task<xnap_iab_transport_migration_management_response>
+  on_iab_transport_migration_management_request(const xnap_iab_transport_migration_management_request& req)
+  {
+    (void)req;
+    return launch_no_op_task(xnap_iab_transport_migration_management_response{});
+  }
+
+  /// \brief Notify CU-CP about XnAP Proc 45 IABTransportMigrationModificationRequest (TS 38.423).
+  virtual async_task<xnap_iab_transport_migration_modification_response>
+  on_iab_transport_migration_modification_request(const xnap_iab_transport_migration_modification_request& req)
+  {
+    (void)req;
+    return launch_no_op_task(xnap_iab_transport_migration_modification_response{});
+  }
+
+  /// \brief Notify CU-CP about XnAP Proc 46 IABResourceCoordinationRequest (TS 38.423).
+  virtual async_task<xnap_iab_resource_coordination_response>
+  on_iab_resource_coordination_request(const xnap_iab_resource_coordination_request& req)
+  {
+    (void)req;
+    return launch_no_op_task(xnap_iab_resource_coordination_response{});
+  }
 };
 
 /// Combined entry point for the XNAP object.
@@ -202,6 +252,9 @@ public:
   /// \brief Check if the connected Xn-C peer serves a NR cell with the given PCI.
   /// \remark The served cell list is only known once the XN setup procedure has completed with the peer.
   virtual bool has_peer_pci(pci_t peer_pci) const = 0;
+
+  /// \brief Return the served cells advertised by the connected Xn-C peer (if XnSetup completed).
+  virtual std::vector<cu_cp_served_cell_info> get_peer_served_cells() const { return {}; }
 };
 
 } // namespace ocudu::ocucp

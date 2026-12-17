@@ -131,6 +131,30 @@ public:
     return std::make_unique<f1c_to_sctp_pdu_notifier>(std::move(sctp_sender), pcap_writer, logger);
   }
 
+  bool migrate_local_address(const std::string& new_ip) override
+  {
+    if (sctp_gateway != nullptr) {
+      sctp_params.bind_addresses = {new_ip};
+      return sctp_gateway->migrate_local_address(new_ip);
+    }
+    return false;
+  }
+
+  void set_local_bind_addresses(std::vector<std::string> bind_addrs) override
+  {
+    sctp_params.bind_addresses = bind_addrs;
+    if (sctp_gateway != nullptr) {
+      sctp_gateway->set_local_bind_addresses(std::move(bind_addrs));
+    }
+  }
+
+  void set_abort_on_close(bool enable) override
+  {
+    if (sctp_gateway != nullptr) {
+      sctp_gateway->set_abort_on_close(enable);
+    }
+  }
+
 private:
   dlt_pcap&                            pcap_writer;
   io_broker&                           broker;

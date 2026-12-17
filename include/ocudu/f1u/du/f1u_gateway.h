@@ -64,6 +64,9 @@ public:
                                                                   task_executor& ue_executor) = 0;
 
   virtual expected<std::string> get_du_bind_address(gnb_du_id_t gnb_du_id) const = 0;
+
+  /// Dynamically update the F1-U bind/external IPv4 address used for UL GTP-U packets (mIAB inter-donor migration).
+  virtual void update_du_bind_address(const std::string& new_ip) { (void)new_ip; }
 };
 
 /// This class will be used to provide the interfaces to

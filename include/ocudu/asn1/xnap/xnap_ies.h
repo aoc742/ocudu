@@ -9086,7 +9086,10 @@ using iab_tnl_address_request_ext_ies_container = protocol_ext_container_empty_l
 
 // IAB-TNL-Address-Request ::= SEQUENCE
 struct iab_tnl_address_request_s {
-  bool                                      ie_exts_present = false;
+  bool                                      iab_ip_v4_addresses_requested_present = false;
+  bool                                      iab_ip_v6_request_type_present        = false;
+  bool                                      iab_tnl_address_to_rem_list_present   = false;
+  bool                                      ie_exts_present                       = false;
   iab_tnl_addresses_requested_s             iab_ip_v4_addresses_requested;
   iab_ip_v6_request_type_c                  iab_ip_v6_request_type;
   iab_tnl_address_to_rem_list_l             iab_tnl_address_to_rem_list;

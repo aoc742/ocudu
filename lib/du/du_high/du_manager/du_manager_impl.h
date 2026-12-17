@@ -39,6 +39,7 @@ public:
   du_manager_mac_event_handler& get_mac_event_handler() override { return *this; }
   void                          handle_ul_ccch_indication(const ul_ccch_indication_message& msg) override;
   void                          handle_crnti_ce_indication(const ul_crnti_ce_indication_message& msg) override;
+  void handle_iab_pre_bsr_trigger(uint8_t lcg_id, uint32_t buffer_bytes, bool is_extended_lcg) override;
 
   // Task scheduling interface.
   du_manager_f1ap_event_handler& get_f1ap_event_handler() override { return *this; }
@@ -99,8 +100,16 @@ public:
   async_task<f1ap_iab_up_configuration_update_response>
   handle_iab_up_configuration_update(const f1ap_iab_up_configuration_update_request& request) override;
 
+  async_task<f1ap_gnb_du_resource_config_response>
+  handle_gnb_du_resource_configuration(const f1ap_gnb_du_resource_config_request& request) override;
+
+  void on_miab_f1_setup_triggering(const f1ap_miab_f1_setup_triggering& msg) override;
+
   du_iab_manager* get_iab_manager() noexcept { return iab_mng.get(); }
   du_ue_manager&  get_ue_manager() noexcept { return ue_mng; }
+
+  /// Forward an IAB TDD H/S/NA + DCI 2_5 update into MAC scheduler for active cells.
+  void handle_iab_hsna_scheduler_update(const sched_cell_iab_hsna_update& update);
 
 private:
   std::unordered_set<uint8_t> allocated_iab_tnl_host_octets;

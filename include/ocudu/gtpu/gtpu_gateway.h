@@ -47,6 +47,9 @@ public:
   /// Thread-safe: it may be called from any execution context while the session transmits and receives.
   /// \return The counters of the socket, or std::nullopt if the session has no UDP socket, e.g. a local connection.
   virtual std::optional<udp_socket_metrics> get_metrics() const = 0;
+
+  /// Dynamically update the external/source IPv4 address used by the underlying UDP socket.
+  virtual void update_ext_bind_addr(const std::string& new_ip) { (void)new_ip; }
 };
 
 /// \brief Collects the traffic counters of the UDP sockets of the given sessions.

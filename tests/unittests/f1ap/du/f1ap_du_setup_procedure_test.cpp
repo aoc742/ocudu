@@ -161,3 +161,87 @@ TEST_F(f1ap_du_test, when_timeout_then_du_not_connected)
   lazy_task_launcher<void> sctp_disconnect_launcher(sctp_disconnect);
   this->tick(); // f1ap_du_connection_handler::rx_path_disconnected flag is set by defered event, tick to let it finish
 }
+
+/// Test controlled F1-C TNL migration keeps UE TX references valid, buffers UL PDUs across disconnect/reconnect,
+/// sends F1SetupRequest before flushing buffered UL PDUs, and delivers post-migration UL PDUs.
+TEST_F(f1ap_du_test, controlled_f1c_migration_preserves_ue_and_buffers_ul_pdus_across_rebind)
+{
+  run_f1_setup_procedure();
+
+  ue_test_context* ue = run_f1ap_ue_create(du_ue_index_t{0});
+  ASSERT_NE(ue, nullptr);
+  ASSERT_NE(ue->f1c_bearers[srb_id_to_uint(srb_id_t::srb0)].bearer, nullptr);
+  ASSERT_NE(ue->f1c_bearers[srb_id_to_uint(srb_id_t::srb1)].bearer, nullptr);
+
+  // Trigger InitialULRRCMessageTransfer on SRB0 to obtain the allocated gNB-DU-UE-F1AP-ID.
+  f1c_gw.clear_tx_pdus();
+  ue->f1c_bearers[srb_id_to_uint(srb_id_t::srb0)].bearer->handle_sdu(
+      byte_buffer_chain::create(byte_buffer::create({0x01, 0x02}).value()).value());
+  std::optional<f1ap_message> init_ul = f1c_gw.pop_tx_pdu();
+  ASSERT_TRUE(init_ul.has_value());
+  ASSERT_EQ(init_ul->pdu.init_msg().value.type().value,
+            asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::init_ul_rrc_msg_transfer);
+  const gnb_du_ue_f1ap_id_t du_ue_id =
+      int_to_gnb_du_ue_f1ap_id(init_ul->pdu.init_msg().value.init_ul_rrc_msg_transfer()->gnb_du_ue_f1ap_id);
+  ue->gnb_du_ue_f1ap_id = du_ue_id;
+
+  // Assign gNB-CU-UE-F1AP-ID via DL RRC Message Transfer.
+  f1ap_message dl_rrc = test_helpers::generate_dl_rrc_message_transfer(
+      du_ue_id, int_to_gnb_cu_ue_f1ap_id(42), srb_id_t::srb1, byte_buffer::create({0x11}).value());
+  f1ap->handle_message(dl_rrc);
+  this->tick();
+
+  // Begin controlled F1-C migration and tear down old SCTP association.
+  f1ap->begin_controlled_f1c_migration();
+  f1ap->set_local_bind_addresses({"10.53.4.10"});
+  async_task<void>         sctp_disconnect = f1ap->disconnect_from_cu_cp();
+  lazy_task_launcher<void> sctp_disconnect_launcher(sctp_disconnect);
+  this->tick();
+  ASSERT_TRUE(sctp_disconnect.ready());
+  f1c_gw.clear_tx_pdus();
+
+  // Existing UE sends a UL RRC PDU while F1-C is disconnected -> must be buffered, not dropped or sent yet.
+  ue->f1c_bearers[srb_id_to_uint(srb_id_t::srb1)].bearer->handle_sdu(
+      byte_buffer_chain::create(byte_buffer::create({0xaa, 0xbb}).value()).value());
+  this->tick();
+  EXPECT_EQ(f1c_gw.pop_tx_pdu(), std::nullopt);
+
+  // Reconnect on new bind IP and execute F1SetupRequest/Response.
+  ASSERT_TRUE(f1ap->connect_to_cu_cp());
+  f1_setup_request_message            req_msg = generate_f1_setup_request_message();
+  async_task<f1_setup_result>         t       = f1ap->handle_f1_setup_request(req_msg);
+  lazy_task_launcher<f1_setup_result> t_launcher(t);
+
+  // Only F1SetupRequest should be transmitted before F1SetupResponse completes.
+  std::optional<f1ap_message> first_tx = f1c_gw.pop_tx_pdu();
+  ASSERT_TRUE(first_tx.has_value());
+  ASSERT_EQ(first_tx->pdu.type().value, asn1::f1ap::f1ap_pdu_c::types_opts::init_msg);
+  ASSERT_EQ(first_tx->pdu.init_msg().value.type().value,
+            asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::f1_setup_request);
+  EXPECT_EQ(f1c_gw.pop_tx_pdu(), std::nullopt);
+
+  f1ap->handle_message(test_helpers::generate_f1_setup_response(*first_tx));
+  ASSERT_TRUE(t.ready());
+  ASSERT_TRUE(t.get().has_value());
+
+  // Ending controlled migration flushes the buffered ULRRCMessageTransfer PDU on the rebound connection.
+  f1ap->end_controlled_f1c_migration();
+  std::optional<f1ap_message> flushed_tx = f1c_gw.pop_tx_pdu();
+  ASSERT_TRUE(flushed_tx.has_value());
+  ASSERT_EQ(flushed_tx->pdu.type().value, asn1::f1ap::f1ap_pdu_c::types_opts::init_msg);
+  EXPECT_EQ(flushed_tx->pdu.init_msg().value.type().value,
+            asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::ul_rrc_msg_transfer);
+
+  // Subsequent UL RRC PDUs from the SAME pre-existing UE continue using the rebound notifier seamlessly.
+  ue->f1c_bearers[srb_id_to_uint(srb_id_t::srb1)].bearer->handle_sdu(
+      byte_buffer_chain::create(byte_buffer::create({0xcc, 0xdd}).value()).value());
+  this->tick();
+  std::optional<f1ap_message> live_tx = f1c_gw.pop_tx_pdu();
+  ASSERT_TRUE(live_tx.has_value());
+  EXPECT_EQ(live_tx->pdu.init_msg().value.type().value,
+            asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::ul_rrc_msg_transfer);
+
+  async_task<void>         cleanup = f1ap->disconnect_from_cu_cp();
+  lazy_task_launcher<void> cleanup_launcher(cleanup);
+  this->tick();
+}

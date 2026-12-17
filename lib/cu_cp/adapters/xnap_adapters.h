@@ -102,6 +102,27 @@ public:
     return cu_cp_handler->handle_xnap_retrieve_ue_context_request(request);
   }
 
+  async_task<xnap_iab_transport_migration_management_response>
+  on_iab_transport_migration_management_request(const xnap_iab_transport_migration_management_request& req) override
+  {
+    ocudu_assert(cu_cp_handler != nullptr, "CU-CP XNAP handler must not be nullptr");
+    return cu_cp_handler->handle_xnap_iab_transport_migration_management_request(req);
+  }
+
+  async_task<xnap_iab_transport_migration_modification_response> on_iab_transport_migration_modification_request(
+      const xnap_iab_transport_migration_modification_request& req) override
+  {
+    ocudu_assert(cu_cp_handler != nullptr, "CU-CP XNAP handler must not be nullptr");
+    return cu_cp_handler->handle_xnap_iab_transport_migration_modification_request(req);
+  }
+
+  async_task<xnap_iab_resource_coordination_response>
+  on_iab_resource_coordination_request(const xnap_iab_resource_coordination_request& req) override
+  {
+    ocudu_assert(cu_cp_handler != nullptr, "CU-CP XNAP handler must not be nullptr");
+    return cu_cp_handler->handle_xnap_iab_resource_coordination_request(req);
+  }
+
 private:
   cu_cp_xnap_handler* cu_cp_handler = nullptr;
   xnc_peer_index_t    xnc_index     = xnc_peer_index_t::invalid;

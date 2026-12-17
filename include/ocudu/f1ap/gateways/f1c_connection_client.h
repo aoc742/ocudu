@@ -7,6 +7,8 @@
 
 #include "ocudu/f1ap/f1ap_message_notifier.h"
 #include <memory>
+#include <string>
+#include <vector>
 
 namespace ocudu {
 namespace odu {
@@ -23,6 +25,19 @@ public:
   /// \return Notifier that the DU can use to send F1AP Tx PDUs to the CU-CP it connected to.
   virtual std::unique_ptr<f1ap_message_notifier>
   handle_du_connection_request(std::unique_ptr<f1ap_message_notifier> du_rx_pdu_notifier) = 0;
+
+  /// Migrate active F1-C SCTP association to a new local IP via RFC 5061 ADDIP.
+  virtual bool migrate_local_address(const std::string& new_ip)
+  {
+    (void)new_ip;
+    return false;
+  }
+
+  /// Update local bind addresses used on reconnect.
+  virtual void set_local_bind_addresses(std::vector<std::string> bind_addrs) { (void)bind_addrs; }
+
+  /// Configure whether closing the active F1-C TNL association aborts immediately instead of graceful SHUTDOWN.
+  virtual void set_abort_on_close(bool enable) { (void)enable; }
 };
 
 } // namespace odu

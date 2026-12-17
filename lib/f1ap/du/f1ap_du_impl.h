@@ -58,6 +58,19 @@ public:
 
   void handle_miab_f1_setup_outcome_notification(const f1ap_miab_f1_setup_outcome_notification& msg) override;
 
+  bool migrate_local_address(const std::string& new_ip) override
+  {
+    return connection_handler.migrate_local_address(new_ip);
+  }
+
+  void set_local_bind_addresses(std::vector<std::string> bind_addrs) override
+  {
+    connection_handler.set_local_bind_addresses(std::move(bind_addrs));
+  }
+
+  void begin_controlled_f1c_migration() override;
+  void end_controlled_f1c_migration() override;
+
   // F1AP RRC Message Transfer Procedure functions as per TS 38.473, Section 8.4.
   void handle_rrc_delivery_report(const f1ap_rrc_delivery_report_msg& report) override {}
 
@@ -93,6 +106,7 @@ public:
 
 private:
   class tx_pdu_notifier_with_logging;
+  class swappable_tx_pdu_notifier;
 
   /// \brief Notify the DU about the reception of an initiating message.
   /// \param[in] msg The received initiating message.
@@ -164,6 +178,7 @@ private:
   void handle_iab_up_cfg_upd_request(const asn1::f1ap::iab_up_cfg_upd_request_s& msg);
   void handle_miab_f1_setup_trigger(const asn1::f1ap::miabf1_setup_trigger_s& msg);
   void handle_miab_f1_setup_outcome_notif(const asn1::f1ap::miabf1_setup_outcome_notif_s& msg);
+  void handle_gnb_du_res_cfg(const asn1::f1ap::gnb_du_res_cfg_s& msg);
 
   /// \brief Log F1AP PDU.
   void log_pdu(bool is_rx, const f1ap_message& pdu);
@@ -192,7 +207,7 @@ private:
 
   std::unique_ptr<f1ap_event_manager> events;
 
-  std::unique_ptr<f1ap_message_notifier> tx_pdu_notifier;
+  std::unique_ptr<swappable_tx_pdu_notifier> tx_pdu_notifier;
 
   std::unique_ptr<f1ap_du_ref_time_info_report_procedure> ref_time_proc;
 

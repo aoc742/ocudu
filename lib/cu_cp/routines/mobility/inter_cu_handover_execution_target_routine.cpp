@@ -18,7 +18,7 @@ using namespace ocucp;
 inter_cu_handover_execution_target_routine::inter_cu_handover_execution_target_routine(
     cu_cp_ue*                                                    ue_,
     const std::optional<xnap_handover_target_execution_context>& xnap_ho_target_execution_ctxt_,
-    e1ap_bearer_context_manager&                                 e1ap_,
+    e1ap_bearer_context_manager*                                 e1ap_,
     ngap_interface&                                              ngap_,
     xnap_interface*                                              xnap_,
     f1ap_ue_context_manager&                                     f1ap_,
@@ -116,11 +116,13 @@ void inter_cu_handover_execution_target_routine::operator()(coro_context<async_t
     }
 
     // Inform CU-UP of new UL NG-U tunnel endpoints and any PDU sessions released by the AMF.
-    fill_e1ap_bearer_context_tunnel_update_request(std::get<cu_cp_path_switch_request_ack>(path_switch_response));
-    if (!tunnel_context_modification_request.ng_ran_bearer_context_mod_request->pdu_session_res_to_modify_list
-             .empty() ||
-        !tunnel_context_modification_request.ng_ran_bearer_context_mod_request->pdu_session_res_to_rem_list.empty()) {
-      CORO_AWAIT(e1ap.handle_bearer_context_modification_request(tunnel_context_modification_request));
+    if (e1ap != nullptr) {
+      fill_e1ap_bearer_context_tunnel_update_request(std::get<cu_cp_path_switch_request_ack>(path_switch_response));
+      if (!tunnel_context_modification_request.ng_ran_bearer_context_mod_request->pdu_session_res_to_modify_list
+               .empty() ||
+          !tunnel_context_modification_request.ng_ran_bearer_context_mod_request->pdu_session_res_to_rem_list.empty()) {
+        CORO_AWAIT(e1ap->handle_bearer_context_modification_request(tunnel_context_modification_request));
+      }
     }
 
     // Request for the release of the UE Context at the source CU-CP.
@@ -156,8 +158,10 @@ std::vector<async_task<bool>> inter_cu_handover_execution_target_routine::build_
       }
 
       // Inform CU-UP of the current PDCP state.
-      fill_e1ap_bearer_context_modification_request(ue->get_ue_index());
-      CORO_AWAIT(e1ap.handle_bearer_context_modification_request(bearer_context_modification_request));
+      if (e1ap != nullptr and not ue->get_up_resource_manager().get_pdu_sessions().empty()) {
+        fill_e1ap_bearer_context_modification_request(ue->get_ue_index());
+        CORO_AWAIT(e1ap->handle_bearer_context_modification_request(bearer_context_modification_request));
+      }
 
       CORO_RETURN(true);
     }));
@@ -171,8 +175,10 @@ std::vector<async_task<bool>> inter_cu_handover_execution_target_routine::build_
       }
 
       // Inform CU-UP of the current PDCP state.
-      fill_e1ap_bearer_context_modification_request(ue->get_ue_index());
-      CORO_AWAIT(e1ap.handle_bearer_context_modification_request(bearer_context_modification_request));
+      if (e1ap != nullptr and not ue->get_up_resource_manager().get_pdu_sessions().empty()) {
+        fill_e1ap_bearer_context_modification_request(ue->get_ue_index());
+        CORO_AWAIT(e1ap->handle_bearer_context_modification_request(bearer_context_modification_request));
+      }
 
       CORO_RETURN(true);
     }));

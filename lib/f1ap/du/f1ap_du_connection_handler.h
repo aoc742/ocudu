@@ -36,6 +36,18 @@ public:
   /// \brief Check if the connection is active.
   [[nodiscard]] bool is_connected() const { return connected_flag; }
 
+  bool migrate_local_address(const std::string& new_ip)
+  {
+    return f1c_client_handler.migrate_local_address(new_ip);
+  }
+
+  void set_local_bind_addresses(std::vector<std::string> bind_addrs)
+  {
+    f1c_client_handler.set_local_bind_addresses(std::move(bind_addrs));
+  }
+
+  void set_abort_on_close(bool enable) { f1c_client_handler.set_abort_on_close(enable); }
+
 private:
   // Called by the F1-C GW when the F1-C TNL association drops.
   void handle_connection_loss();

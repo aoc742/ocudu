@@ -74,6 +74,53 @@ du_manager_impl::du_manager_impl(const du_manager_params& params_) :
   ntn_config_manager(create_du_ntn_configuration_manager(params, *this)),
   controller(proc_ctxt, main_ctrl_loop, ntn_config_manager.get())
 {
+  if (iab_mng != nullptr) {
+    iab_mng->set_hsna_update_handler([this](const sched_cell_iab_hsna_update& upd) {
+      handle_iab_hsna_scheduler_update(upd);
+    });
+    iab_mng->set_tnl_ip_migration_handler([this](const std::string& new_f1c_ip, const std::string& new_f1u_ip) {
+      if (!new_f1u_ip.empty()) {
+        params.f1u.f1u_gw.update_du_bind_address(new_f1u_ip);
+        logger.info("F1-U UDP ext_bind_addr updated to {}", new_f1u_ip);
+      }
+      if (!new_f1c_ip.empty()) {
+        const auto        slash_pos = params.ran.iab.bap_tun_ip_cidr.find('/');
+        const std::string prefix_suffix =
+            (slash_pos != std::string::npos) ? params.ran.iab.bap_tun_ip_cidr.substr(slash_pos) : "/24";
+        params.ran.iab.bap_tun_ip_cidr = new_f1c_ip + prefix_suffix;
+        auto trigger_controlled_rebind = [this](const std::string& target_ip) {
+          if (ctxt.stop_command_received) {
+            ctxt.controlled_f1c_migration = false;
+            ctxt.f1c_rebind_in_progress   = false;
+            ctxt.pending_f1c_rebind_ip.clear();
+            return;
+          }
+          ctxt.controlled_f1c_migration = true;
+          params.f1ap.conn_mng.begin_controlled_f1c_migration();
+          params.f1ap.conn_mng.set_local_bind_addresses({target_ip});
+          if (ctxt.f1c_rebind_in_progress) {
+            ctxt.pending_f1c_rebind_ip = target_ip;
+            logger.info("F1-C rebind already in progress; coalescing local address update {}", target_ip);
+            return;
+          }
+          ctxt.f1c_rebind_in_progress = true;
+          ctxt.pending_f1c_rebind_ip.clear();
+          schedule_async_task(params.f1ap.conn_mng.disconnect_from_cu_cp());
+          logger.info("F1-C SCTP migrated local address to {}", target_ip);
+          schedule_async_task(launch_async<f1c_disconnection_handling_procedure>(proc_ctxt));
+        };
+        if (params.ran.iab.role == du_iab_role::miab_du) {
+          logger.info("miab-du triggering controlled F1-C TNL rebind to {}", new_f1c_ip);
+          trigger_controlled_rebind(new_f1c_ip);
+        } else if (!params.f1ap.conn_mng.migrate_local_address(new_f1c_ip)) {
+          logger.info("F1-C ADDIP unavailable; falling back to controlled F1-C rebind to {}", new_f1c_ip);
+          trigger_controlled_rebind(new_f1c_ip);
+        } else {
+          logger.info("F1-C SCTP migrated local address to {}", new_f1c_ip);
+        }
+      }
+    });
+  }
 }
 
 void du_manager_impl::handle_ul_ccch_indication(const ul_ccch_indication_message& msg)
@@ -109,14 +156,48 @@ void du_manager_impl::handle_crnti_ce_indication(const ul_crnti_ce_indication_me
         const auto target_cgi = cell_mng.get_cell_cfg(msg.cell_index).nr_cgi;
         params.f1ap.ue_mng.handle_access_success({msg.ue_index, target_cgi});
       })) {
-    logger.warning("cell={} ue={}: Discarding C-RNTI CE indication. Cause: DU manager task queue is full",
-                   msg.cell_index,
-                   msg.ue_index);
+    logger.warning("Discarding C-RNTI CE indication. Cause: DU manager task queue is full");
+  }
+}
+
+void du_manager_impl::handle_iab_pre_bsr_trigger(uint8_t lcg_id, uint32_t buffer_bytes, bool is_extended_lcg)
+{
+  ue_mng.handle_child_ul_bsr_trigger(lcg_id, buffer_bytes, is_extended_lcg);
+}
+
+void du_manager_impl::handle_iab_hsna_scheduler_update(const sched_cell_iab_hsna_update& update)
+{
+  auto apply_for_cell = [this, update](du_cell_index_t cell_idx) {
+    if (!cell_mng.has_cell(cell_idx)) {
+      return;
+    }
+    sched_cell_iab_hsna_update cell_upd = update;
+    cell_upd.cell_index                 = cell_idx;
+    cell_res_alloc.update_iab_hsna_config(cell_upd);
+    mac_cell_reconfig_request mac_req{};
+    mac_req.iab_hsna_update = std::move(cell_upd);
+    main_ctrl_loop.schedule([this, cell_idx, mac_req = std::move(mac_req)](coro_context<async_task<void>>& ctx) mutable {
+      CORO_BEGIN(ctx);
+      CORO_AWAIT(params.mac.mgr.get_cell_manager().get_cell_controller(cell_idx).reconfigure(mac_req));
+      CORO_RETURN();
+    });
+  };
+
+  if (update.cell_index != INVALID_DU_CELL_INDEX) {
+    apply_for_cell(update.cell_index);
+    return;
+  }
+  for (unsigned i = 0; i < cell_mng.nof_cells(); ++i) {
+    apply_for_cell(to_du_cell_index(i));
   }
 }
 
 void du_manager_impl::handle_f1c_connection_loss()
 {
+  if (ctxt.f1c_rebind_in_progress) {
+    logger.debug("Skipping duplicate F1-C disconnection handler while controlled F1-C rebind is active");
+    return;
+  }
   schedule_async_task(launch_async<f1c_disconnection_handling_procedure>(proc_ctxt));
 }
 
@@ -133,7 +214,7 @@ async_task<void> du_manager_impl::handle_f1_reset_request(const std::vector<du_u
 async_task<gnbcu_config_update_response>
 du_manager_impl::handle_cu_context_update_request(const gnbcu_config_update_request& request)
 {
-  return launch_async<cu_configuration_procedure>(request, cell_mng, ue_mng, params, metrics);
+  return launch_async<cu_configuration_procedure>(request, cell_mng, ue_mng, params, metrics, iab_mng.get());
 }
 
 async_task<f1ap_ue_context_creation_response>
@@ -307,7 +388,7 @@ du_manager_impl::handle_iab_tnl_address_allocation(const f1ap_iab_tnl_address_re
     resp.cause   = f1ap_cause_transport_t::transport_res_unavailable;
   };
 
-  auto alloc_ipv4 = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+  auto alloc_ipv4 = [&](uint16_t count, std::optional<f1ap_iab_tnl_address_usage> usage) {
     for (uint16_t i = 0; i != count; ++i) {
       std::optional<uint8_t> chosen;
       for (unsigned attempt = 0; attempt < 240U; ++attempt) {
@@ -334,7 +415,7 @@ du_manager_impl::handle_iab_tnl_address_allocation(const f1ap_iab_tnl_address_re
     return true;
   };
 
-  auto alloc_ipv6 = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+  auto alloc_ipv6 = [&](uint16_t count, std::optional<f1ap_iab_tnl_address_usage> usage) {
     for (uint16_t i = 0; i != count; ++i) {
       std::optional<uint8_t> chosen;
       for (unsigned attempt = 0; attempt < 240U; ++attempt) {
@@ -361,7 +442,7 @@ du_manager_impl::handle_iab_tnl_address_allocation(const f1ap_iab_tnl_address_re
     return true;
   };
 
-  auto alloc_ipv6_prefix = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+  auto alloc_ipv6_prefix = [&](uint16_t count, std::optional<f1ap_iab_tnl_address_usage> usage) {
     for (uint16_t i = 0; i != count; ++i) {
       std::optional<uint8_t> chosen;
       for (unsigned attempt = 0; attempt < 240U; ++attempt) {
@@ -390,7 +471,7 @@ du_manager_impl::handle_iab_tnl_address_allocation(const f1ap_iab_tnl_address_re
 
   if (request.ipv4_addresses_requested.has_value()) {
     const auto& req = *request.ipv4_addresses_requested;
-    if ((req.all_traffic.has_value() and not alloc_ipv4(*req.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) or
+    if ((req.all_traffic.has_value() and not alloc_ipv4(*req.all_traffic, std::nullopt)) or
         (req.f1_c.has_value() and not alloc_ipv4(*req.f1_c, f1ap_iab_tnl_address_usage::f1_c)) or
         (req.f1_u.has_value() and not alloc_ipv4(*req.f1_u, f1ap_iab_tnl_address_usage::f1_u)) or
         (req.non_f1.has_value() and not alloc_ipv4(*req.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
@@ -400,7 +481,7 @@ du_manager_impl::handle_iab_tnl_address_allocation(const f1ap_iab_tnl_address_re
   }
   if (request.ipv6_addresses_requested.has_value()) {
     const auto& req = *request.ipv6_addresses_requested;
-    if ((req.all_traffic.has_value() and not alloc_ipv6(*req.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) or
+    if ((req.all_traffic.has_value() and not alloc_ipv6(*req.all_traffic, std::nullopt)) or
         (req.f1_c.has_value() and not alloc_ipv6(*req.f1_c, f1ap_iab_tnl_address_usage::f1_c)) or
         (req.f1_u.has_value() and not alloc_ipv6(*req.f1_u, f1ap_iab_tnl_address_usage::f1_u)) or
         (req.non_f1.has_value() and not alloc_ipv6(*req.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
@@ -410,7 +491,7 @@ du_manager_impl::handle_iab_tnl_address_allocation(const f1ap_iab_tnl_address_re
   }
   if (request.ipv6_prefixes_requested.has_value()) {
     const auto& req = *request.ipv6_prefixes_requested;
-    if ((req.all_traffic.has_value() and not alloc_ipv6_prefix(*req.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) or
+    if ((req.all_traffic.has_value() and not alloc_ipv6_prefix(*req.all_traffic, std::nullopt)) or
         (req.f1_c.has_value() and not alloc_ipv6_prefix(*req.f1_c, f1ap_iab_tnl_address_usage::f1_c)) or
         (req.f1_u.has_value() and not alloc_ipv6_prefix(*req.f1_u, f1ap_iab_tnl_address_usage::f1_u)) or
         (req.non_f1.has_value() and not alloc_ipv6_prefix(*req.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
@@ -438,4 +519,106 @@ du_manager_impl::handle_iab_up_configuration_update(const f1ap_iab_up_configurat
     return launch_no_op_task(f1ap_iab_up_configuration_update_response{false, {}, cause_misc_t::unspecified});
   }
   return launch_no_op_task(iab_mng->handle_iab_up_configuration_update(request));
+}
+
+async_task<f1ap_gnb_du_resource_config_response>
+du_manager_impl::handle_gnb_du_resource_configuration(const f1ap_gnb_du_resource_config_request& request)
+{
+  auto map_hsna_res = [](f1ap_hsna_resource_type r) -> iab_hsna_resource_type {
+    switch (r) {
+      case f1ap_hsna_resource_type::soft:
+        return iab_hsna_resource_type::soft;
+      case f1ap_hsna_resource_type::not_available:
+        return iab_hsna_resource_type::not_available;
+      case f1ap_hsna_resource_type::hard:
+      default:
+        return iab_hsna_resource_type::hard;
+    }
+  };
+  auto period_slots_from_cfg = [](f1ap_hsna_tx_periodicity p, uint16_t scs_khz) -> uint32_t {
+    const uint32_t scs_factor = std::max<uint32_t>(1U, scs_khz / 15U);
+    switch (p) {
+      case f1ap_hsna_tx_periodicity::ms0p5:
+        return std::max<uint32_t>(1U, scs_factor / 2U);
+      case f1ap_hsna_tx_periodicity::ms0p625:
+        return std::max<uint32_t>(1U, (5U * scs_factor) / 8U);
+      case f1ap_hsna_tx_periodicity::ms1:
+        return 1U * scs_factor;
+      case f1ap_hsna_tx_periodicity::ms1p25:
+        return std::max<uint32_t>(1U, (5U * scs_factor) / 4U);
+      case f1ap_hsna_tx_periodicity::ms2:
+        return 2U * scs_factor;
+      case f1ap_hsna_tx_periodicity::ms2p5:
+        return std::max<uint32_t>(1U, (5U * scs_factor) / 2U);
+      case f1ap_hsna_tx_periodicity::ms5:
+        return 5U * scs_factor;
+      case f1ap_hsna_tx_periodicity::ms10:
+        return 10U * scs_factor;
+      case f1ap_hsna_tx_periodicity::ms20:
+        return 20U * scs_factor;
+      case f1ap_hsna_tx_periodicity::ms40:
+        return 40U * scs_factor;
+      case f1ap_hsna_tx_periodicity::ms80:
+        return 80U * scs_factor;
+      case f1ap_hsna_tx_periodicity::ms160:
+        return 160U * scs_factor;
+    }
+    return 10U * scs_factor;
+  };
+
+  for (const auto& cell_cfg : request.cells_to_be_updated_list) {
+    const du_cell_index_t cell_index = cell_mng.get_cell_index(cell_cfg.nr_cgi);
+    if (cell_index == INVALID_DU_CELL_INDEX) {
+      logger.warning("F1AP GNBDUResourceConfiguration: unknown CGI nci={} in cell update",
+                     cell_cfg.nr_cgi.nci.value());
+      return launch_no_op_task(f1ap_gnb_du_resource_config_response{false, cause_misc_t::unspecified});
+    }
+
+    sched_cell_iab_hsna_update upd{};
+    upd.cell_index                  = cell_index;
+    upd.enabled                     = not cell_cfg.hsna_slot_cfg_list.empty();
+    upd.enforce_strict_soft_dci_2_5 = params.ran.iab.enforce_strict_soft_dci_2_5;
+    upd.period_slots                = period_slots_from_cfg(cell_cfg.hsna_tx_periodicity, cell_cfg.subcarrier_spacing_khz);
+    upd.dci_2_5_cfg.enabled         = params.ran.iab.dci_2_5_enabled && upd.enabled;
+    upd.dci_2_5_cfg.ai_rnti         = to_rnti(params.ran.iab.ai_rnti);
+    upd.dci_2_5_cfg.payload_size_bits = params.ran.iab.dci_2_5_payload_size_bits;
+    upd.dci_2_5_cfg.period_slots    = params.ran.iab.dci_2_5_period_slots;
+    upd.dci_2_5_cfg.active_ai_index = params.ran.iab.dci_2_5_active_ai_index;
+    upd.slots.reserve(cell_cfg.hsna_slot_cfg_list.size());
+    for (const auto& slot : cell_cfg.hsna_slot_cfg_list) {
+      iab_hsna_slot_config sc{};
+      sc.dl   = slot.dl.has_value() ? map_hsna_res(*slot.dl) : iab_hsna_resource_type::hard;
+      sc.ul   = slot.ul.has_value() ? map_hsna_res(*slot.ul) : iab_hsna_resource_type::hard;
+      sc.flex = slot.flexible.has_value() ? map_hsna_res(*slot.flexible) : iab_hsna_resource_type::hard;
+      upd.slots.push_back(sc);
+    }
+
+    if (iab_mng != nullptr) {
+      iab_mng->apply_hsna_config_update(std::move(upd));
+    } else {
+      handle_iab_hsna_scheduler_update(upd);
+    }
+  }
+
+  return launch_no_op_task(f1ap_gnb_du_resource_config_response{true, std::nullopt});
+}
+
+void du_manager_impl::on_miab_f1_setup_triggering(const f1ap_miab_f1_setup_triggering& msg)
+{
+  f1ap_miab_f1_setup_outcome_notification notif{};
+  notif.success                            = params.f1ap.conn_mng.is_f1_setup();
+  notif.target_f1_terminating_donor_plmn   = msg.target_plmn;
+  notif.target_f1_terminating_donor_gnb_id = msg.target_gnb_id;
+  for (unsigned i = 0; i < cell_mng.nof_cells(); ++i) {
+    const du_cell_index_t cell_idx = to_du_cell_index(i);
+    if (cell_mng.is_cell_active(cell_idx)) {
+      const auto& cgi = cell_mng.get_cell_cfg(cell_idx).nr_cgi;
+      notif.activated_cells_map_list.push_back(f1ap_activated_cells_map_item{cgi, cgi});
+    }
+  }
+  logger.info("miab-du handling MIABF1SetupTriggering (target_gnb_id={}, active_cells={}, anchored={})",
+              msg.target_gnb_id.id,
+              notif.activated_cells_map_list.size(),
+              notif.success);
+  params.f1ap.conn_mng.handle_miab_f1_setup_outcome_notification(notif);
 }

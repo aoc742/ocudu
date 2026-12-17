@@ -46,6 +46,10 @@ struct xnap_handover_request {
   /// Timeout for the CHO preparation at the target (used to populate cho_time_based_info). Only
   /// relevant when is_conditional_handover is true.
   std::chrono::milliseconds cho_timeout = std::chrono::milliseconds{0};
+  /// Rel-16/18 IAB / mobile-IAB handover IEs (TS 38.423 section 9.1.1.1).
+  bool                iab_node_indication = false;
+  std::optional<bool> iab_authorization_status;
+  std::optional<bool> mobile_iab_authorization_status;
   // TODO: add optional fields.
 };
 
@@ -55,8 +59,9 @@ struct xnap_handover_preparation_response {
   unsigned rrc_transaction_id = 0;
   /// RRC Reconfig message extracted from HO Request Ack.
   byte_buffer packed_rrc_recfg;
-  /// Target XNAP UE ID.
-  peer_xnap_ue_id_t peer_xnap_ue_id = peer_xnap_ue_id_t::invalid;
+  /// Source (local) and Target (peer) XNAP UE IDs.
+  local_xnap_ue_id_t local_xnap_ue_id = local_xnap_ue_id_t::invalid;
+  peer_xnap_ue_id_t  peer_xnap_ue_id  = peer_xnap_ue_id_t::invalid;
 };
 
 struct xnap_handover_target_execution_context {

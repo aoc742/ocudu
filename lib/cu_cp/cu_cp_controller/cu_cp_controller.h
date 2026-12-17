@@ -57,6 +57,9 @@ public:
   /// Gets the XNC connection handler.
   xnc_connection_manager& xnc_connection_handler() { return xnc_mng; }
 
+  /// Gets the DU connection manager.
+  du_connection_manager& du_connection_handler() { return du_mng; }
+
   /// \brief Returns the subset of the given PLMN identifiers for which an AMF is connected.
   std::set<plmn_identity> get_connected_plmns(const std::set<plmn_identity>& plmn_ids);
 

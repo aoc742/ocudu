@@ -58,8 +58,11 @@ struct xnap_ue_context {
   ///
   /// Parallel CHO preparations from one source share the Source NG-RAN node UE XnAP ID, which therefore does not
   /// identify a single context here. Messages that omit the Target NG-RAN node UE XnAP ID but name a candidate cell
-  /// (e.g. a HANDOVER CANCEL, TS 38.423 Section 8.2.3.2) are resolved with this.
+  /// instead are routed to this context when that cell matches.
   std::optional<nr_cell_global_id_t> ho_target_cell;
+
+  /// True when this XNAP UE context belongs to an IAB-MT / mIAB-MT handover.
+  bool is_mobile_iab = false;
 
   xnap_ue_context(cu_cp_ue_index_t        ue_index_,
                   local_xnap_ue_id_t      local_xnap_ue_id_,
