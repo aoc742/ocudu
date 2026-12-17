@@ -201,9 +201,9 @@ TEST_F(du_bh_rlc_bearer_test, bidirectional_bap_data_and_control_bypass_pdcp_and
   bap_entity                   bap_b(cfg_b, rx_b, tx_b, &ctrl_b);
 
   // Configure routing and traffic mapping on BAP A -> BAP B on bh_ch_id=5.
-  ASSERT_TRUE(bap_a.routing_table().add_or_update_route(bap_routing_id_t{bap_address_t{2}, bap_path_id_t{1}},
-                                                        bap_address_t{2}));
-  bap_a.traffic_map().set_default_ul(
+  ASSERT_TRUE(bap_a.add_or_update_route(bap_routing_id_t{bap_address_t{2}, bap_path_id_t{1}},
+                                          bap_address_t{2}));
+  bap_a.set_default_ul(
       bap_routing_id_t{bap_address_t{2}, bap_path_id_t{1}}, bap_address_t{2}, bh_rlc_channel_id_t{5});
   ASSERT_TRUE(bap_a.add_child_peer(bap_address_t{3}));
 

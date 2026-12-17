@@ -568,9 +568,9 @@ TEST_F(du_ue_manager_tester, when_bap_address_set_and_bh_rlc_configured_then_bap
   ASSERT_TRUE(launcher.ready());
   ASSERT_TRUE(launcher.result.value().result);
 
-  ASSERT_TRUE(bap->routing_table().add_or_update_route(bap_routing_id_t{bap_address_t{0x002}, bap_path_id_t{1}},
-                                                       bap_address_t{0x002}));
-  bap->traffic_map().set_default_ul(
+  ASSERT_TRUE(bap->add_or_update_route(bap_routing_id_t{bap_address_t{0x002}, bap_path_id_t{1}},
+                                         bap_address_t{0x002}));
+  bap->set_default_ul(
       bap_routing_id_t{bap_address_t{0x002}, bap_path_id_t{1}}, bap_address_t{0x002}, bh_rlc_channel_id_t{1});
 
   // Transmit an IPv4 SDU via BAP and verify real dispatcher forwards it to UE BH-RLC (pullable via MAC TX builder).

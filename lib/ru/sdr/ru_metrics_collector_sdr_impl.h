@@ -12,6 +12,8 @@
 
 namespace ocudu {
 
+class lower_phy_controller;
+class rf_frontend_blanking_controller;
 class ru_radio_metrics_collector;
 
 /// Metrics collector implementation for the SDR RU.
@@ -19,6 +21,8 @@ class ru_metrics_collector_sdr_impl : public ru_metrics_collector
 {
   ru_radio_metrics_collector&                          radio;
   std::vector<radio_baseband_sector_metrics_collector> sector_metrics_collectors;
+  std::vector<const lower_phy_controller*>             sector_controllers;
+  const rf_frontend_blanking_controller*               blanking_ctrl = nullptr;
 
 public:
   explicit ru_metrics_collector_sdr_impl(ru_radio_metrics_collector& radio_, unsigned nof_sectors) :
@@ -28,6 +32,14 @@ public:
 
   /// Sets the list of baseband metrics per sector collectors.
   span<radio_baseband_sector_metrics_collector> get_baseband_metrics_collector() { return sector_metrics_collectors; }
+
+  /// Registers sector lower-PHY timing telemetry controllers and optional RF blanking controller.
+  void set_sector_timing_sources(std::vector<const lower_phy_controller*> controllers,
+                                 const rf_frontend_blanking_controller*   blanking)
+  {
+    sector_controllers = std::move(controllers);
+    blanking_ctrl      = blanking;
+  }
 
   // See interface for documentation.
   void collect_metrics(ru_metrics& metrics) override;

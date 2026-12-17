@@ -5,8 +5,10 @@
 
 #pragma once
 
+#include "ocudu/adt/span.h"
 #include "ocudu/adt/static_flat_map.h"
 #include "ocudu/bap/bap_types.h"
+#include <atomic>
 #include <optional>
 
 namespace ocudu {
@@ -72,15 +74,24 @@ public:
 
   /// Returns true if any routing entry has an UP next-hop that is not in excluded_peers.
   bool has_any_up_route_excluding(span<const bap_address_t> excluded_peers) const noexcept;
+  bool has_any_up_route_excluding(span<const bap_address_t>        excluded_peers,
+                                  span<const std::atomic<bool>>    link_up_flags) const noexcept;
 
   /// Resolves an incoming BAP Data PDU (TS 38.340 §5.2.1.2 & §5.2.1.2a).
   /// Applies Rel-17 header rewriting first, checks local delivery, checks primary route, and performs
   /// 2-hop loop-free fast rerouting (excluding prior_hop) if the primary link is down or absent.
   bap_route_action_t resolve_rx_pdu(const bap_routing_id_t&      rx_id,
                                     std::optional<bap_address_t> prior_hop = std::nullopt) const noexcept;
+  bap_route_action_t resolve_rx_pdu(const bap_routing_id_t&      rx_id,
+                                    std::optional<bap_address_t> prior_hop,
+                                    span<const std::atomic<bool>> link_up_flags) const noexcept;
 
   /// Resolves an outgoing (locally originated) BAP Data PDU.
   bap_route_action_t resolve_tx_pdu(const bap_routing_id_t& tx_id) const noexcept;
+  bap_route_action_t resolve_tx_pdu(const bap_routing_id_t&     tx_id,
+                                    span<const std::atomic<bool>> link_up_flags) const noexcept;
+
+  static bool is_bh_link_up_atomic(bap_address_t peer_bap_addr, span<const std::atomic<bool>> link_up_flags) noexcept;
 
   size_t num_routes() const noexcept { return routes.size(); }
   size_t num_rewrites() const noexcept { return rewrites.size(); }

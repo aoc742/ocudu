@@ -1264,6 +1264,10 @@ static YAML::Node build_du_high_iab_section(const du_high_unit_iab_config& confi
   node["pre_bsr_enabled"]             = config.pre_bsr_enabled;
   node["guard_symbols_enabled"]       = config.guard_symbols_enabled;
   node["controlled_f1c_migration"]    = config.controlled_f1c_migration;
+  node["clock_sync_source"]           = config.clock_sync_source;
+  node["timing_alignment_mode"]       = config.timing_alignment_mode;
+  node["ipc_rt_priority"]             = config.ipc_rt_priority;
+  node["ipc_cpu_affinity"]            = config.ipc_cpu_affinity;
   return node;
 }
 

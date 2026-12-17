@@ -147,7 +147,7 @@ TEST(bap_entity_test, tx_ip_sdu_and_rx_local_delivery_with_pcap)
   rule.routing_id = bap_routing_id_t{bap_address_t{10}, bap_path_id_t{3}};
   rule.next_hop   = bap_address_t{1};
   rule.egress_ch  = bh_rlc_channel_id_t{5};
-  ASSERT_TRUE(entity.traffic_map().add_ip_mapping(rule));
+  ASSERT_TRUE(entity.add_ip_mapping(rule));
 
   const auto ipv4_bytes = hex_to_bytes("45b8001400010000401100000a3501140a35010b");
   auto       sdu        = byte_buffer::create(ipv4_bytes).value();
@@ -180,16 +180,16 @@ TEST(bap_entity_test, rx_transit_rewrite_and_fast_reroute)
   bap_entity           entity(make_default_cfg(), rx_notif, tx_notif);
 
   // Rel-17 rewrite (20, 1) -> (30, 2)
-  ASSERT_TRUE(entity.routing_table().add_or_update_rewrite(bap_hdr_rewrite_entry_t{
+  ASSERT_TRUE(entity.add_or_update_rewrite(bap_hdr_rewrite_entry_t{
       bap_routing_id_t{bap_address_t{20}, bap_path_id_t{1}}, bap_routing_id_t{bap_address_t{30}, bap_path_id_t{2}}, false}));
   // Routes for dest 30: primary path 2 -> peer 15, backup path 3 -> peer 16.
-  ASSERT_TRUE(entity.routing_table().add_or_update_route(bap_routing_id_t{bap_address_t{30}, bap_path_id_t{2}},
-                                                           bap_address_t{15}));
-  ASSERT_TRUE(entity.routing_table().add_or_update_route(bap_routing_id_t{bap_address_t{30}, bap_path_id_t{3}},
-                                                           bap_address_t{16}));
-  ASSERT_TRUE(entity.transit_map().add_or_update_mapping(
+  ASSERT_TRUE(entity.add_or_update_route(bap_routing_id_t{bap_address_t{30}, bap_path_id_t{2}},
+                                         bap_address_t{15}));
+  ASSERT_TRUE(entity.add_or_update_route(bap_routing_id_t{bap_address_t{30}, bap_path_id_t{3}},
+                                         bap_address_t{16}));
+  ASSERT_TRUE(entity.add_or_update_transit_mapping(
       bap_transit_map_key_t{bap_address_t{1}, bh_rlc_channel_id_t{2}, bap_address_t{15}}, bh_rlc_channel_id_t{101}));
-  ASSERT_TRUE(entity.transit_map().add_or_update_mapping(
+  ASSERT_TRUE(entity.add_or_update_transit_mapping(
       bap_transit_map_key_t{bap_address_t{1}, bh_rlc_channel_id_t{2}, bap_address_t{16}}, bh_rlc_channel_id_t{102}));
 
   // 1. Primary path UP: Rel-17 rewrite to (30, 2) over egress_ch 101.
@@ -205,7 +205,7 @@ TEST(bap_entity_test, rx_transit_rewrite_and_fast_reroute)
   EXPECT_EQ(hdr1->routing_id, (bap_routing_id_t{bap_address_t{30}, bap_path_id_t{2}}));
 
   // 2. Mark peer 15 down -> Rel-17 rewrite + fast reroute to (30, 3) via peer 16 on egress_ch 102.
-  ASSERT_TRUE(entity.routing_table().mark_bh_link_down(bap_address_t{15}));
+  ASSERT_TRUE(entity.mark_bh_link_down(bap_address_t{15}));
   auto pdu2 = byte_buffer::create(std::array<uint8_t, 2>{0xBE, 0xEF}).value();
   ASSERT_TRUE(prepend_bap_data_header(pdu2, bap_data_header_t{bap_routing_id_t{bap_address_t{20}, bap_path_id_t{1}}})
                   .has_value());
@@ -232,7 +232,7 @@ TEST(bap_entity_test, flow_control_throttling_polling_and_periodic_feedback)
   cfg.fc_feedback_period_ms = 100;
   bap_entity entity(cfg, rx_notif, tx_notif, &ctrl_notif);
 
-  ASSERT_TRUE(entity.traffic_map().add_or_update_non_up_mapping(
+  ASSERT_TRUE(entity.add_or_update_non_up_mapping(
       bap_non_up_traffic_type_t::f1ap_ue_associated,
       bap_non_up_map_target_t{
           bap_routing_id_t{bap_address_t{0}, bap_path_id_t{1}}, bap_address_t{1}, bh_rlc_channel_id_t{5}}));
@@ -310,10 +310,10 @@ TEST(bap_entity_test, bh_rlf_indication_recovery_and_reserved_ctrl_pdu)
   bap_entity entity(cfg, rx_notif, tx_notif, &ctrl_notif);
 
   ASSERT_TRUE(entity.add_child_peer(bap_address_t{20}));
-  ASSERT_TRUE(entity.routing_table().add_or_update_route(bap_routing_id_t{bap_address_t{0}, bap_path_id_t{1}},
-                                                           bap_address_t{1}));
-  ASSERT_TRUE(entity.routing_table().add_or_update_route(bap_routing_id_t{bap_address_t{0}, bap_path_id_t{2}},
-                                                           bap_address_t{2}));
+  ASSERT_TRUE(entity.add_or_update_route(bap_routing_id_t{bap_address_t{0}, bap_path_id_t{1}},
+                                         bap_address_t{1}));
+  ASSERT_TRUE(entity.add_or_update_route(bap_routing_id_t{bap_address_t{0}, bap_path_id_t{2}},
+                                         bap_address_t{2}));
 
   // Reserved control PDU (0x78aabb) ignored cleanly.
   const auto reserved = hex_to_bytes("78aabb");
@@ -327,7 +327,7 @@ TEST(bap_entity_test, bh_rlf_indication_recovery_and_reserved_ctrl_pdu)
   entity.handle_rx_pdu(bap_address_t{1}, bh_rlc_channel_id_t{0}, encode_bap_ctrl_pdu(rlf).value());
   EXPECT_EQ(ctrl_notif.rlf_ind_calls, 1U);
   EXPECT_EQ(entity.get_bh_rlf_state(bap_address_t{1}), bap_bh_rlf_state_t::rlf_detected);
-  EXPECT_FALSE(entity.routing_table().is_bh_link_up(bap_address_t{1}));
+  EXPECT_FALSE(entity.is_bh_link_up(bap_address_t{1}));
   EXPECT_TRUE(tx_notif.pdus.empty());
 
   // RX BH RLF Indication (0x18) from parent 2: no UP parent path remains -> propagates 0x18 to child 20!
@@ -343,7 +343,7 @@ TEST(bap_entity_test, bh_rlf_indication_recovery_and_reserved_ctrl_pdu)
   entity.handle_rx_pdu(bap_address_t{2}, bh_rlc_channel_id_t{0}, encode_bap_ctrl_pdu(rec).value());
   EXPECT_EQ(ctrl_notif.rlf_rec_calls, 1U);
   EXPECT_EQ(entity.get_bh_rlf_state(bap_address_t{2}), bap_bh_rlf_state_t::normal);
-  EXPECT_TRUE(entity.routing_table().is_bh_link_up(bap_address_t{2}));
+  EXPECT_TRUE(entity.is_bh_link_up(bap_address_t{2}));
   ASSERT_EQ(tx_notif.pdus.size(), 2U);
   EXPECT_EQ(tx_notif.pdus[1].next_hop, bap_address_t{20});
   EXPECT_EQ(bb_to_hex(tx_notif.pdus[1].pdu), "20");
@@ -351,13 +351,13 @@ TEST(bap_entity_test, bh_rlf_indication_recovery_and_reserved_ctrl_pdu)
   // Manual trigger_bh_rlf / trigger_bh_rlf_recovery on peer 2.
   entity.trigger_bh_rlf(bap_address_t{2});
   EXPECT_EQ(entity.get_bh_rlf_state(bap_address_t{2}), bap_bh_rlf_state_t::rlf_detected);
-  EXPECT_FALSE(entity.routing_table().is_bh_link_up(bap_address_t{2}));
+  EXPECT_FALSE(entity.is_bh_link_up(bap_address_t{2}));
   ASSERT_EQ(tx_notif.pdus.size(), 3U);
   EXPECT_EQ(bb_to_hex(tx_notif.pdus[2].pdu), "18");
 
   entity.trigger_bh_rlf_recovery(bap_address_t{2});
   EXPECT_EQ(entity.get_bh_rlf_state(bap_address_t{2}), bap_bh_rlf_state_t::normal);
-  EXPECT_TRUE(entity.routing_table().is_bh_link_up(bap_address_t{2}));
+  EXPECT_TRUE(entity.is_bh_link_up(bap_address_t{2}));
   ASSERT_EQ(tx_notif.pdus.size(), 4U);
   EXPECT_EQ(bb_to_hex(tx_notif.pdus[3].pdu), "20");
 }
@@ -378,8 +378,8 @@ TEST(bap_entity_test, fc_timer_periodic_feedback_and_throttling_recovery)
   cfg.default_ul_bh_rlc_ch  = bh_rlc_channel_id_t{1};
   bap_entity entity(cfg, rx_notif, tx_notif);
 
-  ASSERT_TRUE(entity.routing_table().add_or_update_route(bap_routing_id_t{bap_address_t{1}, bap_path_id_t{0}},
-                                                           bap_address_t{2}));
+  ASSERT_TRUE(entity.add_or_update_route(bap_routing_id_t{bap_address_t{1}, bap_path_id_t{0}},
+                                         bap_address_t{2}));
   ASSERT_TRUE(entity.add_fc_peer(bap_address_t{20}));
   ASSERT_TRUE(entity.set_local_bh_rlc_avail_buf_kb(bh_rlc_channel_id_t{1}, 64U));
 
@@ -414,4 +414,44 @@ TEST(bap_entity_test, fc_timer_periodic_feedback_and_throttling_recovery)
   entity.handle_rx_pdu(bap_address_t{2}, bh_rlc_channel_id_t{0}, encode_bap_ctrl_pdu(fb_open).value());
   EXPECT_FALSE(entity.is_tx_throttled(
       bap_address_t{2}, bh_rlc_channel_id_t{1}, bap_routing_id_t{bap_address_t{1}, bap_path_id_t{0}}));
+}
+
+TEST(bap_entity_test, stage3_reattaching_child_receives_bh_rlf_recovery_indication)
+{
+  mock_rx_sdu_notifier rx_notif;
+  mock_tx_pdu_notifier tx_notif;
+
+  auto cfg                  = make_default_cfg();
+  cfg.local_bap_address     = bap_address_t{2};
+  cfg.role                  = bap_node_role_t::iab_du;
+  cfg.bap_ctrl_pdu_ch       = bh_rlc_channel_id_t{0};
+  cfg.default_ul_routing_id = bap_routing_id_t{bap_address_t{1}, bap_path_id_t{0}};
+  cfg.default_ul_next_hop   = bap_address_t{1};
+  cfg.default_ul_bh_rlc_ch  = bh_rlc_channel_id_t{1};
+  bap_entity entity(cfg, rx_notif, tx_notif);
+
+  ASSERT_TRUE(entity.add_or_update_route(bap_routing_id_t{bap_address_t{1}, bap_path_id_t{0}}, bap_address_t{1}));
+  ASSERT_TRUE(entity.add_child_peer(bap_address_t{3}));
+
+  // 1. Upstream RLF propagates 0x18 to child 0x003.
+  entity.trigger_bh_rlf(bap_address_t{1});
+  ASSERT_EQ(tx_notif.pdus.size(), 1U);
+  EXPECT_EQ(tx_notif.pdus[0].next_hop, bap_address_t{3});
+  EXPECT_EQ(bb_to_hex(tx_notif.pdus[0].pdu), "18");
+
+  // 2. Upstream recovers while child 0x003 is dying, then 0x003 detaches.
+  entity.trigger_bh_rlf_recovery(bap_address_t{1});
+  ASSERT_EQ(tx_notif.pdus.size(), 2U);
+  EXPECT_EQ(bb_to_hex(tx_notif.pdus[1].pdu), "20");
+  ASSERT_TRUE(entity.remove_child_peer(bap_address_t{3}));
+
+  // 3. Re-attaching child 0x004 via add_child_peer receives a single 0x20 recovery indication.
+  ASSERT_TRUE(entity.add_child_peer(bap_address_t{4}));
+  ASSERT_EQ(tx_notif.pdus.size(), 3U);
+  EXPECT_EQ(tx_notif.pdus[2].next_hop, bap_address_t{4});
+  EXPECT_EQ(bb_to_hex(tx_notif.pdus[2].pdu), "20");
+
+  // 4. Another child attaching afterwards does NOT receive a duplicate 0x20.
+  ASSERT_TRUE(entity.add_child_peer(bap_address_t{5}));
+  EXPECT_EQ(tx_notif.pdus.size(), 3U);
 }

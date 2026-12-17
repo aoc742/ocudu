@@ -255,9 +255,10 @@ radio_session_uhd_impl::radio_session_uhd_impl(const radio_configuration::radio&
     }
   }
 
-  // Wait until external reference / GPS is locked.
+  // Wait until external / GPS / PTP reference is locked.
   if (radio_config.clock.clock == radio_configuration::clock_sources::source::GPSDO ||
-      radio_config.clock.clock == radio_configuration::clock_sources::source::EXTERNAL) {
+      radio_config.clock.clock == radio_configuration::clock_sources::source::EXTERNAL ||
+      radio_config.clock.clock == radio_configuration::clock_sources::source::PTP) {
     // It blocks until clock source is locked.
     if (!wait_sensor_locked("ref_locked", true, CLOCK_TIMEOUT)) {
       fmt::print("Could not lock reference clock source.\n");
@@ -289,7 +290,8 @@ radio_session_uhd_impl::radio_session_uhd_impl(const radio_configuration::radio&
     // Set GPS time if GPSDO is configured.
     set_time_to_gps_time();
   } else if ((total_rx_channel_count > 1) || (total_tx_channel_count > 1) ||
-             (radio_config.clock.sync == radio_configuration::clock_sources::source::EXTERNAL)) {
+             (radio_config.clock.sync == radio_configuration::clock_sources::source::EXTERNAL) ||
+             (radio_config.clock.sync == radio_configuration::clock_sources::source::PTP)) {
     // Set time zero to the next pulse.
     device.set_time_unknown_pps(uhd::time_spec_t());
   }
@@ -465,6 +467,9 @@ radio_session_uhd_impl::radio_session_uhd_impl(const radio_configuration::radio&
     return;
   }
 
+  // Instantiate hardware UHD GPIO RF front-end blanking controller backed by this session's UHD device.
+  rf_blanking_ctrl = std::make_unique<uhd_gpio_rf_frontend_blanking>(&device);
+
   // We are successfully initialized.
   is_init_successful = true;
 }
@@ -551,4 +556,25 @@ std::unique_ptr<radio_session> radio_factory_uhd_impl::create(const radio_config
   }
 
   return session;
+}
+
+bool uhd_gpio_rf_frontend_blanking::set_duplex_mode(rf_duplex_mode mode) noexcept
+{
+  state.store(mode, std::memory_order_release);
+  if (dev == nullptr) {
+    return true;
+  }
+  const uint32_t pin_mask = tx_mask | rx_mask;
+  if (!gpio_initialized.exchange(true, std::memory_order_acq_rel)) {
+    if (!dev->set_gpio_attr("FP0", "CTRL", 0U, pin_mask) || !dev->set_gpio_attr("FP0", "DDR", pin_mask, pin_mask)) {
+      return false;
+    }
+  }
+  uint32_t out_val = 0U;
+  if (mode == rf_duplex_mode::tx_active) {
+    out_val = tx_mask;
+  } else if (mode == rf_duplex_mode::rx_active) {
+    out_val = rx_mask;
+  }
+  return dev->set_gpio_attr("FP0", "OUT", out_val, pin_mask);
 }

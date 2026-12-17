@@ -26,7 +26,9 @@ struct clock_sources {
     /// Use external source.
     EXTERNAL,
     /// Use GPSDO.
-    GPSDO
+    GPSDO,
+    /// Use IEEE 1588 PTP / White Rabbit timing source.
+    PTP
   };
 
   /// Synchronization source selection.
@@ -137,6 +139,9 @@ inline clock_sources::source to_clock_source(const std::string& str)
   }
   if (str == "gpsdo") {
     return clock_sources::source::GPSDO;
+  }
+  if (str == "ptp") {
+    return clock_sources::source::PTP;
   }
   if (str == "default") {
     return clock_sources::source::DEFAULT;

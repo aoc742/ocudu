@@ -24,6 +24,12 @@ struct ru_sdr_sector_metrics {
   float    rx_papr_dB;
   double   rx_clipping_prob     = std::numeric_limits<double>::quiet_NaN();
   double   rx_net_call_rate_MHz = std::numeric_limits<double>::quiet_NaN();
+  uint64_t late_tx_deadlines    = 0;
+  uint64_t tx_slot_count        = 0;
+  uint64_t ul_late_packets      = 0;
+  uint64_t tx_blanked_symbols   = 0;
+  uint64_t rx_blanked_symbols   = 0;
+  uint64_t guard_transitions    = 0;
 };
 
 /// Radio metrics.

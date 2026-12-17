@@ -9,7 +9,9 @@
 #include "ocudu/adt/span.h"
 #include "ocudu/adt/strong_type.h"
 #include "fmt/base.h"
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -255,6 +257,63 @@ public:
   virtual void on_flow_control_polling(bap_address_t peer)                                                          = 0;
   virtual void on_bh_rlf_indication(bap_address_t peer)                                                             = 0;
   virtual void on_bh_rlf_recovery_indication(bap_address_t peer)                                                    = 0;
+};
+
+/// \brief Zero-alloc atomic latency histogram with 8 microsecond-bucket bins for BAP/IPC RT telemetry.
+struct bap_latency_histogram_t {
+  static constexpr size_t NUM_BUCKETS = 8;
+  // Bucket upper bounds in nanoseconds: <10us, <25us, <50us, <100us, <200us, <500us, <1000us, >=1000us.
+  static constexpr std::array<uint64_t, NUM_BUCKETS - 1> UPPER_BOUNDS_NS = {
+      10000ULL, 25000ULL, 50000ULL, 100000ULL, 200000ULL, 500000ULL, 1000000ULL};
+
+  std::array<std::atomic<uint64_t>, NUM_BUCKETS> buckets{};
+  std::atomic<uint64_t>                          count{0};
+  std::atomic<uint64_t>                          sum_ns{0};
+  std::atomic<uint64_t>                          max_ns{0};
+
+  void record(uint64_t ns) noexcept
+  {
+    size_t idx = NUM_BUCKETS - 1;
+    for (size_t i = 0; i < UPPER_BOUNDS_NS.size(); ++i) {
+      if (ns < UPPER_BOUNDS_NS[i]) {
+        idx = i;
+        break;
+      }
+    }
+    buckets[idx].fetch_add(1U, std::memory_order_relaxed);
+    count.fetch_add(1U, std::memory_order_relaxed);
+    sum_ns.fetch_add(ns, std::memory_order_relaxed);
+    uint64_t prev = max_ns.load(std::memory_order_relaxed);
+    while (ns > prev && !max_ns.compare_exchange_weak(prev, ns, std::memory_order_relaxed)) {
+    }
+  }
+
+  void reset() noexcept
+  {
+    for (auto& b : buckets) {
+      b.store(0, std::memory_order_relaxed);
+    }
+    count.store(0, std::memory_order_relaxed);
+    sum_ns.store(0, std::memory_order_relaxed);
+    max_ns.store(0, std::memory_order_relaxed);
+  }
+
+  uint64_t estimate_p99_ns() const noexcept
+  {
+    const uint64_t total = count.load(std::memory_order_relaxed);
+    if (total == 0) {
+      return 0;
+    }
+    const uint64_t target = (total * 99ULL + 99ULL) / 100ULL;
+    uint64_t       cum    = 0;
+    for (size_t i = 0; i < NUM_BUCKETS; ++i) {
+      cum += buckets[i].load(std::memory_order_relaxed);
+      if (cum >= target) {
+        return i < UPPER_BOUNDS_NS.size() ? UPPER_BOUNDS_NS[i] : max_ns.load(std::memory_order_relaxed);
+      }
+    }
+    return max_ns.load(std::memory_order_relaxed);
+  }
 };
 
 } // namespace ocudu

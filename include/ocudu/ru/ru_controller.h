@@ -124,6 +124,22 @@ public:
   virtual bool set_tx_time_offset(unsigned sector_id, phy_time_unit tx_time_offset) = 0;
 };
 
+/// \brief Radio Unit - runtime fine SFN0 timing synchronization control interface.
+class ru_timing_sync_controller
+{
+public:
+  virtual ~ru_timing_sync_controller() = default;
+
+  /// Sets the fine SFN0 sample offset for a given sector.
+  virtual bool set_sfn0_fine_offset(unsigned sector_id, int64_t offset_samples) = 0;
+
+  /// Returns the current fine SFN0 sample offset for a given sector.
+  virtual int64_t get_sfn0_fine_offset(unsigned sector_id) const = 0;
+
+  /// Returns the RU baseband sampling rate in Hz.
+  virtual double get_sampling_rate_hz() const = 0;
+};
+
 /// \brief Radio Unit - control interface.
 ///
 /// Allows starting and stopping the Radio Unit.
@@ -152,6 +168,9 @@ public:
 
   /// Returns the transmit time offset controller of this Radio Unit or nullptr if the Radio unit does not support it.
   virtual ru_tx_time_offset_controller* get_tx_time_offset_controller() = 0;
+
+  /// Returns the timing synchronization controller of this Radio Unit or nullptr if unsupported.
+  virtual ru_timing_sync_controller* get_timing_sync_controller() { return nullptr; }
 };
 
 } // namespace ocudu

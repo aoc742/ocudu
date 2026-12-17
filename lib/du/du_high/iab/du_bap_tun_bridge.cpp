@@ -401,7 +401,13 @@ void du_bap_tun_bridge::on_new_sdu(byte_buffer sdu)
     return;
   }
 
-  std::vector<uint8_t> linear(sdu.length());
+  const size_t sdu_len = sdu.length();
+  std::array<uint8_t, 4096> linear_buf{};
+  if (sdu_len == 0U || sdu_len > linear_buf.size()) {
+    ul_invalid_pkts.fetch_add(1U, std::memory_order_relaxed);
+    return;
+  }
+  const span<uint8_t> linear(linear_buf.data(), sdu_len);
   copy_segments(sdu, linear);
 
   if (!ip_info.is_ipv6) {

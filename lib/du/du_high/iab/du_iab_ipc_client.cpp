@@ -8,8 +8,11 @@
 #include <array>
 #include <cerrno>
 #include <cstring>
+#include <ctime>
 #include <fcntl.h>
 #include <poll.h>
+#include <pthread.h>
+#include <sched.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -53,6 +56,41 @@ void drain_eventfd(int fd)
   }
   uint64_t val = 0;
   while (::read(fd, &val, sizeof(val)) == static_cast<ssize_t>(sizeof(val))) {
+  }
+}
+
+uint64_t now_monotonic_ns() noexcept
+{
+  timespec ts{};
+  ::clock_gettime(CLOCK_MONOTONIC, &ts);
+  return static_cast<uint64_t>(ts.tv_sec) * 1000000000ULL + static_cast<uint64_t>(ts.tv_nsec);
+}
+
+void apply_rt_scheduling_graceful(int                     rt_priority,
+                                  int                     cpu_affinity,
+                                  ocudulog::basic_logger& logger,
+                                  std::atomic<bool>&      warned_once)
+{
+  if (cpu_affinity >= 0) {
+    cpu_set_t cpuset{};
+    CPU_ZERO(&cpuset);
+    CPU_SET(static_cast<unsigned>(cpu_affinity), &cpuset);
+    const int rc = ::pthread_setaffinity_np(::pthread_self(), sizeof(cpuset), &cpuset);
+    if (rc != 0 && !warned_once.exchange(true, std::memory_order_relaxed)) {
+      logger.warning("IAB IPC: pthread_setaffinity_np(core={}) failed ({}), continuing unpinned",
+                     cpu_affinity,
+                     std::strerror(rc));
+    }
+  }
+  if (rt_priority > 0) {
+    sched_param sp{};
+    sp.sched_priority = rt_priority;
+    const int rc      = ::pthread_setschedparam(::pthread_self(), SCHED_FIFO, &sp);
+    if (rc != 0 && !warned_once.exchange(true, std::memory_order_relaxed)) {
+      logger.warning("IAB IPC: SCHED_FIFO(prio={}) unavailable ({}), degrading gracefully to SCHED_OTHER",
+                     rt_priority,
+                     std::strerror(rc));
+    }
   }
 }
 
@@ -309,6 +347,12 @@ bool du_iab_ipc_client::connect_and_wait_mt_ready(std::chrono::milliseconds    t
 
   set_nonblocking(uds_fd_);
 
+  claim_idx_.store(shm_region_->du_to_mt.write_idx.load(std::memory_order_acquire), std::memory_order_release);
+  for (auto& flag : slot_committed_) {
+    flag.store(0, std::memory_order_relaxed);
+  }
+  commit_lock_.clear(std::memory_order_release);
+
   shm_attached_.store(true, std::memory_order_release);
   running_.store(true, std::memory_order_release);
   rx_thread_ = std::thread(&du_iab_ipc_client::rx_loop, this);
@@ -400,41 +444,91 @@ bool du_iab_ipc_client::push_du_to_mt(uint16_t            prior_hop,
     return false;
   }
 
-  std::lock_guard<std::mutex> lock(tx_ring_mutex_);
-
   active_pushers_.fetch_add(1, std::memory_order_acq_rel);
   if (!shm_attached_.load(std::memory_order_acquire) || shm_region_ == nullptr || du_to_mt_efd_ < 0) {
     active_pushers_.fetch_sub(1, std::memory_order_release);
     return false;
   }
 
-  auto&          ring = shm_region_->du_to_mt;
-  const uint64_t w    = ring.write_idx.load(std::memory_order_relaxed);
-  const uint64_t r    = ring.read_idx.load(std::memory_order_acquire);
-  if ((w - r) >= IAB_IPC_SHM_RING_CAP) {
-    ring.dropped_full.fetch_add(1, std::memory_order_relaxed);
-    active_pushers_.fetch_sub(1, std::memory_order_release);
-    return false;
+  auto& ring = shm_region_->du_to_mt;
+
+  // Lock-free MPSC reservation via atomic claim_idx_ CAS loop bounded by read_idx.
+  uint64_t claim = 0;
+  for (;;) {
+    claim            = claim_idx_.load(std::memory_order_acquire);
+    const uint64_t r = ring.read_idx.load(std::memory_order_acquire);
+    if (claim < r) {
+      // Consumer drained past our stale claim snapshot; retry with a fresh claim_idx_.
+      continue;
+    }
+    if ((claim - r) >= IAB_IPC_SHM_RING_CAP) {
+      ring.dropped_full.fetch_add(1, std::memory_order_relaxed);
+      active_pushers_.fetch_sub(1, std::memory_order_release);
+      return false;
+    }
+    if (claim_idx_.compare_exchange_weak(claim, claim + 1, std::memory_order_acq_rel, std::memory_order_relaxed)) {
+      break;
+    }
   }
 
-  iab_shm_slot_t& slot = ring.slots[w & (IAB_IPC_SHM_RING_CAP - 1u)];
-  slot.prior_hop_bap   = prior_hop;
-  slot.next_hop_bap    = next_hop;
-  slot.ingress_ch      = ingress_ch;
-  slot.egress_ch       = egress_ch;
-  slot.pdu_len         = static_cast<uint16_t>(pdu.size());
-  slot.flags           = flags;
-  slot.reserved0       = 0;
+  const size_t    slot_idx = static_cast<size_t>(claim & (IAB_IPC_SHM_RING_CAP - 1u));
+  iab_shm_slot_t& slot     = ring.slots[slot_idx];
+  slot.prior_hop_bap       = prior_hop;
+  slot.next_hop_bap        = next_hop;
+  slot.ingress_ch          = ingress_ch;
+  slot.egress_ch           = egress_ch;
+  slot.pdu_len             = static_cast<uint16_t>(pdu.size());
+  slot.flags               = flags;
+  slot.reserved0           = 0;
+  const uint64_t tx_ns     = now_monotonic_ns();
+  std::memcpy(slot.hdr_pad, &tx_ns, sizeof(tx_ns));
   std::memcpy(slot.data, pdu.data(), pdu.size());
 
-  ring.write_idx.store(w + 1, std::memory_order_release);
+  // Mark slot payload committed with seq_cst before participating in the commit handshake.
+  slot_committed_[slot_idx].store(1, std::memory_order_seq_cst);
 
-  const uint64_t notify = 1;
-  const ssize_t  wr     = ::write(du_to_mt_efd_, &notify, sizeof(notify));
-  (void)wr;
+  // Unlock-and-recheck MPSC write_idx advancement so out-of-order commits never miss advancing the tail.
+  uint64_t advanced = 0;
+  for (;;) {
+    if (!commit_lock_.test_and_set(std::memory_order_seq_cst)) {
+      uint64_t w = ring.write_idx.load(std::memory_order_relaxed);
+      while (slot_committed_[w & (IAB_IPC_SHM_RING_CAP - 1u)].load(std::memory_order_acquire) != 0) {
+        slot_committed_[w & (IAB_IPC_SHM_RING_CAP - 1u)].store(0, std::memory_order_relaxed);
+        ++w;
+        ++advanced;
+      }
+      if (advanced > 0) {
+        ring.write_idx.store(w, std::memory_order_release);
+      }
+      commit_lock_.clear(std::memory_order_seq_cst);
 
+      const uint64_t w_recheck = ring.write_idx.load(std::memory_order_acquire);
+      if (slot_committed_[w_recheck & (IAB_IPC_SHM_RING_CAP - 1u)].load(std::memory_order_seq_cst) == 0) {
+        break;
+      }
+      continue;
+    }
+    break;
+  }
+
+  if (advanced > 0) {
+    const uint64_t notify = 1;
+    const ssize_t  wr     = ::write(du_to_mt_efd_, &notify, sizeof(notify));
+    (void)wr;
+  }
+
+  const uint64_t end_ns = now_monotonic_ns();
+  if (end_ns >= tx_ns) {
+    du_to_mt_hist_.record(end_ns - tx_ns);
+  }
   active_pushers_.fetch_sub(1, std::memory_order_release);
   return true;
+}
+
+void du_iab_ipc_client::set_rt_params(int rt_priority, int cpu_affinity)
+{
+  rt_priority_  = rt_priority;
+  cpu_affinity_ = cpu_affinity;
 }
 
 void du_iab_ipc_client::set_rx_pdu_callback(rx_pdu_callback_t cb)
@@ -521,6 +615,14 @@ void du_iab_ipc_client::drain_mt_to_du_ring(const rx_pdu_callback_t& cb)
       const bool valid_len = (pdu_len > 0 && pdu_len <= IAB_IPC_MAX_PDU_BYTES);
       if (valid_len) {
         std::memcpy(pdu_copy.data(), slot.data, pdu_len);
+        uint64_t tx_ns = 0;
+        std::memcpy(&tx_ns, slot.hdr_pad, sizeof(tx_ns));
+        if (tx_ns != 0) {
+          const uint64_t rx_ns = now_monotonic_ns();
+          if (rx_ns >= tx_ns) {
+            mt_to_du_hist_.record(rx_ns - tx_ns);
+          }
+        }
       }
 
       ring.read_idx.store(r + 1, std::memory_order_release);
@@ -621,6 +723,7 @@ void du_iab_ipc_client::handle_uds_message(const iab_ipc_hdr_t& hdr, span<const 
 
 void du_iab_ipc_client::rx_loop()
 {
+  apply_rt_scheduling_graceful(rt_priority_, cpu_affinity_, logger_, rt_warned_once_);
   std::array<uint8_t, sizeof(iab_ipc_hdr_t) + 1024> rx_buf{};
 
   while (running_.load(std::memory_order_acquire)) {
@@ -707,12 +810,17 @@ void du_iab_ipc_client::rx_loop()
 
 void du_iab_ipc_client::detach_and_close_fds()
 {
-  std::lock_guard<std::mutex> lock(tx_ring_mutex_);
+  std::lock_guard<std::mutex> lock(ctrl_detach_mutex_);
   shm_attached_.exchange(false, std::memory_order_acq_rel);
 
   while (active_pushers_.load(std::memory_order_acquire) != 0) {
     std::this_thread::yield();
   }
+  claim_idx_.store(0, std::memory_order_relaxed);
+  for (auto& flag : slot_committed_) {
+    flag.store(0, std::memory_order_relaxed);
+  }
+  commit_lock_.clear(std::memory_order_release);
 
   if (shm_region_ != nullptr) {
     ::munmap(shm_region_, sizeof(iab_shm_region_t));

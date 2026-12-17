@@ -29,6 +29,8 @@ struct formatter<ocudu::radio_configuration::clock_sources::source> {
         return fmt::format_to(ctx.out(), "internal");
       case ocudu::radio_configuration::clock_sources::source::EXTERNAL:
         return fmt::format_to(ctx.out(), "external");
+      case ocudu::radio_configuration::clock_sources::source::PTP:
+        return fmt::format_to(ctx.out(), "ptp");
       case ocudu::radio_configuration::clock_sources::source::GPSDO:
       default:
         return fmt::format_to(ctx.out(), "gpsdo");

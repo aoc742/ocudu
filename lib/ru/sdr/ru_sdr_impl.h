@@ -15,6 +15,7 @@
 #include "ru_radio_metrics_collector.h"
 #include "rx_symbol_adapter.h"
 #include "ocudu/radio/radio_session.h"
+#include "ocudu/ru/rf_frontend_blanking.h"
 #include "ocudu/ru/ru.h"
 #include <memory>
 
@@ -83,6 +84,11 @@ public:
     radio = std::move(radio_ptr);
     ocudu_assert(radio, "Invalid radio");
     radio_unit_controller.set_radio(*radio);
+    if (auto* radio_blanking = radio->get_rf_frontend_blanking_controller(); radio_blanking != nullptr) {
+      active_blanking = radio_blanking;
+    } else {
+      active_blanking = &default_blanking;
+    }
   }
 
   /// Sets the RU lower PHY sectors.
@@ -105,6 +111,8 @@ private:
   ru_lower_phy_timing_adapter                    timing_adapter;
   std::unique_ptr<radio_session>                 radio;
   std::vector<std::unique_ptr<lower_phy_sector>> phy_sectors;
+  null_rf_frontend_blanking                      default_blanking;
+  rf_frontend_blanking_controller*               active_blanking = &default_blanking;
   ru_metrics_collector_sdr_impl                  metrics_collector;
   ru_controller_sdr_impl                         radio_unit_controller;
   ru_lower_phy_downlink_handler_impl             ru_downlink_hdlr;

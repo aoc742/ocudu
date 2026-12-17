@@ -1516,6 +1516,15 @@ static scheduler_expert_config generate_scheduler_expert_config(const du_high_un
   out_cfg.ue.ta_control.measurement_prohibit_period          = cell.ta_cfg.ta_measurement_slot_prohibit_period;
   out_cfg.ue.ta_control.update_measurement_ul_sinr_threshold = cell.ta_cfg.ta_update_measurement_ul_sinr_threshold;
   out_cfg.ue.ta_control.outlier_detection_zscore_threshold   = cell.ta_cfg.ta_outlier_detection_zscore_threshold;
+  if (config.iab.timing_alignment_mode == "case1") {
+    out_cfg.ue.ta_control.timing_alignment_mode = iab_timing_alignment_mode::case1;
+  } else if (config.iab.timing_alignment_mode == "case6") {
+    out_cfg.ue.ta_control.timing_alignment_mode = iab_timing_alignment_mode::case6;
+  } else if (config.iab.timing_alignment_mode == "case7") {
+    out_cfg.ue.ta_control.timing_alignment_mode = iab_timing_alignment_mode::case7;
+  } else {
+    out_cfg.ue.ta_control.timing_alignment_mode = iab_timing_alignment_mode::disabled;
+  }
   out_cfg.ue.pre_policy_rr_ue_group_size                     = app_sched_expert_cfg.nof_preselected_newtx_ues;
   const srs_periodicity srs_prohibit_time                    = static_cast<srs_periodicity>(static_cast<unsigned>(
       static_cast<float>(get_nof_slots_per_subframe(cell.common_scs)) * cell.srs_cfg.srs_period_prohibit_time_ms));
@@ -1679,6 +1688,10 @@ static odu::du_iab_config generate_du_iab_config(const du_high_unit_iab_config& 
   out.pre_bsr_enabled             = cfg.pre_bsr_enabled;
   out.guard_symbols_enabled       = cfg.guard_symbols_enabled;
   out.controlled_f1c_migration    = cfg.controlled_f1c_migration;
+  out.clock_sync_source           = cfg.clock_sync_source;
+  out.timing_alignment_mode       = cfg.timing_alignment_mode;
+  out.ipc_rt_priority             = cfg.ipc_rt_priority;
+  out.ipc_cpu_affinity            = cfg.ipc_cpu_affinity;
   return out;
 }
 

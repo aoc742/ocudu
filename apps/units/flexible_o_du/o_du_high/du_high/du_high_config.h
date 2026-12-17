@@ -1807,6 +1807,14 @@ struct du_high_unit_iab_config {
   bool guard_symbols_enabled = true;
   /// Allow controlled F1-C SCTP IP migration without tearing down cells or Access-UE contexts.
   bool controlled_f1c_migration = true;
+  /// OTA clock/timing synchronization source: {"default", "internal", "external", "gpsdo", "ptp", "ipc"}.
+  std::string clock_sync_source = "default";
+  /// IAB OTA timing alignment mode (TS 38.213 §4.2): {"disabled", "case1", "case6", "case7"}.
+  std::string timing_alignment_mode = "disabled";
+  /// SCHED_FIFO priority for IAB IPC RT thread (0 = disabled / SCHED_OTHER, 1..99 = RT FIFO with EPERM fallback).
+  int ipc_rt_priority = 0;
+  /// CPU affinity core index for IAB IPC RT thread (-1 = unpinned).
+  int ipc_cpu_affinity = -1;
 };
 
 /// DU high configuration.

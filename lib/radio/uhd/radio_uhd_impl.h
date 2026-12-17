@@ -14,8 +14,31 @@
 #include "ocudu/radio/capabilities/radio_tx_frequency_control.h"
 #include "ocudu/radio/capabilities/radio_tx_gain_control.h"
 #include "ocudu/radio/radio_factory.h"
+#include "ocudu/ru/rf_frontend_blanking.h"
+#include <atomic>
 
 namespace ocudu {
+
+/// Hardware UHD USRP GPIO / ATR-based half-duplex RF front-end blanking controller.
+class uhd_gpio_rf_frontend_blanking final : public rf_frontend_blanking_controller
+{
+public:
+  explicit uhd_gpio_rf_frontend_blanking(radio_uhd_device* dev_ = nullptr, uint32_t tx_mask_ = 0x1, uint32_t rx_mask_ = 0x2) :
+    dev(dev_), tx_mask(tx_mask_), rx_mask(rx_mask_)
+  {
+  }
+
+  bool set_duplex_mode(rf_duplex_mode mode) noexcept override;
+
+  rf_duplex_mode current_mode() const noexcept override { return state.load(std::memory_order_acquire); }
+
+private:
+  radio_uhd_device*           dev = nullptr;
+  uint32_t                    tx_mask;
+  uint32_t                    rx_mask;
+  std::atomic<rf_duplex_mode> state{rf_duplex_mode::guard_blanked};
+  std::atomic<bool>           gpio_initialized{false};
+};
 
 /// Describes a radio session based on UHD that also implements the management and data plane functions.
 class radio_session_uhd_impl : public radio_session,
@@ -32,6 +55,8 @@ class radio_session_uhd_impl : public radio_session,
   bool is_init_successful = false;
   /// Wraps the UHD device functions.
   radio_uhd_device device;
+  /// Hardware UHD GPIO / ATR half-duplex RF front-end blanking controller.
+  std::unique_ptr<uhd_gpio_rf_frontend_blanking> rf_blanking_ctrl;
   /// Indexes the transmitter port indexes into stream and channel index as first and second.
   static_vector<port_to_stream_channel, RADIO_MAX_NOF_PORTS> tx_port_map;
   /// Indexes the receiver port indexes into stream and channel index as first and second.
@@ -149,6 +174,9 @@ public:
 
   // See interface for documentation.
   baseband_gateway_timestamp read_current_time() override;
+
+  // See interface for documentation.
+  rf_frontend_blanking_controller* get_rf_frontend_blanking_controller() override { return rf_blanking_ctrl.get(); }
 };
 
 /// Factory for UHD radio session.

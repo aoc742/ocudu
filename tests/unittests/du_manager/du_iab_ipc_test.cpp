@@ -894,3 +894,149 @@ TEST(du_iab_ipc_test, mt_update_tnl_ip_migration_and_udp_gateway_ext_bind_addr)
   iab_mng.stop();
   client.stop();
 }
+
+TEST(du_iab_ipc_test, concurrent_mpsc_du_to_mt_latency_and_graceful_rt_fallback)
+{
+  mock_iab_mt_ipc_server server;
+  ASSERT_TRUE(server.start_listen());
+
+  du_iab_ipc_client client(server.uds_path(), ocudulog::fetch_basic_logger("TEST"));
+  // Graceful EPERM/RT handling: must never crash or abort even without CAP_SYS_NICE.
+  client.set_rt_params(80, 0);
+
+  iab_ipc_mt_ready_t mt_ready{};
+  mt_ready.bap_address          = 2U;
+  mt_ready.donor_bap_address    = 1U;
+  mt_ready.parent_bap_address   = 1U;
+  mt_ready.default_ul_path_id   = 0U;
+  mt_ready.default_ul_bh_rlc_ch = 1U;
+  mt_ready.has_ipv4             = 1U;
+  mt_ready.f1c_ipv4_be          = htonl(0x0a35030aU);
+  std::snprintf(mt_ready.ifname, sizeof(mt_ready.ifname), "oaibap0");
+
+  std::thread server_thread([&]() { ASSERT_TRUE(server.accept_and_send_mt_ready(mt_ready)); });
+  iab_ipc_mt_ready_t received{};
+  ASSERT_TRUE(client.connect_and_wait_mt_ready(
+      std::chrono::milliseconds(5000), []() { return true; }, received));
+  server_thread.join();
+
+  constexpr uint32_t nof_threads     = 4U;
+  constexpr uint32_t per_thread_pdus = 2500U;
+  constexpr uint32_t total_pdus      = nof_threads * per_thread_pdus;
+
+  std::atomic<uint32_t> rx_total{0};
+  std::atomic<uint32_t> bad_payloads{0};
+  std::atomic<uint32_t> nonzero_ts{0};
+  std::vector<uint8_t>  seen(total_pdus, 0);
+
+  std::thread consumer([&]() {
+    std::vector<uint8_t> pdu;
+    iab_shm_slot_t       meta{};
+    for (uint32_t i = 0; i < total_pdus; ++i) {
+      ASSERT_TRUE(server.pop_du_to_mt(pdu, meta, std::chrono::milliseconds(5000)));
+      if (pdu.size() != 32U) {
+        bad_payloads.fetch_add(1, std::memory_order_relaxed);
+        continue;
+      }
+      uint64_t ts_ns = 0;
+      std::memcpy(&ts_ns, meta.hdr_pad, sizeof(ts_ns));
+      if (ts_ns > 0) {
+        nonzero_ts.fetch_add(1, std::memory_order_relaxed);
+      }
+      uint32_t id = 0;
+      std::memcpy(&id, pdu.data(), sizeof(id));
+      if (id < total_pdus) {
+        seen[id] += 1;
+      } else {
+        bad_payloads.fetch_add(1, std::memory_order_relaxed);
+      }
+      rx_total.fetch_add(1, std::memory_order_relaxed);
+    }
+  });
+
+  std::vector<std::thread> producers;
+  producers.reserve(nof_threads);
+  for (uint32_t t = 0; t < nof_threads; ++t) {
+    producers.emplace_back([&, t]() {
+      std::array<uint8_t, 32> pdu{};
+      for (uint32_t j = 0; j < per_thread_pdus; ++j) {
+        const uint32_t id = t * per_thread_pdus + j;
+        std::memcpy(pdu.data(), &id, sizeof(id));
+        while (!client.push_du_to_mt(2U, 1U, 0U, 1U, IAB_SHM_FLAG_PRE_ROUTED, pdu)) {
+          std::this_thread::yield();
+        }
+      }
+    });
+  }
+
+  for (auto& th : producers) {
+    th.join();
+  }
+  consumer.join();
+
+  EXPECT_EQ(rx_total.load(), total_pdus);
+  EXPECT_EQ(bad_payloads.load(), 0U);
+  EXPECT_EQ(nonzero_ts.load(), total_pdus);
+  for (uint32_t id = 0; id < total_pdus; ++id) {
+    EXPECT_EQ(seen[id], 1U) << "Mismatch at id=" << id;
+  }
+  EXPECT_EQ(client.du_to_mt_latency_histogram().count.load(), total_pdus);
+
+  client.stop();
+}
+
+TEST(du_iab_ipc_test, mpsc_ring_full_backpressure_and_drain_recovery)
+{
+  mock_iab_mt_ipc_server server;
+  ASSERT_TRUE(server.start_listen());
+
+  du_iab_ipc_client  client(server.uds_path(), ocudulog::fetch_basic_logger("TEST"));
+  iab_ipc_mt_ready_t mt_ready{};
+  mt_ready.bap_address        = 2U;
+  mt_ready.donor_bap_address  = 1U;
+  mt_ready.parent_bap_address = 1U;
+  std::snprintf(mt_ready.ifname, sizeof(mt_ready.ifname), "oaibap0");
+
+  std::thread server_thread([&]() { ASSERT_TRUE(server.accept_and_send_mt_ready(mt_ready)); });
+  iab_ipc_mt_ready_t received{};
+  ASSERT_TRUE(client.connect_and_wait_mt_ready(
+      std::chrono::milliseconds(5000), []() { return true; }, received));
+  server_thread.join();
+
+  std::array<uint8_t, 24> pdu{};
+  // Fill ring completely without consuming; extra pushes must cleanly fail without underflow.
+  for (uint32_t i = 0; i < IAB_IPC_SHM_RING_CAP; ++i) {
+    ASSERT_TRUE(client.push_du_to_mt(2U, 1U, 0U, 1U, 0U, pdu)) << "Failed at slot=" << i;
+  }
+  EXPECT_FALSE(client.push_du_to_mt(2U, 1U, 0U, 1U, 0U, pdu));
+  EXPECT_EQ(server.region()->du_to_mt.dropped_full.load(), 1ULL);
+
+  // Drain all slots while producers race concurrently (exercises claim < r retry path).
+  std::atomic<uint32_t> rx_count{0};
+  std::thread           consumer([&]() {
+    std::vector<uint8_t> rx_pdu;
+    iab_shm_slot_t       meta{};
+    for (uint32_t i = 0; i < IAB_IPC_SHM_RING_CAP + 512U; ++i) {
+      ASSERT_TRUE(server.pop_du_to_mt(rx_pdu, meta, std::chrono::milliseconds(5000)));
+      rx_count.fetch_add(1, std::memory_order_relaxed);
+    }
+  });
+
+  std::vector<std::thread> producers;
+  for (int t = 0; t < 4; ++t) {
+    producers.emplace_back([&]() {
+      for (int k = 0; k < 128; ++k) {
+        while (!client.push_du_to_mt(2U, 1U, 0U, 1U, 0U, pdu)) {
+          std::this_thread::yield();
+        }
+      }
+    });
+  }
+  for (auto& th : producers) {
+    th.join();
+  }
+  consumer.join();
+
+  EXPECT_EQ(rx_count.load(), IAB_IPC_SHM_RING_CAP + 512U);
+  client.stop();
+}

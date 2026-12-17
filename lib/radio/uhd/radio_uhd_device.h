@@ -285,6 +285,10 @@ public:
       case radio_configuration::clock_sources::source::GPSDO:
         clock_src = "gpsdo";
         break;
+      case radio_configuration::clock_sources::source::PTP:
+        // UHD models IEEE 1588 PTP / White Rabbit via external / SFP+ reference clock.
+        clock_src = "external";
+        break;
     }
 
     // Convert sync source to string.
@@ -299,6 +303,9 @@ public:
         break;
       case radio_configuration::clock_sources::source::GPSDO:
         sync_src = "gpsdo";
+        break;
+      case radio_configuration::clock_sources::source::PTP:
+        sync_src = "external";
         break;
     }
 
@@ -486,6 +493,16 @@ public:
 
       usrp->set_rx_freq(tune_request, ch);
     });
+  }
+
+  bool set_gpio_attr(const std::string& bank,
+                     const std::string& attr,
+                     uint32_t           value,
+                     uint32_t           mask   = 0xFFFFFFFFu,
+                     size_t             mboard = 0)
+  {
+    return safe_execution(
+        [this, &bank, &attr, value, mask, mboard]() { usrp->set_gpio_attr(bank, attr, value, mask, mboard); });
   }
 
 private:

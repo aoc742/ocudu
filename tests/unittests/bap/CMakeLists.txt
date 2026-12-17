@@ -21,3 +21,15 @@ target_link_libraries(bap_test
 )
 target_include_directories(bap_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(bap_test TEST_PREFIX "bap_test.")
+
+add_executable(bap_rt_determinism_test bap_rt_determinism_test.cpp)
+target_link_libraries(bap_rt_determinism_test
+  ocudu_bap
+  ocudu_du_iab
+  ocudu_support
+  ocudulog
+  GTest::gtest
+  GTest::gtest_main
+)
+target_include_directories(bap_rt_determinism_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(bap_rt_determinism_test)

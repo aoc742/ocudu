@@ -329,6 +329,7 @@ int main(int argc, char** argv)
   auto& du_high_cfg = o_du_app_unit->get_o_du_high_unit_config().du_high_cfg.config;
   if (du_high_cfg.iab.du_role == "iab_du" || du_high_cfg.iab.du_role == "miab_du") {
     iab_ipc_client = std::make_unique<odu::du_iab_ipc_client>(du_high_cfg.iab.ipc_uds_path, gnb_logger);
+    iab_ipc_client->set_rt_params(du_high_cfg.iab.ipc_rt_priority, du_high_cfg.iab.ipc_cpu_affinity);
     iab_ipc_mt_ready_t mt_ready{};
     const auto         wait_timeout = std::chrono::milliseconds(du_high_cfg.iab.ipc_wait_timeout_ms);
     if (!iab_ipc_client->connect_and_wait_mt_ready(

@@ -2769,6 +2769,25 @@ static bool validate_du_iab_unit_config(const du_high_unit_iab_config& config)
                config.du_role);
     return false;
   }
+  if (config.clock_sync_source != "default" && config.clock_sync_source != "internal" &&
+      config.clock_sync_source != "external" && config.clock_sync_source != "gpsdo" &&
+      config.clock_sync_source != "ptp" && config.clock_sync_source != "ipc") {
+    fmt::print("Invalid iab.clock_sync_source='{}'.\n", config.clock_sync_source);
+    return false;
+  }
+  if (config.timing_alignment_mode != "disabled" && config.timing_alignment_mode != "case1" &&
+      config.timing_alignment_mode != "case6" && config.timing_alignment_mode != "case7") {
+    fmt::print("Invalid iab.timing_alignment_mode='{}'.\n", config.timing_alignment_mode);
+    return false;
+  }
+  if (config.ipc_rt_priority < 0 || config.ipc_rt_priority > 99) {
+    fmt::print("Invalid iab.ipc_rt_priority={}. Expected [0..99].\n", config.ipc_rt_priority);
+    return false;
+  }
+  if (config.ipc_cpu_affinity < -1) {
+    fmt::print("Invalid iab.ipc_cpu_affinity={}. Expected >= -1.\n", config.ipc_cpu_affinity);
+    return false;
+  }
 
   if (config.du_role == "access_du") {
     return true;

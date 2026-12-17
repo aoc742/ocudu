@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ru_sdr_impl.h"
+#include "ocudu/phy/lower/lower_phy_controller.h"
 
 using namespace ocudu;
 
@@ -27,6 +28,14 @@ void ru_sdr_impl::set_lower_phy_sectors(std::vector<std::unique_ptr<lower_phy_se
   phy_sectors = std::move(lower_phy_sectors);
 
   ocudu_assert(!phy_sectors.empty(), "SDR Radio Unit received an empty list of sectors");
+
+  std::vector<const lower_phy_controller*> metric_controllers;
+  metric_controllers.reserve(phy_sectors.size());
+  for (auto& sector : phy_sectors) {
+    sector->get_controller().set_rf_frontend_blanking_controller(active_blanking);
+    metric_controllers.push_back(&sector->get_controller());
+  }
+  metrics_collector.set_sector_timing_sources(std::move(metric_controllers), active_blanking);
 
   radio_unit_controller.set_lower_phy_sectors([this]() -> std::vector<lower_phy_sector*> {
     std::vector<lower_phy_sector*> sectors;

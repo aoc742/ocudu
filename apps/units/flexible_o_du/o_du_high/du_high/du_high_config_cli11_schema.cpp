@@ -3244,6 +3244,30 @@ static void configure_cli11_du_iab_args(CLI::App& app, du_high_unit_iab_config& 
              iab_params.controlled_f1c_migration,
              "Preserve DU cells/UEs across controlled F1-C TNL IP migration on miab_du")
       ->capture_default_str();
+  add_option(app,
+             "--clock_sync_source",
+             iab_params.clock_sync_source,
+             "OTA clock sync source {default, internal, external, gpsdo, ptp, ipc}")
+      ->capture_default_str()
+      ->check(CLI::IsMember({"default", "internal", "external", "gpsdo", "ptp", "ipc"}));
+  add_option(app,
+             "--timing_alignment_mode",
+             iab_params.timing_alignment_mode,
+             "IAB OTA timing alignment mode (TS 38.213 §4.2) {disabled, case1, case6, case7}")
+      ->capture_default_str()
+      ->check(CLI::IsMember({"disabled", "case1", "case6", "case7"}));
+  add_option(app,
+             "--ipc_rt_priority",
+             iab_params.ipc_rt_priority,
+             "SCHED_FIFO RT priority for IAB IPC worker (0 = disabled, 1..99 with EPERM fallback)")
+      ->capture_default_str()
+      ->range(0, 99);
+  add_option(app,
+             "--ipc_cpu_affinity",
+             iab_params.ipc_cpu_affinity,
+             "CPU core affinity index for IAB IPC worker (-1 = unpinned)")
+      ->capture_default_str()
+      ->range(-1, 1024);
 }
 
 void ocudu::configure_cli11_with_du_high_config_schema(CLI::App& app, du_high_parsed_config& parsed_cfg)

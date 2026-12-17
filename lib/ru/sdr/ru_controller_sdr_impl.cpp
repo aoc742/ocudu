@@ -117,6 +117,7 @@ void ru_controller_sdr_impl::set_lower_phy_sectors(std::vector<lower_phy_sector*
                                                                    capabilities.get<radio_tx_frequency_control>(),
                                                                    capabilities.get<radio_rx_frequency_control>());
   tx_time_offset_controller = ru_tx_time_offset_controller_sdr_impl(lower_phy_sectors);
+  timing_sync_controller    = ru_timing_sync_controller_sdr_impl(lower_phy_sectors, srate_MHz * 1e6);
 }
 
 bool ru_gain_controller_sdr_impl::set_tx_gain(unsigned port_id, double gain_dB)
@@ -186,4 +187,21 @@ bool ru_tx_time_offset_controller_sdr_impl::set_tx_time_offset(unsigned sector_i
     return true;
   }
   return false;
+}
+
+bool ru_timing_sync_controller_sdr_impl::set_sfn0_fine_offset(unsigned sector_id, int64_t offset_samples)
+{
+  if (sector_id < phy_sectors.size()) {
+    phy_sectors[sector_id]->get_controller().set_sfn0_fine_offset(offset_samples);
+    return true;
+  }
+  return false;
+}
+
+int64_t ru_timing_sync_controller_sdr_impl::get_sfn0_fine_offset(unsigned sector_id) const
+{
+  if (sector_id < phy_sectors.size()) {
+    return phy_sectors[sector_id]->get_controller().get_sfn0_fine_offset();
+  }
+  return 0;
 }

@@ -6,8 +6,10 @@
 #pragma once
 
 #include "ocudu/adt/span.h"
+#include "ocudu/bap/bap_types.h"
 #include "ocudu/iab/iab_mt_du_ipc.h"
 #include "ocudu/ocudulog/logger.h"
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -83,6 +85,12 @@ public:
   uint64_t du_to_mt_dropped_full() const;
   uint64_t mt_to_du_dropped_full() const;
 
+  /// Configures optional SCHED_FIFO RT priority (>0) and CPU affinity (>=0) with graceful EPERM fallback.
+  void set_rt_params(int rt_priority, int cpu_affinity);
+
+  const bap_latency_histogram_t& du_to_mt_latency_histogram() const noexcept { return du_to_mt_hist_; }
+  const bap_latency_histogram_t& mt_to_du_latency_histogram() const noexcept { return mt_to_du_hist_; }
+
 private:
   void rx_loop();
   void drain_mt_to_du_ring(const rx_pdu_callback_t& cb);
@@ -106,8 +114,16 @@ private:
   std::atomic<uint32_t> active_pushers_{0};
   std::atomic<uint32_t> tx_seq_{1};
 
-  std::mutex        uds_tx_mutex_;
-  std::mutex        tx_ring_mutex_;
+  std::mutex                         uds_tx_mutex_;
+  std::mutex                         ctrl_detach_mutex_;
+  std::atomic<uint64_t>              claim_idx_{0};
+  std::array<std::atomic<uint8_t>, IAB_IPC_SHM_RING_CAP> slot_committed_{};
+  std::atomic_flag                   commit_lock_ = ATOMIC_FLAG_INIT;
+  bap_latency_histogram_t            du_to_mt_hist_{};
+  bap_latency_histogram_t            mt_to_du_hist_{};
+  int                                rt_priority_  = 0;
+  int                                cpu_affinity_ = -1;
+  std::atomic<bool>                  rt_warned_once_{false};
   mutable std::mutex                 cb_mutex_;
   std::optional<iab_ipc_mt_ready_t>  last_mt_ready_;
   std::atomic<bool>                  has_rx_pdu_cb_{false};

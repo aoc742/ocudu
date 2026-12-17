@@ -110,6 +110,19 @@ bool bap_routing_table::is_bh_link_up(bap_address_t peer_bap_addr) const noexcep
   return it->second;
 }
 
+bool bap_routing_table::is_bh_link_up_atomic(bap_address_t                 peer_bap_addr,
+                                             span<const std::atomic<bool>> link_up_flags) noexcept
+{
+  if (!is_valid_bap_address(peer_bap_addr)) {
+    return false;
+  }
+  const size_t idx = peer_bap_addr.value();
+  if (idx >= link_up_flags.size()) {
+    return true;
+  }
+  return link_up_flags[idx].load(std::memory_order_acquire);
+}
+
 bool bap_routing_table::has_any_up_route_excluding(span<const bap_address_t> excluded_peers) const noexcept
 {
   for (const auto& entry : routes) {
@@ -120,6 +133,23 @@ bool bap_routing_table::has_any_up_route_excluding(span<const bap_address_t> exc
     const bool excluded = std::any_of(excluded_peers.begin(), excluded_peers.end(), [nh](bap_address_t p) {
       return p == nh;
     });
+    if (!excluded) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool bap_routing_table::has_any_up_route_excluding(span<const bap_address_t>     excluded_peers,
+                                                   span<const std::atomic<bool>> link_up_flags) const noexcept
+{
+  for (const auto& entry : routes) {
+    const bap_address_t nh = entry.second;
+    if (!is_bh_link_up_atomic(nh, link_up_flags)) {
+      continue;
+    }
+    const bool excluded =
+        std::any_of(excluded_peers.begin(), excluded_peers.end(), [nh](bap_address_t p) { return p == nh; });
     if (!excluded) {
       return true;
     }
@@ -177,6 +207,52 @@ bap_route_action_t bap_routing_table::resolve_rx_pdu(const bap_routing_id_t&    
       bap_route_action_t::kind::drop_no_route, INVALID_BAP_ADDRESS, effective_id, header_rewritten, rel17_rewritten, false};
 }
 
+bap_route_action_t bap_routing_table::resolve_rx_pdu(const bap_routing_id_t&      rx_id,
+                                                     std::optional<bap_address_t> prior_hop,
+                                                     span<const std::atomic<bool>> link_up_flags) const noexcept
+{
+  bap_routing_id_t effective_id     = rx_id;
+  bool             header_rewritten = false;
+  bool             rel17_rewritten  = false;
+
+  auto rw_it = rewrites.find(to_key(rx_id));
+  if (rw_it != rewrites.cend()) {
+    effective_id     = rw_it->second.egress;
+    header_rewritten = true;
+    rel17_rewritten  = true;
+  }
+
+  if (is_valid_bap_address(local_addr) && effective_id.bap_address == local_addr) {
+    return bap_route_action_t{
+        bap_route_action_t::kind::local_delivery, local_addr, effective_id, header_rewritten, rel17_rewritten, false};
+  }
+
+  auto rt_it = routes.find(to_key(effective_id));
+  if (rt_it != routes.cend() && is_bh_link_up_atomic(rt_it->second, link_up_flags)) {
+    return bap_route_action_t{
+        bap_route_action_t::kind::forward, rt_it->second, effective_id, header_rewritten, rel17_rewritten, false};
+  }
+
+  const route_key_t lower_key{effective_id.bap_address.value(), 0};
+  for (auto it = routes.lower_bound(lower_key);
+       it != routes.cend() && it->first.bap_address == effective_id.bap_address.value();
+       ++it) {
+    const bap_address_t candidate_nh = it->second;
+    if (!is_bh_link_up_atomic(candidate_nh, link_up_flags)) {
+      continue;
+    }
+    if (prior_hop.has_value() && candidate_nh == *prior_hop) {
+      continue;
+    }
+    bap_routing_id_t rerouted_id = from_key(it->first);
+    return bap_route_action_t{
+        bap_route_action_t::kind::forward, candidate_nh, rerouted_id, true, rel17_rewritten, true};
+  }
+
+  return bap_route_action_t{
+      bap_route_action_t::kind::drop_no_route, INVALID_BAP_ADDRESS, effective_id, header_rewritten, rel17_rewritten, false};
+}
+
 bap_route_action_t bap_routing_table::resolve_tx_pdu(const bap_routing_id_t& tx_id) const noexcept
 {
   auto rt_it = routes.find(to_key(tx_id));
@@ -189,6 +265,27 @@ bap_route_action_t bap_routing_table::resolve_tx_pdu(const bap_routing_id_t& tx_
        it != routes.cend() && it->first.bap_address == tx_id.bap_address.value();
        ++it) {
     if (!is_bh_link_up(it->second)) {
+      continue;
+    }
+    return bap_route_action_t{bap_route_action_t::kind::forward, it->second, from_key(it->first), true, false, true};
+  }
+
+  return bap_route_action_t{bap_route_action_t::kind::drop_no_route, INVALID_BAP_ADDRESS, tx_id, false, false, false};
+}
+
+bap_route_action_t bap_routing_table::resolve_tx_pdu(const bap_routing_id_t&     tx_id,
+                                                     span<const std::atomic<bool>> link_up_flags) const noexcept
+{
+  auto rt_it = routes.find(to_key(tx_id));
+  if (rt_it != routes.cend() && is_bh_link_up_atomic(rt_it->second, link_up_flags)) {
+    return bap_route_action_t{bap_route_action_t::kind::forward, rt_it->second, tx_id, false, false, false};
+  }
+
+  const route_key_t lower_key{tx_id.bap_address.value(), 0};
+  for (auto it = routes.lower_bound(lower_key);
+       it != routes.cend() && it->first.bap_address == tx_id.bap_address.value();
+       ++it) {
+    if (!is_bh_link_up_atomic(it->second, link_up_flags)) {
       continue;
     }
     return bap_route_action_t{bap_route_action_t::kind::forward, it->second, from_key(it->first), true, false, true};

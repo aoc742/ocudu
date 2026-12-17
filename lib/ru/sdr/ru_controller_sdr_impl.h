@@ -116,6 +116,25 @@ public:
   bool set_tx_time_offset(unsigned sector_id, phy_time_unit tx_time_offset) override;
 };
 
+/// SDR Radio Unit fine SFN0 timing sync controller implementation.
+class ru_timing_sync_controller_sdr_impl : public ru_timing_sync_controller
+{
+  std::vector<lower_phy_sector*> phy_sectors;
+  double                         srate_hz = 0.0;
+
+public:
+  ru_timing_sync_controller_sdr_impl() = default;
+
+  ru_timing_sync_controller_sdr_impl(std::vector<lower_phy_sector*> phy_sectors_, double srate_hz_) :
+    phy_sectors(std::move(phy_sectors_)), srate_hz(srate_hz_)
+  {
+  }
+
+  bool    set_sfn0_fine_offset(unsigned sector_id, int64_t offset_samples) override;
+  int64_t get_sfn0_fine_offset(unsigned sector_id) const override;
+  double  get_sampling_rate_hz() const override { return srate_hz; }
+};
+
 /// SDR Radio Unit controller implementation.
 class ru_controller_sdr_impl : public ru_controller, public ru_operation_controller
 {
@@ -144,6 +163,9 @@ public:
   ru_tx_time_offset_controller* get_tx_time_offset_controller() override { return &tx_time_offset_controller; }
 
   // See interface for documentation.
+  ru_timing_sync_controller* get_timing_sync_controller() override { return &timing_sync_controller; }
+
+  // See interface for documentation.
   void start() override;
 
   // See interface for documentation.
@@ -164,6 +186,7 @@ private:
   ru_cfo_controller_sdr_impl                           cfo_controller;
   ru_center_frequency_controller_sdr_impl              center_freq_controller;
   ru_tx_time_offset_controller_sdr_impl                tx_time_offset_controller;
+  ru_timing_sync_controller_sdr_impl                   timing_sync_controller;
 };
 
 } // namespace ocudu

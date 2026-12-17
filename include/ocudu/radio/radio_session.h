@@ -12,6 +12,8 @@
 
 namespace ocudu {
 
+class rf_frontend_blanking_controller;
+
 /// Describes a radio baseband unit session interface.
 class radio_session : public radio_base
 {
@@ -45,9 +47,17 @@ public:
   /// Any call to radio operation after calling stop() will return instantly without interacting with the physical
   /// radio.
   ///
+  /// Stops the radio session operation.
+  ///
+  /// Any call to radio operation after calling stop() will return instantly without interacting with the physical
+  /// radio.
+  ///
   /// \remark Calling stop() without having called start() results in undefined behavior.
   /// \remark Calling start() after stop() results in undefined behavior.
   virtual void stop() = 0;
+
+  /// Returns an optional RF front-end half-duplex blanking controller provided by this radio session.
+  virtual rf_frontend_blanking_controller* get_rf_frontend_blanking_controller() { return nullptr; }
 };
 
 } // namespace ocudu
