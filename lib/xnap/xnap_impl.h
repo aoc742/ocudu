@@ -6,6 +6,7 @@
 #pragma once
 
 #include "procedures/xnap_iab_transport_migration_procedure.h"
+#include "procedures/xnap_snode_procedures.h"
 #include "ue_context/xnap_ue_context.h"
 #include "xnap_context.h"
 #include "xnap_tx_pdu_notifier_with_log.h"
@@ -66,6 +67,17 @@ public:
 
   async_task<xnap_iab_resource_coordination_response>
   handle_iab_resource_coordination(const xnap_iab_resource_coordination_request& req) override;
+
+  async_task<xnap_snode_addition_response>
+  handle_snode_addition_request(const xnap_snode_addition_request& req) override;
+  void handle_snode_reconfig_complete_required(const xnap_snode_reconfig_complete& msg) override;
+  async_task<xnap_snode_modification_response>
+  handle_snode_modification_request(const xnap_snode_modification_request& req) override;
+  async_task<xnap_snode_release_response>
+       handle_snode_release_request(const xnap_snode_release_request& req) override;
+  void handle_rrc_transfer_required(const xnap_rrc_transfer_msg& msg) override;
+  void handle_scg_failure_info_report_required(const xnap_scg_failure_info_report& msg) override;
+  void handle_scg_failure_transfer_required(const xnap_scg_failure_transfer& msg) override;
 
   xnap_ue_context_removal_handler& get_xnap_ue_context_removal_handler() override { return *this; }
 
@@ -154,6 +166,15 @@ private:
   /// Handle incoming XnAP Proc 46 IABResourceCoordinationRequest.
   void handle_iab_resource_coordination_request(const asn1::xnap::iab_res_coordination_request_s& msg);
 
+  /// Handle incoming XnAP S-Node & RRCTransfer procedures.
+  void handle_snode_addition_request_rx(const asn1::xnap::sn_ode_addition_request_s& msg);
+  void handle_snode_reconfig_complete_rx(const asn1::xnap::sn_ode_recfg_complete_s& msg);
+  void handle_snode_modification_request_rx(const asn1::xnap::sn_ode_mod_request_s& msg);
+  void handle_snode_release_request_rx(const asn1::xnap::sn_ode_release_request_s& msg);
+  void handle_rrc_transfer_rx(const asn1::xnap::rrc_transfer_s& msg);
+  void handle_scg_failure_info_report_rx(const asn1::xnap::scg_fail_info_report_s& msg);
+  void handle_scg_failure_transfer_rx(const asn1::xnap::scg_fail_transfer_s& msg);
+
   /// Resolve UE index from either F1-terminating or non-F1-terminating XnAP UE ID.
   cu_cp_ue_index_t resolve_iab_migration_ue_index(uint64_t id1, uint64_t id2) const;
 
@@ -222,6 +243,11 @@ private:
   xnap_iab_migration_mgmt_event_source iab_migration_mgmt_outcome;
   xnap_iab_migration_mod_event_source  iab_migration_mod_outcome;
   xnap_iab_res_coord_event_source      iab_res_coord_outcome;
+
+  /// S-Node procedure event sources (Procs 7, 9, 11).
+  xnap_snode_add_event_source snode_add_outcome;
+  xnap_snode_mod_event_source snode_mod_outcome;
+  xnap_snode_rel_event_source snode_rel_outcome;
 
   /// Lazy standalone scheduler used only if Procs 44/45/46 arrive without an associated UE context.
   std::unique_ptr<fifo_async_task_scheduler> standalone_iab_sched;

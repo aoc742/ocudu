@@ -123,6 +123,51 @@ public:
     return cu_cp_handler->handle_xnap_iab_resource_coordination_request(req);
   }
 
+  async_task<xnap_snode_addition_response>
+  on_snode_addition_request(const xnap_snode_addition_request& req) override
+  {
+    ocudu_assert(cu_cp_handler != nullptr, "CU-CP XNAP handler must not be nullptr");
+    return cu_cp_handler->handle_xnap_snode_addition_request(req, xnc_index);
+  }
+
+  void on_snode_reconfig_complete_received(const xnap_snode_reconfig_complete& msg) override
+  {
+    ocudu_assert(cu_cp_handler != nullptr, "CU-CP XNAP handler must not be nullptr");
+    cu_cp_handler->handle_xnap_snode_reconfig_complete_received(msg);
+  }
+
+  async_task<xnap_snode_modification_response>
+  on_snode_modification_request(const xnap_snode_modification_request& req) override
+  {
+    ocudu_assert(cu_cp_handler != nullptr, "CU-CP XNAP handler must not be nullptr");
+    return cu_cp_handler->handle_xnap_snode_modification_request(req);
+  }
+
+  async_task<xnap_snode_release_response>
+  on_snode_release_request(const xnap_snode_release_request& req) override
+  {
+    ocudu_assert(cu_cp_handler != nullptr, "CU-CP XNAP handler must not be nullptr");
+    return cu_cp_handler->handle_xnap_snode_release_request(req);
+  }
+
+  void on_rrc_transfer_received(const xnap_rrc_transfer_msg& msg) override
+  {
+    ocudu_assert(cu_cp_handler != nullptr, "CU-CP XNAP handler must not be nullptr");
+    cu_cp_handler->handle_xnap_rrc_transfer_received(msg);
+  }
+
+  void on_scg_failure_info_report_received(const xnap_scg_failure_info_report& msg) override
+  {
+    ocudu_assert(cu_cp_handler != nullptr, "CU-CP XNAP handler must not be nullptr");
+    cu_cp_handler->handle_xnap_scg_failure_info_report_received(msg);
+  }
+
+  void on_scg_failure_transfer_received(const xnap_scg_failure_transfer& msg) override
+  {
+    ocudu_assert(cu_cp_handler != nullptr, "CU-CP XNAP handler must not be nullptr");
+    cu_cp_handler->handle_xnap_scg_failure_transfer_received(msg);
+  }
+
 private:
   cu_cp_xnap_handler* cu_cp_handler = nullptr;
   xnc_peer_index_t    xnc_index     = xnc_peer_index_t::invalid;

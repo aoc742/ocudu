@@ -16,6 +16,7 @@ set(SOURCES
         xnap_handover_preparation_procedure_test.cpp
         xnap_retrieve_ue_context_procedure_test.cpp
         xnap_iab_migration_test.cpp
+        xnap_snode_test.cpp
         )
 
 add_executable(xnap_test ${SOURCES})

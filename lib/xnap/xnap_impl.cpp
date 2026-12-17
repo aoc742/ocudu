@@ -50,7 +50,10 @@ xnap_impl::xnap_impl(xnc_peer_index_t          xnc_index_,
   cfg_update_outcome(timer_factory{timers, ctrl_exec}),
   iab_migration_mgmt_outcome(timer_factory{timers, ctrl_exec}),
   iab_migration_mod_outcome(timer_factory{timers, ctrl_exec}),
-  iab_res_coord_outcome(timer_factory{timers, ctrl_exec})
+  iab_res_coord_outcome(timer_factory{timers, ctrl_exec}),
+  snode_add_outcome(timer_factory{timers, ctrl_exec}),
+  snode_mod_outcome(timer_factory{timers, ctrl_exec}),
+  snode_rel_outcome(timer_factory{timers, ctrl_exec})
 {
 }
 
@@ -74,6 +77,9 @@ async_task<void> xnap_impl::stop()
   iab_migration_mgmt_outcome.stop();
   iab_migration_mod_outcome.stop();
   iab_res_coord_outcome.stop();
+  snode_add_outcome.stop();
+  snode_mod_outcome.stop();
+  snode_rel_outcome.stop();
 
   // Cancel pending per-UE transactions (e.g. Handover Preparation, SN Status Transfer).
   ue_ctxt_list.cancel_all_transactions();
@@ -201,6 +207,27 @@ void xnap_impl::handle_initiating_message(const init_msg_s& msg)
     case xnap_elem_procs_o::init_msg_c::types_opts::iab_res_coordination_request:
       handle_iab_resource_coordination_request(msg.value.iab_res_coordination_request());
       break;
+    case xnap_elem_procs_o::init_msg_c::types_opts::sn_ode_addition_request:
+      handle_snode_addition_request_rx(msg.value.sn_ode_addition_request());
+      break;
+    case xnap_elem_procs_o::init_msg_c::types_opts::sn_ode_recfg_complete:
+      handle_snode_reconfig_complete_rx(msg.value.sn_ode_recfg_complete());
+      break;
+    case xnap_elem_procs_o::init_msg_c::types_opts::sn_ode_mod_request:
+      handle_snode_modification_request_rx(msg.value.sn_ode_mod_request());
+      break;
+    case xnap_elem_procs_o::init_msg_c::types_opts::sn_ode_release_request:
+      handle_snode_release_request_rx(msg.value.sn_ode_release_request());
+      break;
+    case xnap_elem_procs_o::init_msg_c::types_opts::rrc_transfer:
+      handle_rrc_transfer_rx(msg.value.rrc_transfer());
+      break;
+    case xnap_elem_procs_o::init_msg_c::types_opts::scg_fail_info_report:
+      handle_scg_failure_info_report_rx(msg.value.scg_fail_info_report());
+      break;
+    case xnap_elem_procs_o::init_msg_c::types_opts::scg_fail_transfer:
+      handle_scg_failure_transfer_rx(msg.value.scg_fail_transfer());
+      break;
     default:
       logger.error("Initiating message of type {} is not supported", msg.value.type().to_string());
   }
@@ -256,6 +283,15 @@ void xnap_impl::handle_successful_outcome(const successful_outcome_s& outcome)
     case xnap_elem_procs_o::successful_outcome_c::types_opts::iab_res_coordination_resp:
       iab_res_coord_outcome.set(outcome.value.iab_res_coordination_resp());
       break;
+    case xnap_elem_procs_o::successful_outcome_c::types_opts::sn_ode_addition_request_ack:
+      snode_add_outcome.set(outcome.value.sn_ode_addition_request_ack());
+      break;
+    case xnap_elem_procs_o::successful_outcome_c::types_opts::sn_ode_mod_request_ack:
+      snode_mod_outcome.set(outcome.value.sn_ode_mod_request_ack());
+      break;
+    case xnap_elem_procs_o::successful_outcome_c::types_opts::sn_ode_release_request_ack:
+      snode_rel_outcome.set(outcome.value.sn_ode_release_request_ack());
+      break;
     default:
       logger.error("Successful outcome of type {} is not supported", outcome.value.type().to_string());
   }
@@ -305,6 +341,15 @@ void xnap_impl::handle_unsuccessful_outcome(const unsuccessful_outcome_s& outcom
     } break;
     case xnap_elem_procs_o::unsuccessful_outcome_c::types_opts::iab_transport_migration_management_reject:
       iab_migration_mgmt_outcome.set(outcome.value.iab_transport_migration_management_reject());
+      break;
+    case xnap_elem_procs_o::unsuccessful_outcome_c::types_opts::sn_ode_addition_request_reject:
+      snode_add_outcome.set(outcome.value.sn_ode_addition_request_reject());
+      break;
+    case xnap_elem_procs_o::unsuccessful_outcome_c::types_opts::sn_ode_mod_request_reject:
+      snode_mod_outcome.set(outcome.value.sn_ode_mod_request_reject());
+      break;
+    case xnap_elem_procs_o::unsuccessful_outcome_c::types_opts::sn_ode_release_reject:
+      snode_rel_outcome.set(outcome.value.sn_ode_release_reject());
       break;
     default:
       logger.error("Unsuccessful outcome of type {} is not supported", outcome.value.type().to_string());
@@ -1117,6 +1162,180 @@ void xnap_impl::handle_iab_transport_migration_management_request(
         });
   };
   schedule_iab_migration_responder(ue_idx, make_responder);
+}
+
+async_task<xnap_snode_addition_response>
+xnap_impl::handle_snode_addition_request(const xnap_snode_addition_request& req)
+{
+  return track_ue_procedure(
+      launch_async<xnap_snode_addition_procedure>(xnap_cfg, req, tx_notifier, snode_add_outcome, logger));
+}
+
+void xnap_impl::handle_snode_reconfig_complete_required(const xnap_snode_reconfig_complete& msg)
+{
+  xnap_message pdu = {};
+  pdu.pdu.set_init_msg();
+  pdu.pdu.init_msg().load_info_obj(ASN1_XNAP_ID_S_NGRAN_NODE_RECFG_COMPLETION);
+  snode_reconfig_complete_to_asn1(*pdu.pdu.init_msg().value.sn_ode_recfg_complete(), msg);
+  if (not tx_notifier.on_new_message(pdu)) {
+    logger.warning("Failed to transmit SNodeReconfigurationComplete");
+  }
+}
+
+async_task<xnap_snode_modification_response>
+xnap_impl::handle_snode_modification_request(const xnap_snode_modification_request& req)
+{
+  return track_ue_procedure(
+      launch_async<xnap_snode_modification_procedure>(xnap_cfg, req, tx_notifier, snode_mod_outcome, logger));
+}
+
+async_task<xnap_snode_release_response>
+xnap_impl::handle_snode_release_request(const xnap_snode_release_request& req)
+{
+  return track_ue_procedure(
+      launch_async<xnap_snode_release_procedure>(xnap_cfg, req, tx_notifier, snode_rel_outcome, logger));
+}
+
+void xnap_impl::handle_rrc_transfer_required(const xnap_rrc_transfer_msg& msg)
+{
+  xnap_message pdu = {};
+  pdu.pdu.set_init_msg();
+  pdu.pdu.init_msg().load_info_obj(ASN1_XNAP_ID_RRC_TRANSFER);
+  rrc_transfer_to_asn1(*pdu.pdu.init_msg().value.rrc_transfer(), msg);
+  if (not tx_notifier.on_new_message(pdu)) {
+    logger.warning("Failed to transmit XnAP RRCTransfer");
+  }
+}
+
+void xnap_impl::handle_scg_failure_info_report_required(const xnap_scg_failure_info_report& msg)
+{
+  xnap_message pdu = {};
+  pdu.pdu.set_init_msg();
+  pdu.pdu.init_msg().load_info_obj(ASN1_XNAP_ID_SCG_FAIL_INFO_REPORT);
+  scg_failure_info_report_to_asn1(*pdu.pdu.init_msg().value.scg_fail_info_report(), msg);
+  if (not tx_notifier.on_new_message(pdu)) {
+    logger.warning("Failed to transmit ScgFailureInformationReport");
+  }
+}
+
+void xnap_impl::handle_scg_failure_transfer_required(const xnap_scg_failure_transfer& msg)
+{
+  xnap_message pdu = {};
+  pdu.pdu.set_init_msg();
+  pdu.pdu.init_msg().load_info_obj(ASN1_XNAP_ID_SCG_FAIL_TRANSFER);
+  scg_failure_transfer_to_asn1(*pdu.pdu.init_msg().value.scg_fail_transfer(), msg);
+  if (not tx_notifier.on_new_message(pdu)) {
+    logger.warning("Failed to transmit ScgFailureTransfer");
+  }
+}
+
+void xnap_impl::handle_snode_addition_request_rx(const asn1::xnap::sn_ode_addition_request_s& msg)
+{
+  xnap_snode_addition_request req;
+  asn1_to_snode_addition_request(req, *msg);
+  req.ue_index = resolve_iab_migration_ue_index(req.m_ng_ran_node_ue_xnap_id, req.s_ng_ran_node_ue_xnap_id.value_or(0));
+
+  logger.info("Received SNodeAdditionRequest (mn_ue_xnap_id={}, iab_node={}, f1_term={})",
+              req.m_ng_ran_node_ue_xnap_id,
+              req.iab_node_ind,
+              req.f1_terminating_iab_donor_ind);
+
+  const cu_cp_ue_index_t ue_idx        = req.ue_index;
+  auto                   make_responder = [this, req = std::move(req)]() -> async_task<void> {
+    return launch_async(
+        [this, req, resp = xnap_snode_addition_response{}](coro_context<async_task<void>>& ctx) mutable {
+          CORO_BEGIN(ctx);
+          CORO_AWAIT_VALUE(resp, cu_cp_notifier.on_snode_addition_request(req));
+          {
+            xnap_message reply = {};
+            snode_addition_response_to_asn1(reply, req, resp);
+            if (not tx_notifier.on_new_message(reply)) {
+              logger.warning("Failed to transmit SNodeAdditionRequest response");
+            }
+          }
+          CORO_RETURN();
+        });
+  };
+  schedule_iab_migration_responder(ue_idx, make_responder);
+}
+
+void xnap_impl::handle_snode_reconfig_complete_rx(const asn1::xnap::sn_ode_recfg_complete_s& msg)
+{
+  xnap_snode_reconfig_complete parsed;
+  asn1_to_snode_reconfig_complete(parsed, *msg);
+  cu_cp_notifier.on_snode_reconfig_complete_received(parsed);
+}
+
+void xnap_impl::handle_snode_modification_request_rx(const asn1::xnap::sn_ode_mod_request_s& msg)
+{
+  xnap_snode_modification_request req;
+  asn1_to_snode_modification_request(req, *msg);
+  req.ue_index = resolve_iab_migration_ue_index(req.m_ng_ran_node_ue_xnap_id, req.s_ng_ran_node_ue_xnap_id);
+
+  const cu_cp_ue_index_t ue_idx        = req.ue_index;
+  auto                   make_responder = [this, req = std::move(req)]() -> async_task<void> {
+    return launch_async(
+        [this, req, resp = xnap_snode_modification_response{}](coro_context<async_task<void>>& ctx) mutable {
+          CORO_BEGIN(ctx);
+          CORO_AWAIT_VALUE(resp, cu_cp_notifier.on_snode_modification_request(req));
+          {
+            xnap_message reply = {};
+            snode_modification_response_to_asn1(reply, req, resp);
+            if (not tx_notifier.on_new_message(reply)) {
+              logger.warning("Failed to transmit SNodeModificationRequest response");
+            }
+          }
+          CORO_RETURN();
+        });
+  };
+  schedule_iab_migration_responder(ue_idx, make_responder);
+}
+
+void xnap_impl::handle_snode_release_request_rx(const asn1::xnap::sn_ode_release_request_s& msg)
+{
+  xnap_snode_release_request req;
+  asn1_to_snode_release_request(req, *msg);
+  req.ue_index =
+      resolve_iab_migration_ue_index(req.m_ng_ran_node_ue_xnap_id, req.s_ng_ran_node_ue_xnap_id.value_or(0));
+
+  const cu_cp_ue_index_t ue_idx        = req.ue_index;
+  auto                   make_responder = [this, req = std::move(req)]() -> async_task<void> {
+    return launch_async(
+        [this, req, resp = xnap_snode_release_response{}](coro_context<async_task<void>>& ctx) mutable {
+          CORO_BEGIN(ctx);
+          CORO_AWAIT_VALUE(resp, cu_cp_notifier.on_snode_release_request(req));
+          {
+            xnap_message reply = {};
+            snode_release_response_to_asn1(reply, req, resp);
+            if (not tx_notifier.on_new_message(reply)) {
+              logger.warning("Failed to transmit SNodeReleaseRequest response");
+            }
+          }
+          CORO_RETURN();
+        });
+  };
+  schedule_iab_migration_responder(ue_idx, make_responder);
+}
+
+void xnap_impl::handle_rrc_transfer_rx(const asn1::xnap::rrc_transfer_s& msg)
+{
+  xnap_rrc_transfer_msg parsed;
+  asn1_to_rrc_transfer(parsed, *msg);
+  cu_cp_notifier.on_rrc_transfer_received(parsed);
+}
+
+void xnap_impl::handle_scg_failure_info_report_rx(const asn1::xnap::scg_fail_info_report_s& msg)
+{
+  xnap_scg_failure_info_report parsed;
+  asn1_to_scg_failure_info_report(parsed, *msg);
+  cu_cp_notifier.on_scg_failure_info_report_received(parsed);
+}
+
+void xnap_impl::handle_scg_failure_transfer_rx(const asn1::xnap::scg_fail_transfer_s& msg)
+{
+  xnap_scg_failure_transfer parsed;
+  asn1_to_scg_failure_transfer(parsed, *msg);
+  cu_cp_notifier.on_scg_failure_transfer_received(parsed);
 }
 
 void xnap_impl::handle_iab_transport_migration_modification_request(

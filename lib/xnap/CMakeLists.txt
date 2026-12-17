@@ -16,6 +16,7 @@ set(SOURCES
         procedures/xn_setup_procedure.cpp
         procedures/xnap_sn_status_transfer_procedure.cpp
         procedures/xnap_iab_transport_migration_procedure.cpp
+        procedures/xnap_snode_procedures.cpp
         xnap_asn1_utils.cpp
         xnap_factory.cpp
         xnap_impl.cpp
