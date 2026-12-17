@@ -292,8 +292,8 @@ void si_scheduler::try_schedule_short_message(cell_slot_resource_allocator& slot
                                               bool                          include_pws_indication)
 {
   slot_point pdcch_slot = slot_alloc.slot;
-  if (not cell_cfg.is_dl_enabled(pdcch_slot)) {
-    // Skip UL slots.
+  if (not cell_cfg.is_dl_enabled(pdcch_slot) or not cell_cfg.is_iab_dl_slot_available(pdcch_slot)) {
+    // Skip UL or IAB-blocked slots.
     return;
   }
   // Verify there is space in PDSCH and PDCCH result lists for new allocations.

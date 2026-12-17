@@ -27,6 +27,7 @@ public:
 
   void handle_slice_reconfiguration_request(const du_cell_slice_reconfig_request& req) override;
   void handle_ntn_ul_ta_update(const sched_cell_ntn_ul_ta_update& req) override;
+  void handle_iab_hsna_config_update(const sched_cell_iab_hsna_update& update) override;
 
   // Sys Info handling.
   void handle_si_update_request(const si_scheduling_update_request& req) override;

@@ -185,7 +185,8 @@ async_task<void> mac_cell_processor::reconfigure(const mac_dl_cell_reconfig_requ
   return launch_async([this, request](coro_context<async_task<void>>& ctx) mutable {
     CORO_BEGIN(ctx);
 
-    if (request.slice_reconf_req.has_value() or request.ntn_ul_ta_update.has_value()) {
+    if (request.slice_reconf_req.has_value() or request.ntn_ul_ta_update.has_value() or
+        request.iab_hsna_update.has_value()) {
       // Change to respective DL cell executor context. Both updates mutate the scheduler cell configuration, which is
       // read on the slot indication critical path.
       CORO_AWAIT(execute_on_blocking(cell_exec, timers));
@@ -197,6 +198,9 @@ async_task<void> mac_cell_processor::reconfigure(const mac_dl_cell_reconfig_requ
         }
         if (request.ntn_ul_ta_update.has_value()) {
           sched.handle_ntn_ul_ta_update(request.ntn_ul_ta_update.value());
+        }
+        if (request.iab_hsna_update.has_value()) {
+          sched.handle_iab_hsna_config_update(request.iab_hsna_update.value());
         }
       }
 
@@ -513,6 +517,8 @@ static dci_payload encode_dci(const pdcch_dl_information& pdcch)
       return dci_1_0_p_rnti_pack(pdcch.dci.as_p_rnti_f1_0());
     case dci_dl_rnti_config_type::c_rnti_f1_1:
       return dci_1_1_pack(pdcch.dci.as_c_rnti_f1_1());
+    case dci_dl_rnti_config_type::ai_rnti_f2_5:
+      return dci_2_5_ai_rnti_pack(pdcch.dci.as_ai_rnti_f2_5());
     default:
       ocudu_terminate("Invalid DCI format");
   }

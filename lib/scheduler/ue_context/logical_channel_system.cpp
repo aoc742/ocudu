@@ -1106,7 +1106,9 @@ void logical_channel_system::handle_mac_ce_indication(soa::row_id ue_row_id, con
   auto       ce_list            = ue_ch_ctx.pending_ces.get_list(pending_ces);
   auto       tail               = ce_list.before_begin();
   const bool supersedes_pending = ce.ce_lcid == lcid_dl_sch_t::TA_CMD or
-                                  ce.ce_lcid == lcid_dl_sch_t::from_elcid(elcid_dl_sch_t::DIFFERENTIAL_KOFFSET);
+                                  ce.ce_lcid == lcid_dl_sch_t::from_elcid(elcid_dl_sch_t::DIFFERENTIAL_KOFFSET) or
+                                  ce.ce_lcid == lcid_dl_sch_t::from_elcid(elcid_dl_sch_t::PROVIDED_GUARD_SYMBOLS) or
+                                  ce.ce_lcid == lcid_dl_sch_t::from_elcid(elcid_dl_sch_t::TIMING_DELTA);
   for (auto it = ce_list.begin(); it != ce_list.end(); ++it) {
     if (supersedes_pending and ce.ce_lcid == it->info.ce_lcid) {
       // A newer command of the same kind replaces the one still queued.
@@ -1207,6 +1209,78 @@ void logical_channel_system::handle_bsr_indication(soa::row_id ue_row_id, const 
       on_single_ext_lcg_buf_st_update(u, ext_it->first, lc_mapper.ul_slice_id(lcg_rid), buf_st.value(), prev_buf_st);
     }
   }
+  if (srb_lcg_reported) {
+    refresh_fallback_pending_data(ue_row_id);
+  }
+}
+
+void logical_channel_system::handle_preemptive_bsr_indication(soa::row_id                        ue_row_id,
+                                                              const ul_iab_bsr_indication_message& msg)
+{
+  static constexpr unsigned max_buffer_status = 1U << 24U;
+  auto                      u                 = get_ue(ue_row_id);
+  auto&                     ue_ch             = u.at<ue_ul_channel_context>();
+
+  bool srb_lcg_reported = false;
+
+  for (const auto& lcg_report : msg.reported_lcgs) {
+    if (lcg_report.nof_bytes == 0) {
+      continue;
+    }
+
+    auto credit_ext = [&](soa::row_id lcg_rid, ext_lcg_id_t ext_id) {
+      units::bytes& buf_st      = lc_mapper.ul_buf_st(lcg_rid);
+      const auto    prev_buf_st = buf_st.value();
+      const auto    boosted =
+          std::min<uint64_t>(static_cast<uint64_t>(prev_buf_st) + lcg_report.nof_bytes, max_buffer_status);
+      buf_st = units::bytes{static_cast<unsigned>(boosted)};
+      if (unsigned* sched_bytes_accum = lc_mapper.ul_sched_bytes_accum(lcg_rid); sched_bytes_accum != nullptr) {
+        *sched_bytes_accum = 0;
+      }
+      on_single_ext_lcg_buf_st_update(u, ext_id, lc_mapper.ul_slice_id(lcg_rid), buf_st.value(), prev_buf_st);
+    };
+
+    auto credit_leg = [&](soa::row_id lcg_rid, lcg_id_t leg_id) {
+      srb_lcg_reported |= (leg_id == uint_to_lcg_id(0));
+      units::bytes& buf_st      = lc_mapper.ul_buf_st(lcg_rid);
+      const auto    prev_buf_st = buf_st.value();
+      const auto    boosted =
+          std::min<uint64_t>(static_cast<uint64_t>(prev_buf_st) + lcg_report.nof_bytes, max_buffer_status);
+      buf_st = units::bytes{static_cast<unsigned>(boosted)};
+      if (unsigned* sched_bytes_accum = lc_mapper.ul_sched_bytes_accum(lcg_rid); sched_bytes_accum != nullptr) {
+        *sched_bytes_accum = 0;
+      }
+      on_single_lcg_buf_st_update(u, leg_id, lc_mapper.ul_slice_id(lcg_rid), buf_st.value(), prev_buf_st);
+    };
+
+    if (auto ext_it = ue_ch.ext_lcgs.find(lcg_report.lcg_id); ext_it != ue_ch.ext_lcgs.end()) {
+      credit_ext(ext_it->second, ext_it->first);
+      continue;
+    }
+    if (lcg_report.lcg_id.value() < MAX_NOF_LCGS) {
+      const lcg_id_t legacy_lcg = uint_to_lcg_id(lcg_report.lcg_id.value());
+      if (auto leg_it = ue_ch.lcgs.find(legacy_lcg); leg_it != ue_ch.lcgs.end()) {
+        credit_leg(leg_it->second, leg_it->first);
+        continue;
+      }
+    }
+    // Fallback: if exact LCG is not configured yet on parent link, boost the highest-priority configured ext_lcg/lcg
+    // (preferring non-SRB0 LCG if present) so the pre-emptive UL grant is still triggered.
+    if (not ue_ch.ext_lcgs.empty()) {
+      auto ext_it = ue_ch.ext_lcgs.begin();
+      credit_ext(ext_it->second, ext_it->first);
+    } else if (not ue_ch.lcgs.empty()) {
+      auto leg_it = ue_ch.lcgs.begin();
+      for (auto it = ue_ch.lcgs.begin(); it != ue_ch.lcgs.end(); ++it) {
+        if (it->first != uint_to_lcg_id(0)) {
+          leg_it = it;
+          break;
+        }
+      }
+      credit_leg(leg_it->second, leg_it->first);
+    }
+  }
+
   if (srb_lcg_reported) {
     refresh_fallback_pending_data(ue_row_id);
   }
@@ -1805,6 +1879,11 @@ void ue_logical_channel_repository::handle_bsr_indication(const ul_bsr_indicatio
 void ue_logical_channel_repository::handle_iab_bsr_indication(const ul_iab_bsr_indication_message& msg)
 {
   parent->handle_iab_bsr_indication(ue_row_id, msg);
+}
+
+void ue_logical_channel_repository::handle_preemptive_bsr_indication(const ul_iab_bsr_indication_message& msg)
+{
+  parent->handle_preemptive_bsr_indication(ue_row_id, msg);
 }
 
 void ue_logical_channel_repository::handle_sr_indication(slot_point uci_slot)

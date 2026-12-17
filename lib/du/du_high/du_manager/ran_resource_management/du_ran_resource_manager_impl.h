@@ -88,6 +88,8 @@ public:
 
   const cell_rrm_config& get_cell_rrm_config(du_cell_index_t cell_index) const override;
 
+  void update_iab_hsna_config(const sched_cell_iab_hsna_update& update) override;
+
   /// \brief Updates a UE's cell configuration context based on the F1 UE Context Update request.
   ///
   /// UE Context updates may include the addition of new bearers, reservation of PUCCH Resources for Scheduling

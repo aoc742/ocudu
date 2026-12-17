@@ -10,6 +10,7 @@
 #include "ocudu/adt/span.h"
 #include "ocudu/asn1/rrc_nr/cell_group_config.h"
 #include "ocudu/asn1/rrc_nr/dl_dcch_msg.h"
+#include "ocudu/asn1/rrc_nr/serving_cell.h"
 #include "ocudu/asn1/rrc_nr/ul_dcch_msg.h"
 #include "ocudu/asn1/rrc_nr/ul_dcch_msg_ies.h"
 #include "ocudu/rrc/rrc_resume.h"
@@ -79,5 +80,13 @@ void fill_asn1_cell_group_cfg_iab(asn1::rrc_nr::cell_group_cfg_s&        cell_gr
                                   span<const uint16_t>                   bh_rlc_channels_to_release,
                                   span<const rrc_iab_resource_cfg_r17>   iab_res_to_add_mod   = {},
                                   span<const uint32_t>                   iab_res_to_release   = {});
+
+/// \brief Populates IAB TDD-UL-DL-ConfigDedicated-IAB-MT-r16, AvailabilityIndicator-r16, SlotFormatIndicator,
+/// and SearchSpaceExt-r16 DCI 2_5 monitoring fields on ServingCellConfig.
+void fill_asn1_serving_cell_iab_tdd(asn1::rrc_nr::serving_cell_cfg_s&                    serving_cell_cfg,
+                                    const std::optional<rrc_tdd_ul_dl_cfg_ded_iab_mt_r16>& tdd_ded_iab_mt,
+                                    const std::optional<rrc_availability_ind_r16>&         availability_ind,
+                                    const std::optional<rrc_slot_format_indicator>&        sfi = std::nullopt,
+                                    span<const rrc_search_space_ext_r16_dci_2_5> css_dci_2_5_list = {});
 
 } // namespace ocudu::ocucp

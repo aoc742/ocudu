@@ -426,7 +426,7 @@ ue_cell_grid_allocator::set_pdsch_params(dl_grant_info& grant, const vrb_alloc& 
   const cell_configuration& cell_cfg = ue_cell_cfg.cell_cfg_common;
   const bool                is_retx  = grant.h_dl.nof_retxs() != 0;
   const sch_mcs_index       mcs      = grant.cfg.recommended_mcs;
-  const pdsch_config_params pdsch_cfg =
+  pdsch_config_params       pdsch_cfg =
       ss_info.get_pdsch_config(pdsch_td_res_index, grant.cfg.dmrs_ports, grant.cfg.nof_dmrs_cdm_groups_without_data);
   const unsigned k1 = grant.uci_alloc.k1;
 
@@ -445,9 +445,9 @@ ue_cell_grid_allocator::set_pdsch_params(dl_grant_info& grant, const vrb_alloc& 
   }
 
   const prb_bitmap prbs = compute_pdsch_prbs(ss_info, vrbs, enable_interleaving);
-  ocudu_sanity_check(not pdsch_collides(pdsch_alloc.dl_res_grid, ss_info, pdsch_td_cfg.symbols, prbs),
+  ocudu_sanity_check(not pdsch_collides(pdsch_alloc.dl_res_grid, ss_info, pdsch_cfg.symbols, prbs),
                      "Invalid calculation of PDSCH RBs. Used CRBs={:i}. Allocated CRBs={:i}.",
-                     pdsch_alloc.dl_res_grid.used_crbs(scs, {0, cell_cfg.nof_dl_prbs}, pdsch_td_cfg.symbols),
+                     pdsch_alloc.dl_res_grid.used_crbs(scs, {0, cell_cfg.nof_dl_prbs}, pdsch_cfg.symbols),
                      prb_to_crb(ss_info.dl_crb_lims, prbs));
 
   sch_mcs_tbs mcs_tbs_info;
@@ -470,7 +470,7 @@ ue_cell_grid_allocator::set_pdsch_params(dl_grant_info& grant, const vrb_alloc& 
   }
 
   // Mark resources as occupied in the ResourceGrid.
-  fill_pdsch_prbs(pdsch_alloc.dl_res_grid, ss_info, pdsch_td_cfg.symbols, prbs);
+  fill_pdsch_prbs(pdsch_alloc.dl_res_grid, ss_info, pdsch_cfg.symbols, prbs);
 
   // Compute TPC for PUCCH. With PDSCH repetitions, the PUCCH takes place k1 slots after the last occasion.
   const unsigned last_occasion_offset = grant.reps.has_value() ? grant.reps->nof_occasions - 1 : 0;
@@ -631,7 +631,7 @@ ue_cell_grid_allocator::set_pdsch_params(dl_grant_info& grant, const vrb_alloc& 
           rep_alloc.result_reader().dl().sibs().size() + rep_alloc.result_reader().dl().paging_grants().size() +
           rep_alloc.result_reader().dl().rar_grants().size() + rep_alloc.result_builder().dl().ue_grants().size();
       if (rep_alloc.result_builder().dl().ue_grants().full() or nof_other_grants >= expert_cfg.max_pdschs_per_slot or
-          pdsch_collides(rep_alloc.dl_res_grid, ss_info, pdsch_td_cfg.symbols, prbs)) {
+          pdsch_collides(rep_alloc.dl_res_grid, ss_info, pdsch_cfg.symbols, prbs)) {
         logger.debug("ue={} rnti={}: Skipping PDSCH repetition occasion at slot={}. Cause: No space in the grid.",
                      u.ue_index,
                      u.crnti,
@@ -719,13 +719,33 @@ ue_cell_grid_allocator::allocate_ul_grant(const ue_newtx_ul_grant_request& reque
   unsigned pending_uci_harq_bits =
       uci_alloc.get_scheduled_pdsch_counter_in_ue_uci(request.pusch_slot, request.user.crnti());
 
+  const cell_configuration&    cell_cfg          = ue_cc.cfg().cell_cfg_common;
+  ofdm_symbol_range            allowed_ul_symbols = request.allowed_symbols;
+  if (cell_cfg.is_iab_switching_slot(request.pusch_slot)) {
+    const uint8_t gs = ue_cc.get_desired_guard_symbols_for_slot(request.pusch_slot.slot_index());
+    if (gs > 0) {
+      if (allowed_ul_symbols.length() > gs) {
+        if ((cell_cfg.is_dl_enabled(request.pusch_slot) and cell_cfg.is_ul_enabled(request.pusch_slot)) or
+            not cell_cfg.is_iab_ul_slot_available(request.pusch_slot - 1)) {
+          allowed_ul_symbols =
+              ofdm_symbol_range{allowed_ul_symbols.start() + gs, allowed_ul_symbols.stop()};
+        } else {
+          allowed_ul_symbols =
+              ofdm_symbol_range{allowed_ul_symbols.start(), allowed_ul_symbols.stop() - gs};
+        }
+      } else {
+        allowed_ul_symbols = ofdm_symbol_range{0, 0};
+      }
+    }
+  }
+
   // Select PDCCH searchSpace and PUSCH time-domain resource config.
   auto sched_ctxt = sched_helper::get_newtx_ul_sched_context(request.user,
                                                              cell_alloc[0].slot,
                                                              request.pusch_slot,
                                                              pending_uci_harq_bits,
                                                              request.pending_bytes,
-                                                             request.allowed_symbols,
+                                                             allowed_ul_symbols,
                                                              request.restrictions);
   if (not sched_ctxt.has_value()) {
     return make_unexpected(alloc_status::skip_ue);
@@ -843,7 +863,8 @@ ue_cell_grid_allocator::select_pusch_repetitions(const ue_cell&           ue_cc,
         }
         return std::nullopt;
       }
-    } while (not cell_cfg.is_fully_ul_enabled(cell_alloc[offset].slot));
+    } while (not cell_cfg.is_fully_ul_enabled(cell_alloc[offset].slot) or
+             not cell_cfg.is_iab_ul_slot_available(cell_alloc[offset].slot));
 
     const slot_point occasion_slot = cell_alloc[offset].slot;
 
@@ -949,13 +970,33 @@ ue_cell_grid_allocator::allocate_ul_grant(const ue_retx_ul_grant_request& reques
   unsigned pending_uci_harq_bits =
       uci_alloc.get_scheduled_pdsch_counter_in_ue_uci(request.pusch_slot, request.user.crnti());
 
+  const cell_configuration&    cell_cfg          = ue_cc.cfg().cell_cfg_common;
+  ofdm_symbol_range            allowed_ul_symbols = request.allowed_symbols;
+  if (cell_cfg.is_iab_switching_slot(request.pusch_slot)) {
+    const uint8_t gs = ue_cc.get_desired_guard_symbols_for_slot(request.pusch_slot.slot_index());
+    if (gs > 0) {
+      if (allowed_ul_symbols.length() > gs) {
+        if ((cell_cfg.is_dl_enabled(request.pusch_slot) and cell_cfg.is_ul_enabled(request.pusch_slot)) or
+            not cell_cfg.is_iab_ul_slot_available(request.pusch_slot - 1)) {
+          allowed_ul_symbols =
+              ofdm_symbol_range{allowed_ul_symbols.start() + gs, allowed_ul_symbols.stop()};
+        } else {
+          allowed_ul_symbols =
+              ofdm_symbol_range{allowed_ul_symbols.start(), allowed_ul_symbols.stop() - gs};
+        }
+      } else {
+        allowed_ul_symbols = ofdm_symbol_range{0, 0};
+      }
+    }
+  }
+
   // Select PDCCH searchSpace and PUSCH time-domain resource config.
   auto sched_ctxt = sched_helper::get_retx_ul_sched_context(request.user,
                                                             cell_alloc[0].slot,
                                                             request.pusch_slot,
                                                             pending_uci_harq_bits,
                                                             request.h_ul,
-                                                            request.allowed_symbols,
+                                                            allowed_ul_symbols,
                                                             request.max_rbs);
   if (not sched_ctxt) {
     return make_unexpected(alloc_status::skip_ue);
@@ -1140,8 +1181,8 @@ ue_cell_grid_allocator::set_pusch_params(ul_grant_info& grant, const vrb_interva
   uint8_t                                      pusch_td_res_index = grant.cfg.pusch_td_res_index;
   const pusch_time_domain_resource_allocation& pusch_td_cfg =
       ss_info.bwp->ul.td_mapper().pusch_td_resources(ss_info.get_ul_dci_format())[pusch_td_res_index];
-  const pusch_config_params& pusch_cfg = grant.cfg.pusch_cfg;
-  const bool                 is_retx   = grant.h_ul.nof_retxs() != 0;
+  pusch_config_params pusch_cfg = grant.cfg.pusch_cfg;
+  const bool          is_retx   = grant.h_ul.nof_retxs() != 0;
 
   // Fetch PDCCH and PUSCH resource grid allocators.
   cell_slot_resource_allocator& pdcch_alloc = cell_alloc[0];
@@ -1230,13 +1271,13 @@ ue_cell_grid_allocator::set_pusch_params(ul_grant_info& grant, const vrb_interva
     ocudu_sanity_check(prev_params.mcs_table == pusch_cfg.mcs_table, "MCS table cannot change across HARQ reTxs");
   }
 
-  ocudu_sanity_check(not pusch_alloc.ul_res_grid.collides(scs, pusch_td_cfg.symbols, crbs),
+  ocudu_sanity_check(not pusch_alloc.ul_res_grid.collides(scs, pusch_cfg.symbols, crbs),
                      "Invalid calculation of PUSCH RBs. Used CRBs={:i}. Allocated CRBs={}.",
-                     pusch_alloc.ul_res_grid.used_crbs(scs, {0, cell_cfg.nof_ul_prbs}, pusch_td_cfg.symbols),
+                     pusch_alloc.ul_res_grid.used_crbs(scs, {0, cell_cfg.nof_ul_prbs}, pusch_cfg.symbols),
                      crbs);
 
   // Mark resources as occupied in the ResourceGrid.
-  pusch_alloc.ul_res_grid.fill(grant_info{scs, pusch_td_cfg.symbols, crbs});
+  pusch_alloc.ul_res_grid.fill(grant_info{scs, pusch_cfg.symbols, crbs});
 
   // Compute total DAI. See TS 38.213, 9.1.3.2.
   // Note: We assume k2 <= k1, which means that all the HARQ bits are set at this point for this UL slot and UE.
@@ -1414,7 +1455,7 @@ ue_cell_grid_allocator::set_pusch_params(ul_grant_info& grant, const vrb_interva
                    u.crnti,
                    rep_alloc.slot);
       // An occasion must reuse the base grant's exact PRBs; they were picked against every slot of the bundle.
-      ocudu_assert(not rep_alloc.ul_res_grid.collides(scs, pusch_td_cfg.symbols, crbs),
+      ocudu_assert(not rep_alloc.ul_res_grid.collides(scs, pusch_cfg.symbols, crbs),
                    "rnti={}: PUSCH repetition occasion at slot={} lands on PRBs taken by another grant",
                    u.crnti,
                    rep_alloc.slot);
@@ -1423,7 +1464,7 @@ ue_cell_grid_allocator::set_pusch_params(ul_grant_info& grant, const vrb_interva
                    "rnti={}: no room left for the PUSCH repetition occasion at slot={}",
                    u.crnti,
                    rep_alloc.slot);
-      rep_alloc.ul_res_grid.fill(grant_info{scs, pusch_td_cfg.symbols, crbs});
+      rep_alloc.ul_res_grid.fill(grant_info{scs, pusch_cfg.symbols, crbs});
       ul_sched_info& rep_msg     = *rep_pdu;
       rep_msg                    = msg;
       rep_msg.uci                = std::nullopt;

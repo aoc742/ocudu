@@ -278,3 +278,82 @@ TEST(rrc_asn1_helpers_test, rrc_reconfiguration_iab_bap_ip_and_cell_group_round_
       v1610.iab_ip_address_cfg_list_r16.iab_ip_address_to_add_mod_list_r16[0].iab_ip_address_r16.ip_v4_address_r16().to_number(),
       0x0a350302U);
 }
+
+TEST(rrc_asn1_helpers_test, iab_dci_2_5_search_space_and_availability_comb_match_ts38213_and_slot0_monitoring)
+{
+  asn1::rrc_nr::serving_cell_cfg_s scell;
+  rrc_availability_ind_r16         avail;
+  avail.ai_rnti_r16             = 0xfff0U;
+  avail.dci_payload_size_ai_r16 = 16U;
+  rrc_availability_combinations_per_cell_r16 pc;
+  pc.per_cell_idx           = 0U;
+  pc.iab_du_cell_id         = 0x002U;
+  pc.position_in_dci_ai_r16 = 0U;
+  pc.combinations.push_back({0U, {0U}});
+  pc.combinations.push_back({1U, {7U}});
+  pc.combinations.push_back({2U, {1U}});
+  pc.combinations.push_back({3U, {2U}});
+  avail.to_add_mod_list.push_back(std::move(pc));
+
+  std::vector<rrc_search_space_ext_r16_dci_2_5> ss_list;
+  ss_list.push_back({.search_space_id         = 3U,
+                     .coreset_id_r16          = 0U,
+                     .nrof_candidates_al4     = 2U,
+                     .monitoring_period_slots = 20U,
+                     .monitoring_slot_offset  = 2U});
+
+  // Pre-populate base SearchSpaces 1 and 2 so we verify 1:1 array index alignment of SearchSpaceExt-r16.
+  scell.init_dl_bwp_present          = true;
+  scell.init_dl_bwp.pdcch_cfg_present = true;
+  {
+    auto& pdcch_init = scell.init_dl_bwp.pdcch_cfg.set_setup();
+    asn1::rrc_nr::search_space_s ss1{};
+    ss1.search_space_id = 1U;
+    asn1::rrc_nr::search_space_s ss2{};
+    ss2.search_space_id = 2U;
+    pdcch_init.search_spaces_to_add_mod_list.push_back(ss1);
+    pdcch_init.search_spaces_to_add_mod_list.push_back(ss2);
+  }
+
+  fill_asn1_serving_cell_iab_tdd(scell, std::nullopt, avail, std::nullopt, ss_list);
+
+  // PER pack/unpack roundtrip of ServingCellConfig carrying DCI 2_5 SearchSpaceExt-r16.
+  asn1::rrc_nr::serving_cell_cfg_s unpacked_scell;
+  {
+    byte_buffer   buf{byte_buffer::fallback_allocation_tag{}};
+    asn1::bit_ref bref(buf);
+    ASSERT_EQ(asn1::pack(bref, scell), asn1::OCUDUASN_SUCCESS);
+    asn1::cbit_ref cbref(buf);
+    ASSERT_EQ(asn1::unpack(unpacked_scell, cbref), asn1::OCUDUASN_SUCCESS);
+  }
+
+  EXPECT_FALSE(unpacked_scell.tdd_ul_dl_cfg_ded_iab_mt_r16.is_present());
+  ASSERT_TRUE(unpacked_scell.pdcch_serving_cell_cfg_present);
+  const auto& ai = unpacked_scell.pdcch_serving_cell_cfg.setup().availability_ind_r16->setup();
+  ASSERT_EQ(ai.available_comb_to_add_mod_list_r16.size(), 1U);
+  ASSERT_EQ(ai.available_comb_to_add_mod_list_r16[0].availability_combinations_r16.size(), 4U);
+  EXPECT_EQ(ai.available_comb_to_add_mod_list_r16[0].availability_combinations_r16[1].res_availability_r16[0], 7U);
+
+  const auto& pdcch = unpacked_scell.init_dl_bwp.pdcch_cfg.setup();
+  ASSERT_EQ(pdcch.search_spaces_to_add_mod_list.size(), 3U);
+  EXPECT_EQ(pdcch.search_spaces_to_add_mod_list[2].search_space_id, 3U);
+  EXPECT_EQ(pdcch.search_spaces_to_add_mod_list[2].coreset_id, 0U);
+  EXPECT_EQ(pdcch.search_spaces_to_add_mod_list[2].monitoring_slot_periodicity_and_offset.type().value,
+            asn1::rrc_nr::search_space_s::monitoring_slot_periodicity_and_offset_c_::types_opts::sl20);
+  EXPECT_EQ(pdcch.search_spaces_to_add_mod_list[2].monitoring_slot_periodicity_and_offset.sl20(), 2U);
+  EXPECT_FALSE(pdcch.search_spaces_to_add_mod_list[2].search_space_type_present);
+  // 14-bit MSB-first bitstring: 0x2000 encodes symbol 0 ("10000000000000" binary / "8000" in PER hex).
+  EXPECT_EQ(pdcch.search_spaces_to_add_mod_list[2].monitoring_symbols_within_slot.to_number(), 0x2000U);
+  EXPECT_EQ(pdcch.search_spaces_to_add_mod_list[2].monitoring_symbols_within_slot.to_string(), "10000000000000");
+
+  ASSERT_TRUE(pdcch.search_spaces_to_add_mod_list_ext_r16.is_present());
+  ASSERT_EQ(pdcch.search_spaces_to_add_mod_list_ext_r16->size(), 3U);
+  EXPECT_FALSE((*pdcch.search_spaces_to_add_mod_list_ext_r16)[0].search_space_type_r16_present);
+  EXPECT_FALSE((*pdcch.search_spaces_to_add_mod_list_ext_r16)[1].search_space_type_r16_present);
+  const auto& ext = (*pdcch.search_spaces_to_add_mod_list_ext_r16)[2];
+  ASSERT_TRUE(ext.search_space_type_r16_present);
+  EXPECT_TRUE(ext.search_space_type_r16.common_r16.dci_format2_5_r16.nrof_candidates_iab_r16.aggregation_level4_r16_present);
+  EXPECT_EQ(ext.search_space_type_r16.common_r16.dci_format2_5_r16.nrof_candidates_iab_r16.aggregation_level4_r16,
+            asn1::rrc_nr::search_space_ext_r16_s::search_space_type_r16_s_::common_r16_s_::dci_format2_5_r16_s_::
+                nrof_candidates_iab_r16_s_::aggregation_level4_r16_opts::n2);
+}

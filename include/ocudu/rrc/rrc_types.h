@@ -134,6 +134,63 @@ struct rrc_iab_resource_cfg_r17 {
   std::optional<uint8_t>        slot_list_subcarrier_spacing_idx; // 0..3 matching ASN.1 subcarrier_spacing_opts
 };
 
+/// 3GPP TS 38.331 section 6.3.2: TDD-UL-DL-SlotConfig-IAB-MT-r16.
+struct rrc_tdd_ul_dl_slot_cfg_iab_mt_r16 {
+  enum class symbols_kind { all_dl, all_ul, explicit_r16, explicit_iab_mt_r16 };
+
+  uint16_t               slot_index_r16 = 0;
+  symbols_kind           kind           = symbols_kind::all_dl;
+  std::optional<uint8_t> nrof_dl_symbols_r16;
+  std::optional<uint8_t> nrof_ul_symbols_r16;
+};
+
+/// 3GPP TS 38.331 section 6.3.2: TDD-UL-DL-ConfigDedicated-IAB-MT-r16.
+struct rrc_tdd_ul_dl_cfg_ded_iab_mt_r16 {
+  std::vector<rrc_tdd_ul_dl_slot_cfg_iab_mt_r16> slot_specific_cfgs_to_add_mod;
+  std::vector<uint16_t>                          slot_specific_cfgs_to_release;
+};
+
+/// 3GPP TS 38.331 section 6.3.2: AvailabilityCombination-r16.
+struct rrc_availability_combination_r16 {
+  uint16_t             combination_id = 0;
+  std::vector<uint8_t> resource_availability;
+};
+
+/// 3GPP TS 38.331 section 6.3.2: AvailabilityCombinationsPerCell-r16.
+struct rrc_availability_combinations_per_cell_r16 {
+  uint16_t                                     per_cell_idx   = 0;
+  uint64_t                                     iab_du_cell_id = 0; // 36-bit
+  std::optional<uint8_t>                       position_in_dci_ai_r16;
+  std::vector<rrc_availability_combination_r16> combinations;
+};
+
+/// 3GPP TS 38.331 section 6.3.2: AvailabilityIndicator-r16.
+struct rrc_availability_ind_r16 {
+  uint32_t                                          ai_rnti_r16             = 0xfff0;
+  uint8_t                                           dci_payload_size_ai_r16 = 16;
+  std::vector<rrc_availability_combinations_per_cell_r16> to_add_mod_list;
+  std::vector<uint16_t>                             to_release_list;
+};
+
+/// 3GPP TS 38.331 section 6.3.2: SlotFormatIndicator.
+struct rrc_slot_format_indicator {
+  uint32_t sfi_rnti         = 0;
+  uint8_t  dci_payload_size = 1;
+};
+
+/// 3GPP TS 38.331 section 6.3.2: SearchSpaceExt-r16 DCI Format 2_5 common search space.
+struct rrc_search_space_ext_r16_dci_2_5 {
+  uint8_t                search_space_id     = 0;
+  std::optional<uint8_t> coreset_id_r16;
+  uint8_t                nrof_candidates_al1 = 0; // 0=omit, 1=n1, 2=n2
+  uint8_t                nrof_candidates_al2 = 0;
+  uint8_t                nrof_candidates_al4 = 1;
+  uint8_t                nrof_candidates_al8 = 0;
+  uint8_t                nrof_candidates_al16 = 0;
+  uint16_t               monitoring_period_slots = 1;
+  uint16_t               monitoring_slot_offset  = 0;
+};
+
 /// 3GPP TS 38.331 section 6.2.2: IABOtherInformation-r16 decoded payload.
 struct rrc_iab_other_info {
   bool is_ip_request = false;

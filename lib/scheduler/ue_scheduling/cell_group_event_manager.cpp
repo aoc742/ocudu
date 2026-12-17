@@ -289,7 +289,10 @@ bool cell_group_event_handler_impl::handle_ul_preemptive_bsr_indication(const ul
     log_invalid_ue_index(bsr_ind.ue_index, "Pre-emptive BSR");
     return false;
   }
-  ue_db[bsr_ind.ue_index].handle_iab_bsr_indication(bsr_ind);
+  logger.info("ue={}: Received Pre-emptive BSR MAC CE (nof_lcgs={})",
+              bsr_ind.ue_index,
+              bsr_ind.reported_lcgs.size());
+  ue_db[bsr_ind.ue_index].handle_preemptive_bsr_indication(bsr_ind);
   return true;
 }
 
@@ -300,10 +303,11 @@ void cell_group_event_handler_impl::handle_ul_desired_guard_symbols_indication(d
     log_invalid_ue_index(ue_index, "Desired Guard Symbols");
     return;
   }
-  logger.debug("ue={}: Received Desired Guard Symbols MAC CE (serving_cell_id={}, scs={})",
-               ue_index,
-               gs.serving_cell_id,
-               static_cast<unsigned>(gs.scs));
+  logger.info("ue={}: Received Desired Guard Symbols MAC CE (serving_cell_id={}, scs={})",
+              ue_index,
+              gs.serving_cell_id,
+              static_cast<unsigned>(gs.scs));
+  ue_db[ue_index].handle_desired_guard_symbols_indication(gs);
 }
 
 void cell_group_event_handler_impl::handle_conres_ce_acked(du_ue_index_t ue_index)

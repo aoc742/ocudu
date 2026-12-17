@@ -145,8 +145,8 @@ void inter_slice_scheduler::slot_indication(slot_point slot_tx, const cell_resou
   dl_prio_queue.clear();
   ul_prio_queue.clear();
 
-  if (not cell_cfg.is_dl_enabled(slot_tx)) {
-    // If PDCCH is inactive in this slot, we don't generate any slice candidates.
+  if (not cell_cfg.is_dl_enabled(slot_tx) or not cell_cfg.is_iab_dl_slot_available(slot_tx)) {
+    // If PDCCH is inactive or IAB-DU DL is masked NA/unactivated Soft in this slot, skip DL/UL slice candidates.
     return;
   }
 
@@ -234,6 +234,29 @@ void inter_slice_scheduler::slot_indication(slot_point slot_tx, const cell_resou
         add_ul_slice_candidates(allocated_k2[koffset_idx], *slice, slot_tx, res_grid, td_res, koffsets[koffset_idx]);
       }
     }
+    if (cell_cfg.has_iab_hsna_config()) {
+      const bool no_ul_candidate = std::none_of(
+          allocated_k2.begin(), allocated_k2.end(), [](const std::optional<unsigned>& v) { return v.has_value(); });
+      if (no_ul_candidate) {
+        const unsigned nsymb_slot = get_nsymb_per_slot(cell_cfg.params.ul_cfg_common.init_ul_bwp.generic_params.cp);
+        for (const pusch_time_domain_resource_allocation& td_res : pusch_time_domain_list) {
+          for (unsigned koffset_idx = 0, nof_koffsets = koffsets.size(); koffset_idx != nof_koffsets; ++koffset_idx) {
+            const unsigned pusch_delay = cell_cfg.ul_delay(td_res.k2 + koffsets[koffset_idx]);
+            if (pusch_delay > res_grid.max_ul_slot_alloc_delay) {
+              continue;
+            }
+            const slot_point pusch_slot  = slot_tx + pusch_delay;
+            const unsigned   nof_ul_syms = cell_cfg.get_nof_ul_symbol_per_slot(pusch_slot);
+            if (nof_ul_syms == 0 or
+                not ofdm_symbol_range{nsymb_slot - nof_ul_syms, nsymb_slot}.contains(td_res.symbols)) {
+              continue;
+            }
+            add_ul_slice_candidates(
+                allocated_k2[koffset_idx], *slice, slot_tx, res_grid, td_res, koffsets[koffset_idx]);
+          }
+        }
+      }
+    }
   }
   ul_prio_queue.sort();
 }
@@ -248,6 +271,10 @@ void inter_slice_scheduler::add_ul_slice_candidates(std::optional<unsigned>&    
   const unsigned                      pusch_delay = cell_cfg.ul_delay(td_res.k2 + ntn_koffset);
   const cell_slot_resource_allocator& pusch_alloc = res_grid[pusch_delay];
   const slot_point                    pusch_slot  = slot_tx + pusch_delay;
+
+  if (not cell_cfg.is_iab_ul_slot_available(pusch_slot)) {
+    return;
+  }
 
   const unsigned pusch_rb_count = slice.inst.nof_pusch_rbs_allocated(pusch_slot);
   if (pusch_rb_count >= slice.inst.cfg.rbs.max()) {

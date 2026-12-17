@@ -79,6 +79,18 @@ public:
   /// \brief Handles received IAB Extended/Pre-emptive BSR indication.
   void handle_iab_bsr_indication(const ul_iab_bsr_indication_message& msg) { lc_ch_mgr.handle_iab_bsr_indication(msg); }
 
+  void handle_preemptive_bsr_indication(const ul_iab_bsr_indication_message& msg)
+  {
+    lc_ch_mgr.handle_preemptive_bsr_indication(msg);
+  }
+
+  void handle_desired_guard_symbols_indication(const guard_symbols_ce_payload& gs)
+  {
+    get_pcell().set_desired_guard_symbols(gs);
+    lc_ch_mgr.handle_mac_ce_indication(
+        logical_channel_system::mac_ce_info{lcid_dl_sch_t::from_elcid(elcid_dl_sch_t::PROVIDED_GUARD_SYMBOLS), gs});
+  }
+
   /// \brief Handles MAC CE indication.
   void handle_dl_mac_ce_indication(const dl_mac_ce_indication& msg)
   {

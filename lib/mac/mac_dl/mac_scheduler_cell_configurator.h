@@ -14,6 +14,7 @@ namespace ocudu {
 
 struct du_cell_slice_reconfig_request;
 struct sched_cell_ntn_ul_ta_update;
+struct sched_cell_iab_hsna_update;
 struct pws_si_scheduling_update_request;
 struct si_scheduling_update_request;
 
@@ -41,6 +42,9 @@ public:
   /// \param[in] req New reference location T_TA for the cell.
   /// \remark Must be called from the cell DL executor.
   virtual void handle_ntn_ul_ta_update(const sched_cell_ntn_ul_ta_update& req) = 0;
+
+  /// \brief Handle an update of IAB TDD H/S/NA and DCI 2_5 configuration for a cell.
+  virtual void handle_iab_hsna_config_update(const sched_cell_iab_hsna_update& req) {}
 };
 
 } // namespace ocudu

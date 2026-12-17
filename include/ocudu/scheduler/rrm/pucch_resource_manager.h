@@ -38,6 +38,9 @@ public:
   /// Remove all resources for a DU cell.
   void rem_cell(du_cell_index_t cell_idx);
 
+  /// Updates the IAB TDD H/S/NA and DCI 2_5 availability configuration for a configured cell.
+  void update_iab_hsna_config(du_cell_index_t cell_idx, const sched_cell_iab_hsna_update& update);
+
   /// \brief Allocate PUCCH resources for a given UE. The resources are stored in the UE's cell configuration.
   ///
   /// \remark PUCCH repetition is disabled until \c update_resources is called with the UE's reported capabilities.
@@ -85,6 +88,8 @@ private:
     /// UE index for randomization of resources.
     unsigned              ue_idx = 0;
     std::vector<unsigned> periodic_pucchs_per_slot;
+    /// Optional IAB TDD H/S/NA configuration for filtering NA / blocked Soft UL slots.
+    std::optional<sched_cell_iab_hsna_update> iab_hsna_cfg;
 
     /// CSI report on PUCCH. Null if the cell configures no periodic CSI reports.
     const csi_report_configuration* pucch_csi_report() const { return csi_report.has_value() ? &*csi_report : nullptr; }

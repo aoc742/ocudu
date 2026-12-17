@@ -249,6 +249,14 @@ public:
 
   /// \brief Notify the DU of a Rel-18 mIAB F1 Setup Outcome Notification message (proc 91, TS 38.473).
   virtual void on_miab_f1_setup_outcome_notification(const f1ap_miab_f1_setup_outcome_notification& msg) { (void)msg; }
+
+  /// \brief Apply GNB-DU Resource Configuration (H/S/NA) at the DU (proc 33, TS 38.473).
+  virtual async_task<f1ap_gnb_du_resource_config_response>
+  request_gnb_du_resource_configuration(const f1ap_gnb_du_resource_config_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(f1ap_gnb_du_resource_config_response{true, std::nullopt});
+  }
 };
 
 /// \brief The F1AP uses this interface to notify the DU of paging.

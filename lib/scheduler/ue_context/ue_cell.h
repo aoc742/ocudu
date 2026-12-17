@@ -128,7 +128,8 @@ public:
   /// Requires the Koffset the UE applies to the PDCCH to be known, see \c ue_koffset_tracker::is_known_at.
   bool is_pdcch_enabled(slot_point dl_slot) const
   {
-    return active and cfg().is_dl_enabled(dl_slot) and shared_ctx.drx_ctrl.is_pdcch_enabled() and
+    return active and cfg().is_dl_enabled(dl_slot) and cell_cfg.is_iab_dl_slot_available(dl_slot) and
+           shared_ctx.drx_ctrl.is_pdcch_enabled() and
            (cell_cfg.ntn_cs_koffset == 0 or shared_ctx.koffset_tracker.is_known_at(dl_slot));
   }
   /// \brief Determines whether UL allocations are possible in the provided slot.
@@ -137,7 +138,8 @@ public:
   /// the same way \c is_pdcch_enabled combines the DL timeline with the DRX active time.
   bool is_ul_enabled(slot_point ul_slot) const
   {
-    return cfg().is_ul_enabled(ul_slot, shared_ctx.ta_report_tracker.last_reported_ul_ta());
+    return cfg().is_ul_enabled(ul_slot, shared_ctx.ta_report_tracker.last_reported_ul_ta()) and
+           cell_cfg.is_iab_ul_slot_available(ul_slot);
   }
 
   /// \brief Returns the Koffset in slots of the UE, as per TS 38.213, Section 4.2.
@@ -169,7 +171,9 @@ public:
   bool is_pdsch_enabled(slot_point pdcch_slot, slot_point pdsch_slot) const
   {
     // Verify that the DL is activated for the chosen slots (e.g. they are not UL slots in TDD or there is no measGap).
-    return is_pdcch_enabled(pdcch_slot) and (pdcch_slot == pdsch_slot or cfg().is_dl_enabled(pdsch_slot)) and
+    return is_pdcch_enabled(pdcch_slot) and
+           (pdcch_slot == pdsch_slot or
+            (cfg().is_dl_enabled(pdsch_slot) and cell_cfg.is_iab_dl_slot_available(pdsch_slot))) and
            // Verify only one PDSCH exists for the same RNTI in the same slot, and that the PDSCHs are in the same order
            // as PDCCHs. [TS 38.214, 5.1] "For any HARQ process ID(s) in a given scheduled cell, the UE is not expected
            // to receive a PDSCH that overlaps in time with another PDSCH". [TS 38.214, 5.1] "For any two HARQ process
@@ -278,6 +282,14 @@ public:
   pucch_power_controller&       get_pucch_power_controller() { return *components.pucch_pwr_controller; }
   const pucch_power_controller& get_pucch_power_controller() const { return *components.pucch_pwr_controller; }
 
+  /// Store Desired Guard Symbols MAC CE reported by an IAB-MT for this cell.
+  void set_desired_guard_symbols(const guard_symbols_ce_payload& gs) { desired_guard_symbols_ = gs; }
+  const std::optional<guard_symbols_ce_payload>& desired_guard_symbols() const { return desired_guard_symbols_; }
+  uint8_t get_desired_guard_symbols_for_slot(unsigned slot_idx) const
+  {
+    return desired_guard_symbols_.has_value() ? desired_guard_symbols_->nmb_gs[slot_idx % 8U] : 0U;
+  }
+
   ue_conf_grant_state_manager&       get_conf_grant_state_manager() { return *components.config_grant_state; }
   const ue_conf_grant_state_manager& get_conf_grant_state_manager() const { return *components.config_grant_state; }
 
@@ -306,6 +318,9 @@ private:
   ue_shared_context                 shared_ctx;
   ue_cell_components                components;
   ocudulog::basic_logger&           logger;
+
+  /// Desired Guard Symbols MAC CE last received from this IAB-MT.
+  std::optional<guard_symbols_ce_payload> desired_guard_symbols_;
 
   /// \brief Whether cell is currently active.
   bool active = true;

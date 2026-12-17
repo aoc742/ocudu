@@ -215,4 +215,51 @@ struct f1ap_bh_ch_failed_to_setupmod {
   std::optional<f1ap_cause_t> cause;
 };
 
+/// H/S/NA resource type for IAB DU TDD cells (TS 38.473 section 9.3.1.96..98).
+enum class f1ap_hsna_resource_type { hard, soft, not_available };
+
+/// Per-slot H/S/NA resource configuration item (TS 38.473 section 9.3.1.95).
+struct f1ap_hsna_slot_cfg {
+  std::optional<f1ap_hsna_resource_type> dl;
+  std::optional<f1ap_hsna_resource_type> ul;
+  std::optional<f1ap_hsna_resource_type> flexible;
+};
+
+/// HSNA transmission periodicity (TS 38.473 HSNATransmissionPeriodicity).
+enum class f1ap_hsna_tx_periodicity { ms0p5, ms0p625, ms1, ms1p25, ms2, ms2p5, ms5, ms10, ms20, ms40, ms80, ms160 };
+
+/// IAB-DU cell resource configuration for GNBDUResourceConfiguration (TS 38.473 section 9.2.10.1 / 9.3.1.94).
+struct f1ap_iab_du_cell_resource_cfg {
+  nr_cell_global_id_t              nr_cgi;
+  uint16_t                         subcarrier_spacing_khz = 30;
+  f1ap_hsna_tx_periodicity         hsna_tx_periodicity    = f1ap_hsna_tx_periodicity::ms10;
+  std::vector<f1ap_hsna_slot_cfg>  hsna_slot_cfg_list;
+};
+
+/// F1AP GNB-DU Resource Configuration Request (proc 33, TS 38.473 section 9.2.10.1).
+struct f1ap_gnb_du_resource_config_request {
+  std::vector<f1ap_iab_du_cell_resource_cfg> cells_to_be_updated_list;
+};
+
+/// F1AP GNB-DU Resource Configuration Response (proc 33, TS 38.473 section 9.2.10.2 / 9.2.10.3).
+struct f1ap_gnb_du_resource_config_response {
+  bool                        success = false;
+  std::optional<f1ap_cause_t> cause;
+};
+
+/// IAB STC (SSB Transmission Configuration) item (TS 38.473 section 9.3.1.106).
+struct f1ap_iab_stc_info_item {
+  uint32_t ssb_freq_info              = 0;
+  uint16_t ssb_subcarrier_spacing_khz = 30;
+  uint16_t ssb_tx_periodicity_sf      = 20;
+  uint16_t ssb_tx_timing_offset       = 0;
+  uint64_t ssb_tx_bitmap              = 0;
+  uint8_t  ssb_tx_bitmap_len          = 8; // 4 (short), 8 (medium), or 64 (long).
+};
+
+/// IAB STC Info (TS 38.473 section 9.3.1.105).
+struct f1ap_iab_stc_info {
+  std::vector<f1ap_iab_stc_info_item> items;
+};
+
 } // namespace ocudu

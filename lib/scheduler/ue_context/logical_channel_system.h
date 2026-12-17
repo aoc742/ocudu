@@ -491,6 +491,7 @@ private:
   void handle_mac_ce_indication(soa::row_id ue_row_id, const mac_ce_info& ce);
   void handle_bsr_indication(soa::row_id ue_row_id, const ul_bsr_indication_message& bsr);
   void handle_iab_bsr_indication(soa::row_id ue_row_id, const ul_iab_bsr_indication_message& bsr);
+  void handle_preemptive_bsr_indication(soa::row_id ue_row_id, const ul_iab_bsr_indication_message& bsr);
 
   void       handle_sr_indication(soa::row_id ue_row_id, slot_point uci_slot);
   void       reset_sr_indication(soa::row_id ue_row_id);
@@ -1065,6 +1066,9 @@ public:
 
   /// \brief Handle a new IAB Extended/Pre-emptive Buffer Status Report.
   void handle_iab_bsr_indication(const ul_iab_bsr_indication_message& msg);
+
+  /// \brief Handle a Pre-emptive Buffer Status Report by crediting expected UL bytes.
+  void handle_preemptive_bsr_indication(const ul_iab_bsr_indication_message& msg);
 
   /// \brief Indicate that the UE requested an UL grant.
   /// \param[in] uci_slot Slot at which SR was received.

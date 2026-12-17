@@ -58,4 +58,103 @@ cell_configuration::cell_configuration(const scheduler_expert_config&           
               .length();
     }
   }
+
+  if (msg.iab_hsna_cfg.has_value()) {
+    update_iab_hsna_config(*msg.iab_hsna_cfg);
+  }
+}
+
+void cell_configuration::update_iab_hsna_config(const sched_cell_iab_hsna_update& update)
+{
+  iab_hsna_cfg = update;
+}
+
+static bool eval_iab_hsna_res(iab_hsna_resource_type           res,
+                              bool                             is_dl,
+                              const sched_cell_iab_hsna_update& cfg)
+{
+  switch (res) {
+    case iab_hsna_resource_type::hard:
+      return true;
+    case iab_hsna_resource_type::not_available:
+      return false;
+    case iab_hsna_resource_type::soft_ia:
+      return cfg.dci_2_5_cfg.enabled ? (cfg.dci_2_5_cfg.active_ai_index != 0) : true;
+    case iab_hsna_resource_type::soft: {
+      if (not cfg.dci_2_5_cfg.enabled) {
+        return not cfg.enforce_strict_soft_dci_2_5;
+      }
+      switch (cfg.dci_2_5_cfg.active_ai_index) {
+        case 0:
+          // All Soft -> NA.
+          return false;
+        case 1:
+          // All Soft -> IA.
+          return true;
+        case 2:
+          // Soft DL -> IA, Soft UL -> NA.
+          return is_dl;
+        case 3:
+          // Soft UL -> IA, Soft DL -> NA.
+          return not is_dl;
+        default:
+          return true;
+      }
+    }
+  }
+  return true;
+}
+
+bool cell_configuration::is_iab_dl_slot_available(slot_point sl) const
+{
+  if (not iab_hsna_cfg.enabled or iab_hsna_cfg.slots.empty()) {
+    return true;
+  }
+  const unsigned period =
+      iab_hsna_cfg.period_slots > 0
+          ? std::min<unsigned>(iab_hsna_cfg.period_slots, static_cast<unsigned>(iab_hsna_cfg.slots.size()))
+          : static_cast<unsigned>(iab_hsna_cfg.slots.size());
+  if (period == 0) {
+    return true;
+  }
+  const size_t                idx      = sl.count() % period;
+  const iab_hsna_slot_config& slot_cfg = iab_hsna_cfg.slots[idx];
+  const iab_hsna_resource_type res =
+      is_dl_enabled(sl) ? slot_cfg.dl : (get_nof_ul_symbol_per_slot(sl) == 0 ? slot_cfg.flex : slot_cfg.dl);
+  return eval_iab_hsna_res(res, true, iab_hsna_cfg);
+}
+
+bool cell_configuration::is_iab_ul_slot_available(slot_point sl) const
+{
+  if (not iab_hsna_cfg.enabled or iab_hsna_cfg.slots.empty()) {
+    return true;
+  }
+  const unsigned period =
+      iab_hsna_cfg.period_slots > 0
+          ? std::min<unsigned>(iab_hsna_cfg.period_slots, static_cast<unsigned>(iab_hsna_cfg.slots.size()))
+          : static_cast<unsigned>(iab_hsna_cfg.slots.size());
+  if (period == 0) {
+    return true;
+  }
+  const size_t                idx      = sl.count() % period;
+  const iab_hsna_slot_config& slot_cfg = iab_hsna_cfg.slots[idx];
+  const iab_hsna_resource_type res =
+      is_ul_enabled(sl) ? slot_cfg.ul : (get_nof_dl_symbol_per_slot(sl) == 0 ? slot_cfg.flex : slot_cfg.ul);
+  return eval_iab_hsna_res(res, false, iab_hsna_cfg);
+}
+
+bool cell_configuration::is_iab_switching_slot(slot_point sl) const
+{
+  if (is_dl_enabled(sl) and is_ul_enabled(sl)) {
+    return true;
+  }
+  if (iab_hsna_cfg.enabled and not iab_hsna_cfg.slots.empty()) {
+    const slot_point prev_sl = sl - 1;
+    const slot_point next_sl = sl + 1;
+    if ((is_iab_dl_slot_available(sl) and not is_iab_dl_slot_available(next_sl)) or
+        (is_iab_ul_slot_available(sl) and not is_iab_ul_slot_available(prev_sl))) {
+      return true;
+    }
+  }
+  return false;
 }

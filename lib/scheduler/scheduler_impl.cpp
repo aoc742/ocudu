@@ -74,6 +74,13 @@ void scheduler_impl::handle_ntn_ul_ta_update(const sched_cell_ntn_ul_ta_update& 
   cfg_mng.update_ntn_ul_ta(req);
 }
 
+void scheduler_impl::handle_iab_hsna_config_update(const sched_cell_iab_hsna_update& update)
+{
+  ocudu_assert(cells.contains(update.cell_index), "cell={} does not exist", update.cell_index);
+  cfg_mng.update_iab_hsna_config(update);
+  cells[update.cell_index]->handle_iab_hsna_config_update(update);
+}
+
 void scheduler_impl::handle_si_update_request(const si_scheduling_update_request& req)
 {
   ocudu_assert(cells.contains(req.cell_index), "cell={} does not exist", req.cell_index);

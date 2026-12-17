@@ -90,6 +90,8 @@ inline std::optional<uint8_t> get_transaction_id(const asn1::f1ap::init_msg_s& o
       return out.value.miabf1_setup_trigger()->transaction_id;
     case init_types::miabf1_setup_outcome_notif:
       return out.value.miabf1_setup_outcome_notif()->transaction_id;
+    case init_types::gnb_du_res_cfg:
+      return out.value.gnb_du_res_cfg()->transaction_id;
       // TODO: Remaining cases.
     default:
       break;
@@ -129,6 +131,8 @@ inline std::optional<uint8_t> get_transaction_id(const asn1::f1ap::successful_ou
       return out.value.iab_tnl_address_resp()->transaction_id;
     case success_types::iab_up_cfg_upd_resp:
       return out.value.iab_up_cfg_upd_resp()->transaction_id;
+    case success_types::gnb_du_res_cfg_ack:
+      return out.value.gnb_du_res_cfg_ack()->transaction_id;
       // TODO: Remaining cases.
     default:
       break;
@@ -159,6 +163,8 @@ inline std::optional<uint8_t> get_transaction_id(const asn1::f1ap::unsuccessful_
       return out.value.iab_tnl_address_fail()->transaction_id;
     case f1ap_elem_procs_o::unsuccessful_outcome_c::types_opts::iab_up_cfg_upd_fail:
       return out.value.iab_up_cfg_upd_fail()->transaction_id;
+    case f1ap_elem_procs_o::unsuccessful_outcome_c::types_opts::gnb_du_res_cfg_fail:
+      return out.value.gnb_du_res_cfg_fail()->transaction_id;
       // TODO: Remaining cases.
     default:
       break;

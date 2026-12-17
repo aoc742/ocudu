@@ -164,6 +164,13 @@ static void fill_asn1_gnb_cu_configuration_update(asn1::f1ap::gnb_cu_cfg_upd_s& 
         }
       }
 
+      if (cell.iab_stc_info.has_value()) {
+        asn1_cell.ie_exts_present                                  = true;
+        asn1_cell.ie_exts.iab_info_iab_donor_cu_present            = true;
+        asn1_cell.ie_exts.iab_info_iab_donor_cu.iab_stc_info_present = true;
+        asn1_cell.ie_exts.iab_info_iab_donor_cu.iab_stc_info         = iab_stc_info_to_asn1(*cell.iab_stc_info);
+      }
+
       asn1_cfg_update->cells_to_be_activ_list.push_back(asn1_cell_container);
     }
   }

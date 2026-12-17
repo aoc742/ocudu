@@ -82,4 +82,27 @@ private:
   f1ap_transaction                                 transaction;
 };
 
+/// CU-initiated F1AP GNB-DU Resource Configuration procedure (proc 33, TS 38.473).
+class f1ap_cu_gnb_du_resource_configuration_procedure
+{
+public:
+  f1ap_cu_gnb_du_resource_configuration_procedure(const f1ap_configuration&                 f1ap_cfg_,
+                                                  const f1ap_gnb_du_resource_config_request& req_,
+                                                  f1ap_message_notifier&                    tx_notif_,
+                                                  f1ap_event_manager&                       ev_mng_,
+                                                  ocudulog::basic_logger&                   logger_);
+
+  void operator()(coro_context<async_task<f1ap_gnb_du_resource_config_response>>& ctx);
+
+  static const char* name() { return "GNB-DU Resource Configuration Procedure"; }
+
+private:
+  const f1ap_configuration&                 f1ap_cfg;
+  const f1ap_gnb_du_resource_config_request request;
+  f1ap_message_notifier&                    tx_notifier;
+  f1ap_event_manager&                       ev_mng;
+  ocudulog::basic_logger&                   logger;
+  f1ap_transaction                          transaction;
+};
+
 } // namespace ocudu::ocucp

@@ -11,14 +11,14 @@
 namespace ocudu {
 
 /// Supported DL DCI formats.
-enum class dci_dl_format : uint8_t { f1_0, f1_1, f2_0 };
+enum class dci_dl_format : uint8_t { f1_0, f1_1, f2_0, f2_5 };
 
 /// Supported UL DCI formats.
 enum class dci_ul_format : uint8_t { f0_0, f0_1 };
 
 inline const char* dci_format_to_string(dci_dl_format type)
 {
-  static constexpr std::array<const char*, 4> names = {"1_0", "1_1", "2_0", "invalid"};
+  static constexpr std::array<const char*, 5> names = {"1_0", "1_1", "2_0", "2_5", "invalid"};
   unsigned                                    idx   = static_cast<unsigned>(type);
   return names[idx < names.size() ? idx : names.size() - 1];
 }

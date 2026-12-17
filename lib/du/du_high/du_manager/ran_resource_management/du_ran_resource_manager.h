@@ -9,6 +9,7 @@
 #include "ocudu/f1ap/du/f1ap_du_ue_context_update.h"
 #include "ocudu/scheduler/rrm/cell_rrm_config.h"
 #include "ocudu/scheduler/rrm/ue_capability_summary.h"
+#include "ocudu/scheduler/scheduler_iab_handler.h"
 
 namespace ocudu {
 namespace odu {
@@ -132,6 +133,9 @@ public:
 
   /// Returns the resources that the RRM allocates to the UEs of the given cell.
   virtual const cell_rrm_config& get_cell_rrm_config(du_cell_index_t cell_index) const = 0;
+
+  /// Updates the IAB TDD H/S/NA configuration used to filter UE PUCCH SR and CSI resource allocations.
+  virtual void update_iab_hsna_config(const sched_cell_iab_hsna_update& /*update*/) {}
 };
 
 } // namespace odu

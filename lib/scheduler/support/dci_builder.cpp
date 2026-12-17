@@ -38,8 +38,9 @@ static_assert(dl_dci_type_matches_payload<dci_dl_rnti_config_type::c_rnti_f1_0, 
 static_assert(dl_dci_type_matches_payload<dci_dl_rnti_config_type::tc_rnti_f1_0, dci_1_0_tc_rnti_configuration>);
 static_assert(dl_dci_type_matches_payload<dci_dl_rnti_config_type::p_rnti_f1_0, dci_1_0_p_rnti_configuration>);
 static_assert(dl_dci_type_matches_payload<dci_dl_rnti_config_type::c_rnti_f1_1, dci_1_1_configuration>);
+static_assert(dl_dci_type_matches_payload<dci_dl_rnti_config_type::ai_rnti_f2_5, dci_2_5_ai_rnti_configuration>);
 static_assert(std::variant_size_v<dci_dl_info::payload_type> ==
-                  static_cast<std::size_t>(dci_dl_rnti_config_type::c_rnti_f1_1) + 1,
+                  static_cast<std::size_t>(dci_dl_rnti_config_type::ai_rnti_f2_5) + 1,
               "dci_dl_info::payload_type has alternatives with no matching dci_dl_rnti_config_type");
 
 static_assert(ul_dci_type_matches_payload<dci_ul_rnti_config_type::tc_rnti_f0_0, dci_0_0_tc_rnti_configuration>);

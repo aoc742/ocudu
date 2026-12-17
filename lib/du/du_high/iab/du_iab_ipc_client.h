@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -77,6 +78,8 @@ public:
 
   bool is_connected() const { return shm_attached_.load(std::memory_order_acquire); }
 
+  std::optional<iab_ipc_mt_ready_t> cached_mt_ready() const;
+
   uint64_t du_to_mt_dropped_full() const;
   uint64_t mt_to_du_dropped_full() const;
 
@@ -105,8 +108,9 @@ private:
 
   std::mutex        uds_tx_mutex_;
   std::mutex        tx_ring_mutex_;
-  std::mutex        cb_mutex_;
-  std::atomic<bool> has_rx_pdu_cb_{false};
+  mutable std::mutex                 cb_mutex_;
+  std::optional<iab_ipc_mt_ready_t>  last_mt_ready_;
+  std::atomic<bool>                  has_rx_pdu_cb_{false};
 
   rx_pdu_callback_t      rx_pdu_cb_;
   bh_rlf_callback_t      bh_rlf_cb_;

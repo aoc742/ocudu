@@ -1787,6 +1787,26 @@ struct du_high_unit_iab_config {
   uint16_t default_ul_bh_rlc_ch = 1;
   /// POSIX SHM segment name supplied by IAB-MT MT_READY.
   std::string shm_name;
+  /// Enable DCI Format 2_5 (AI-RNTI) CSS transmission on IAB-DU / Donor-DU cells.
+  bool dci_2_5_enabled = false;
+  /// Availability Indicator RNTI (AI-RNTI) for DCI Format 2_5.
+  uint16_t ai_rnti = 0xFFF0;
+  /// DCI Format 2_5 payload size in bits.
+  uint8_t dci_2_5_payload_size_bits = 16;
+  /// DCI Format 2_5 transmission periodicity in slots.
+  uint32_t dci_2_5_period_slots = 10;
+  /// Active Availability Indicator index signaled in DCI Format 2_5.
+  uint8_t dci_2_5_active_ai_index = 1;
+  /// Enforce F1AP Proc 33 / IPC TDD H/S/NA slot resource masking in MAC scheduler.
+  bool tdd_hsna_enforce = true;
+  /// Strictly block Soft slot scheduling unless DCI Format 2_5 availability is active.
+  bool enforce_strict_soft_dci_2_5 = false;
+  /// Enable Pre-emptive BSR (MAC CE) IPC forwarding toward IAB-MT.
+  bool pre_bsr_enabled = true;
+  /// Enable IAB Guard Symbols MAC CE reporting & closed-loop TA trimming.
+  bool guard_symbols_enabled = true;
+  /// Allow controlled F1-C SCTP IP migration without tearing down cells or Access-UE contexts.
+  bool controlled_f1c_migration = true;
 };
 
 /// DU high configuration.

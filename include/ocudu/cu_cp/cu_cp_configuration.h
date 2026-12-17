@@ -42,6 +42,15 @@ struct cu_cp_iab_config {
   bool        iab_allow_unauth_open5gs = false;
   uint16_t    default_bap_address      = 0x001;
   std::string f1_ip_pool_prefix        = "10.53.3.";
+
+  /// Rel-16/17 IAB TDD H/S/NA and DCI Format 2_5 coordination parameters.
+  bool                  tdd_hsna_enabled           = false;
+  uint16_t              ai_rnti                    = 0xfff0;
+  uint8_t               dci_2_5_payload_size_bits  = 16;
+  uint32_t              hsna_period_slots          = 20;
+  std::vector<uint32_t> hsna_hard_slots;
+  std::vector<uint32_t> hsna_soft_slots;
+  std::vector<uint32_t> hsna_na_slots;
 };
 
 /// Parameters of the CU-CP that will report to the 5G core.

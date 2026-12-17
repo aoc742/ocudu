@@ -12,11 +12,14 @@
 #include "ocudu/du/du_high/du_high_configuration.h"
 #include "ocudu/f1ap/common/f1ap_iab_types.h"
 #include "ocudu/ocudulog/logger.h"
+#include "ocudu/scheduler/scheduler_iab_handler.h"
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <tuple>
 #include <unordered_map>
@@ -46,8 +49,38 @@ public:
   /// Installs (or replaces) the TUN I/O backend and starts the bridge (used by Donor-DU or unit tests).
   bool install_tun_io(std::unique_ptr<du_bap_tun_io> io);
 
-  /// Installs (or clears) the colocated IAB-MT <-> IAB-DU IPC client and hooks RX/BH-RLF callbacks.
+  /// Installs (or clears) the colocated IAB-MT <-> IAB-DU IPC client and hooks RX/BH-RLF/H-S-NA/TimingSync callbacks.
   bool install_ipc_client(du_iab_ipc_client* client);
+
+  using hsna_update_handler_t   = std::function<void(const sched_cell_iab_hsna_update&)>;
+  using timing_sync_handler_t   = std::function<void(const iab_ipc_timing_sync_t&)>;
+
+  /// Registers a callback invoked when IAB TDD H/S/NA or DCI 2_5 AI_idx configuration changes.
+  void set_hsna_update_handler(hsna_update_handler_t handler);
+
+  using tnl_ip_migration_handler_t = std::function<void(const std::string& new_f1c_ip, const std::string& new_f1u_ip)>;
+
+  /// Registers a callback invoked when Msg 3 timing sync (T_delta, Guard Symbols, AI_idx) arrives from MT.
+  void set_timing_sync_handler(timing_sync_handler_t handler);
+
+  /// Registers a callback invoked when mIAB MT_UPDATE delivers a migrated F1-C / F1-U TNL IPv4 address.
+  void set_tnl_ip_migration_handler(tnl_ip_migration_handler_t handler);
+
+  /// Applies an H/S/NA update (from F1AP Proc 33 or direct config) and pushes it to the scheduler handler.
+  void apply_hsna_config_update(sched_cell_iab_hsna_update update);
+
+  /// Applies an IPC TDD H/S/NA / DCI 2_5 update from colocated IAB-MT, preserving authoritative F1AP Hard/NA slots.
+  void apply_ipc_hsna_config(const iab_ipc_tdd_hsna_cfg_t& hsna_cfg);
+
+  /// Applies an IPC MT_UPDATE (BAP default UL + F1-C/F1-U TNL IPv4 addresses) from colocated IAB-MT.
+  void apply_mt_update(const iab_ipc_mt_ready_t& upd);
+
+  std::optional<sched_cell_iab_hsna_update> get_latest_hsna_config() const;
+  std::optional<iab_ipc_timing_sync_t>      get_latest_timing_sync() const;
+
+  /// Records IAB-STC-Info received from CU via GNB-CU Configuration Update.
+  void handle_iab_stc_info(const f1ap_iab_stc_info& stc);
+  std::optional<f1ap_iab_stc_info> get_latest_stc_info() const;
 
   /// Applies UL-BH-Non-UP-Traffic-Mapping entries received in F1SetupResponse.
   void apply_ul_bh_non_up_traffic_map(span<const f1ap_ul_bh_non_up_traffic_map_item> mappings);
@@ -72,7 +105,8 @@ public:
   std::vector<f1ap_up_tnl_address_update_item>    get_recorded_ul_up_tnl_addr_updates() const;
 
 private:
-  void remove_ip_mapping_by_idx_locked(bap_entity& bap, uint32_t mapping_info_idx);
+  void                        remove_ip_mapping_by_idx_locked(bap_entity& bap, uint32_t mapping_info_idx);
+  sched_cell_iab_hsna_update  build_effective_hsna_locked() const;
 
   du_iab_config           cfg;
   du_ue_manager&          ue_mng;
@@ -112,9 +146,19 @@ private:
   std::vector<f1ap_ul_up_tnl_info_to_update_item> recorded_ul_up_tnl_info;
   std::vector<f1ap_up_tnl_address_update_item>    recorded_ul_up_tnl_addr_updates;
 
-  std::unique_ptr<du_bap_tun_bridge> tun_bridge;
-  du_iab_ipc_client*                 ipc_client = nullptr;
-  std::shared_ptr<std::atomic<bool>> ipc_alive;
+  std::unique_ptr<du_bap_tun_bridge>      tun_bridge;
+  du_iab_ipc_client*                      ipc_client = nullptr;
+  std::shared_ptr<std::atomic<bool>>      ipc_alive;
+  hsna_update_handler_t                   hsna_update_handler;
+  timing_sync_handler_t                   timing_sync_handler;
+  tnl_ip_migration_handler_t              tnl_ip_migration_handler;
+  std::optional<sched_cell_iab_hsna_update> f1ap_hsna_cfg;
+  std::optional<iab_ipc_tdd_hsna_cfg_t>     latest_ipc_hsna_cfg;
+  std::optional<sched_cell_iab_hsna_update> latest_hsna_cfg;
+  std::optional<iab_ipc_timing_sync_t>      latest_timing_sync;
+  std::string                             active_f1c_ip;
+  std::string                             active_f1u_ip;
+  std::optional<f1ap_iab_stc_info>          latest_stc_info;
 };
 
 } // namespace odu

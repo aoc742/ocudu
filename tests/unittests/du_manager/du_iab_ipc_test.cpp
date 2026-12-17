@@ -449,15 +449,6 @@ TEST(du_iab_ipc_test, bh_rlf_and_control_msgs_drive_bap_and_callbacks)
 
   std::atomic<bool> timing_seen{false};
   std::atomic<bool> hsna_seen{false};
-  client.set_timing_sync_callback([&](const iab_ipc_timing_sync_t& ts) {
-    EXPECT_EQ(ts.t_delta_ns, -12500);
-    EXPECT_EQ(ts.sfn, 100U);
-    timing_seen.store(true, std::memory_order_release);
-  });
-  client.set_hsna_cfg_callback([&](const iab_ipc_tdd_hsna_cfg_t& cfg) {
-    EXPECT_EQ(cfg.period_slots, 10U);
-    hsna_seen.store(true, std::memory_order_release);
-  });
 
   std::vector<du_cell_config>   cells{config_helpers::make_default_du_cell_config()};
   du_manager_test_bench         bench(cells);
@@ -473,6 +464,15 @@ TEST(du_iab_ipc_test, bh_rlf_and_control_msgs_drive_bap_and_callbacks)
   auto ue_mng = std::make_unique<du_ue_manager>(
       bench.params, bench.mem_resources, bench.cell_res_alloc, bench.cell_mng, proc_metrics);
   du_iab_manager iab_mng(bench.params.ran.iab, *ue_mng, bench.logger, {}, /*auto_create_tun=*/false);
+  iab_mng.set_timing_sync_handler([&](const iab_ipc_timing_sync_t& ts_rx) {
+    EXPECT_EQ(ts_rx.t_delta_ns, -12500);
+    EXPECT_EQ(ts_rx.sfn, 100U);
+    timing_seen.store(true, std::memory_order_release);
+  });
+  iab_mng.set_hsna_update_handler([&](const sched_cell_iab_hsna_update& cfg_rx) {
+    EXPECT_EQ(cfg_rx.period_slots, 10U);
+    hsna_seen.store(true, std::memory_order_release);
+  });
 
   bap_entity* bap = ue_mng->get_bap_entity();
   ASSERT_NE(bap, nullptr);
@@ -696,6 +696,201 @@ TEST(du_iab_ipc_test, parent_route_cfg_and_mt_update_round_trip)
   EXPECT_EQ(rx_rem.bap_path_id, 0U);
   EXPECT_EQ(rx_rem.is_remove, 1U);
 
+  iab_mng.stop();
+  client.stop();
+}
+
+#include "ocudu/gateways/udp_network_gateway_factory.h"
+#include "ocudu/support/executors/inline_task_executor.h"
+
+TEST(du_iab_ipc_test, timing_sync_hsna_cfg_and_pre_bsr_trigger_round_trip)
+{
+  static_assert(sizeof(iab_ipc_timing_sync_t) == 24, "iab_ipc_timing_sync_t must be 24 bytes");
+  static_assert(sizeof(iab_ipc_tdd_hsna_cfg_t) == 484, "iab_ipc_tdd_hsna_cfg_t must be 484 bytes");
+  static_assert(sizeof(iab_ipc_pre_bsr_trigger_t) == 8, "iab_ipc_pre_bsr_trigger_t must be 8 bytes");
+
+  mock_iab_mt_ipc_server server;
+  ASSERT_TRUE(server.start_listen());
+
+  du_iab_ipc_client client(server.uds_path(), ocudulog::fetch_basic_logger("TEST"));
+  iab_ipc_mt_ready_t mt_ready{};
+  mt_ready.bap_address = 2U;
+  mt_ready.has_ipv4    = 1U;
+  mt_ready.f1c_ipv4_be = htonl(0x0a35030aU);
+  std::snprintf(mt_ready.ifname, sizeof(mt_ready.ifname), "oaibap0");
+
+  std::thread server_thread([&]() {
+    ASSERT_TRUE(server.accept_and_send_mt_ready(mt_ready));
+    iab_ipc_du_ready_t du_ready{};
+    EXPECT_TRUE(server.wait_du_ready(du_ready));
+  });
+
+  iab_ipc_mt_ready_t rx_ready{};
+  ASSERT_TRUE(client.connect_and_wait_mt_ready(
+      std::chrono::milliseconds(5000), []() { return true; }, rx_ready));
+  ASSERT_TRUE(client.send_du_ready(1ULL, 2U, 0U));
+  server_thread.join();
+
+  std::vector<du_cell_config>    cells{config_helpers::make_default_du_cell_config()};
+  du_manager_test_bench          bench(cells);
+  du_procedure_metrics_collector proc_metrics{false};
+  bench.params.ran.iab.role               = du_iab_role::iab_du;
+  bench.params.ran.iab.bap_address        = 0x002U;
+  bench.params.ran.iab.donor_bap_address  = 0x001U;
+  bench.params.ran.iab.parent_bap_address = 0x001U;
+
+  auto ue_mng = std::make_unique<du_ue_manager>(
+      bench.params, bench.mem_resources, bench.cell_res_alloc, bench.cell_mng, proc_metrics);
+  du_iab_manager iab_mng(bench.params.ran.iab, *ue_mng, bench.logger, {}, /*auto_create_tun=*/false);
+
+  std::atomic<bool> got_timing{false};
+  std::atomic<bool> got_hsna{false};
+  iab_mng.set_timing_sync_handler([&](const iab_ipc_timing_sync_t& ts) {
+    if (ts.t_delta_ns == 125000LL && ts.ta_ns == 2000U && ts.clock_offset_ppm_q8 == 64) {
+      got_timing.store(true, std::memory_order_release);
+    }
+  });
+  iab_mng.set_hsna_update_handler([&](const sched_cell_iab_hsna_update& upd) {
+    if (upd.enabled && upd.period_slots == 20U && upd.slots.size() == 3U &&
+        upd.slots[0].dl == iab_hsna_resource_type::hard && upd.slots[1].dl == iab_hsna_resource_type::soft &&
+        upd.slots[2].dl == iab_hsna_resource_type::not_available) {
+      got_hsna.store(true, std::memory_order_release);
+    }
+  });
+  ASSERT_TRUE(iab_mng.install_ipc_client(&client));
+
+  // Msg 3: TIMING_SYNC (MT -> DU).
+  iab_ipc_timing_sync_t ts_msg{};
+  ts_msg.t_delta_ns          = 125000LL;
+  ts_msg.ta_ns               = 2000;
+  ts_msg.sfn                 = 100U;
+  ts_msg.slot                = 4U;
+  ts_msg.clock_offset_ppm_q8 = 64;
+  ASSERT_TRUE(server.send_ctrl_msg(IAB_IPC_MSG_TIMING_SYNC, &ts_msg, sizeof(ts_msg)));
+
+  for (int i = 0; i < 200 && !got_timing.load(std::memory_order_acquire); ++i) {
+    bench.worker.run_pending_tasks();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_TRUE(got_timing.load(std::memory_order_acquire));
+
+  // Msg 4: TDD_HSNA_CFG (MT -> DU).
+  iab_ipc_tdd_hsna_cfg_t hsna_msg{};
+  hsna_msg.period_slots = 20U;
+  hsna_msg.num_entries  = 3U;
+  hsna_msg.dl_type[0]   = 0U; // Hard
+  hsna_msg.dl_type[1]   = 1U; // Soft
+  hsna_msg.dl_type[2]   = 2U; // N/A
+  hsna_msg.ul_type[0]   = 0U;
+  hsna_msg.ul_type[1]   = 1U;
+  hsna_msg.ul_type[2]   = 2U;
+  hsna_msg.flex_type[0] = 0U;
+  hsna_msg.flex_type[1] = 1U;
+  hsna_msg.flex_type[2] = 2U;
+  ASSERT_TRUE(server.send_ctrl_msg(IAB_IPC_MSG_TDD_HSNA_CFG, &hsna_msg, sizeof(hsna_msg)));
+
+  for (int i = 0; i < 200 && !got_hsna.load(std::memory_order_acquire); ++i) {
+    bench.worker.run_pending_tasks();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_TRUE(got_hsna.load(std::memory_order_acquire));
+
+  // Msg 5: PRE_BSR_TRIGGER (DU -> MT).
+  ue_mng->handle_child_ul_bsr_trigger(/*lcg_id=*/3U, /*buffer_bytes=*/12000U, /*is_extended_lcg=*/false);
+  iab_ipc_pre_bsr_trigger_t rx_bsr{};
+  ASSERT_TRUE(server.wait_ctrl_msg(IAB_IPC_MSG_PRE_BSR_TRIGGER, rx_bsr));
+  EXPECT_EQ(rx_bsr.lcg_id, 3U);
+  EXPECT_EQ(rx_bsr.pending_bytes, 12000U);
+
+  iab_mng.stop();
+  client.stop();
+}
+
+TEST(du_iab_ipc_test, mt_update_tnl_ip_migration_and_udp_gateway_ext_bind_addr)
+{
+  mock_iab_mt_ipc_server server;
+  ASSERT_TRUE(server.start_listen());
+
+  du_iab_ipc_client client(server.uds_path(), ocudulog::fetch_basic_logger("TEST"));
+  iab_ipc_mt_ready_t mt_ready{};
+  mt_ready.bap_address = 2U;
+  mt_ready.has_ipv4    = 1U;
+  mt_ready.f1c_ipv4_be = htonl(0x0a35030aU); // 10.53.3.10
+  mt_ready.f1u_ipv4_be = htonl(0x0a35030aU);
+  std::snprintf(mt_ready.ifname, sizeof(mt_ready.ifname), "oaibap0");
+
+  std::thread server_thread([&]() {
+    ASSERT_TRUE(server.accept_and_send_mt_ready(mt_ready));
+    iab_ipc_du_ready_t du_ready{};
+    EXPECT_TRUE(server.wait_du_ready(du_ready));
+  });
+
+  iab_ipc_mt_ready_t rx_ready{};
+  ASSERT_TRUE(client.connect_and_wait_mt_ready(
+      std::chrono::milliseconds(5000), []() { return true; }, rx_ready));
+  ASSERT_TRUE(client.send_du_ready(1ULL, 2U, 0U));
+  server_thread.join();
+
+  std::vector<du_cell_config>    cells{config_helpers::make_default_du_cell_config()};
+  du_manager_test_bench          bench(cells);
+  du_procedure_metrics_collector proc_metrics{false};
+  bench.params.ran.iab.role               = du_iab_role::miab_du;
+  bench.params.ran.iab.bap_address        = 0x002U;
+  bench.params.ran.iab.donor_bap_address  = 0x001U;
+  bench.params.ran.iab.parent_bap_address = 0x001U;
+
+  auto ue_mng = std::make_unique<du_ue_manager>(
+      bench.params, bench.mem_resources, bench.cell_res_alloc, bench.cell_mng, proc_metrics);
+  du_iab_manager iab_mng(bench.params.ran.iab, *ue_mng, bench.logger, {}, /*auto_create_tun=*/false);
+
+  // Create real UDP network gateway bound to 0.0.0.0:0 with ext_bind_addr=10.53.3.10.
+  struct dummy_notifier final : public network_gateway_data_notifier_with_src_addr {
+    void on_new_pdu(byte_buffer pdu, const sockaddr_storage& src_addr) override {}
+  } gw_notifier;
+  inline_task_executor         inline_exec;
+  udp_network_gateway_config   gw_cfg{};
+  gw_cfg.if_name       = "f1u-test";
+  gw_cfg.bind_address  = "0.0.0.0";
+  gw_cfg.bind_port     = 0;
+  gw_cfg.ext_bind_addr = "10.53.3.10";
+  auto gw = create_udp_network_gateway({gw_cfg, gw_notifier, inline_exec, inline_exec});
+  ASSERT_NE(gw, nullptr);
+  ASSERT_TRUE(gw->create_and_bind());
+  std::string initial_ip;
+  ASSERT_TRUE(gw->get_bind_address(initial_ip));
+  EXPECT_EQ(initial_ip, "10.53.3.10");
+
+  std::atomic<bool> migrated{false};
+  std::string       migrated_f1c;
+  std::string       migrated_f1u;
+  iab_mng.set_tnl_ip_migration_handler([&](const std::string& new_f1c_ip, const std::string& new_f1u_ip) {
+    migrated_f1c = new_f1c_ip;
+    migrated_f1u = new_f1u_ip;
+    if (!new_f1u_ip.empty()) {
+      gw->update_ext_bind_addr(new_f1u_ip);
+    }
+    migrated.store(true, std::memory_order_release);
+  });
+  ASSERT_TRUE(iab_mng.install_ipc_client(&client));
+
+  iab_ipc_mt_ready_t mt_upd = mt_ready;
+  mt_upd.f1c_ipv4_be        = htonl(0x0a35040aU); // 10.53.4.10
+  mt_upd.f1u_ipv4_be        = htonl(0x0a35040aU);
+  ASSERT_TRUE(server.send_ctrl_msg(IAB_IPC_MSG_MT_UPDATE, &mt_upd, sizeof(mt_upd)));
+
+  for (int i = 0; i < 200 && !migrated.load(std::memory_order_acquire); ++i) {
+    bench.worker.run_pending_tasks();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_TRUE(migrated.load(std::memory_order_acquire));
+  EXPECT_EQ(migrated_f1c, "10.53.4.10");
+  EXPECT_EQ(migrated_f1u, "10.53.4.10");
+
+  std::string updated_ip;
+  ASSERT_TRUE(gw->get_bind_address(updated_ip));
+  EXPECT_EQ(updated_ip, "10.53.4.10");
+
+  gw->stop();
   iab_mng.stop();
   client.stop();
 }

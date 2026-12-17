@@ -12,6 +12,7 @@
 #include "ocudu/scheduler/config/ran_cell_config.h"
 #include "ocudu/scheduler/config/scheduler_expert_config.h"
 #include "ocudu/scheduler/scheduler_configurator.h"
+#include "ocudu/scheduler/scheduler_iab_handler.h"
 #include <variant>
 
 namespace ocudu {
@@ -243,6 +244,28 @@ private:
   /// Vector circularly indexed by slot with the list of nof active DL/UL symbols per slot.
   std::vector<unsigned> dl_symbols_per_slot_lst;
   std::vector<unsigned> ul_symbols_per_slot_lst;
+  sched_cell_iab_hsna_update iab_hsna_cfg;
+
+public:
+  /// Update IAB TDD H/S/NA and DCI 2_5 configuration for this cell.
+  void update_iab_hsna_config(const sched_cell_iab_hsna_update& update);
+
+  /// Returns true if IAB TDD H/S/NA masking is enabled on this cell.
+  bool has_iab_hsna_config() const { return iab_hsna_cfg.enabled; }
+
+  const sched_cell_iab_hsna_update& get_iab_hsna_config() const { return iab_hsna_cfg; }
+
+  /// Update the active DCI 2_5 AI_idx dynamically (from DCI 2_5 scheduler or Msg 3/4 IPC).
+  void set_active_iab_ai_index(uint8_t ai_idx) { iab_hsna_cfg.dci_2_5_cfg.active_ai_index = ai_idx; }
+
+  /// Returns true if DL scheduling is allowed by IAB H/S/NA configuration and active DCI 2_5 AI_idx in \c sl.
+  bool is_iab_dl_slot_available(slot_point sl) const;
+
+  /// Returns true if UL scheduling is allowed by IAB H/S/NA configuration and active DCI 2_5 AI_idx in \c sl.
+  bool is_iab_ul_slot_available(slot_point sl) const;
+
+  /// Returns true if \c sl is a TDD/IAB switching slot where guard symbol trimming may apply.
+  bool is_iab_switching_slot(slot_point sl) const;
 };
 
 /// \brief List of common configurations for the cells currently added in the scheduler.

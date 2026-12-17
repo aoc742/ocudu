@@ -20,17 +20,32 @@ struct cce_position {
 };
 
 /// Defines which fields are stored in the DCI payload, based on the chosen DCI format and RNTI type.
-enum class dci_dl_rnti_config_type : uint8_t { si_f1_0, ra_f1_0, c_rnti_f1_0, tc_rnti_f1_0, p_rnti_f1_0, c_rnti_f1_1 };
+enum class dci_dl_rnti_config_type : uint8_t {
+  si_f1_0,
+  ra_f1_0,
+  c_rnti_f1_0,
+  tc_rnti_f1_0,
+  p_rnti_f1_0,
+  c_rnti_f1_1,
+  ai_rnti_f2_5
+};
 
 /// Retrieve DCI format from DCI DL payload format.
 inline dci_dl_format get_dci_format(dci_dl_rnti_config_type rnti_dci_type)
 {
-  return rnti_dci_type == dci_dl_rnti_config_type::c_rnti_f1_1 ? dci_dl_format::f1_1 : dci_dl_format::f1_0;
+  if (rnti_dci_type == dci_dl_rnti_config_type::c_rnti_f1_1) {
+    return dci_dl_format::f1_1;
+  }
+  if (rnti_dci_type == dci_dl_rnti_config_type::ai_rnti_f2_5) {
+    return dci_dl_format::f2_5;
+  }
+  return dci_dl_format::f1_0;
 }
 
 constexpr const char* format_as(dci_dl_rnti_config_type type)
 {
-  constexpr std::array<const char*, 6> rnti_types = {"si-rnti", "ra-rnti", "c-rnti", "tc-rnti", "p-rnti", "c-rnti"};
+  constexpr std::array<const char*, 7> rnti_types = {
+      "si-rnti", "ra-rnti", "c-rnti", "tc-rnti", "p-rnti", "c-rnti", "ai-rnti"};
   return static_cast<unsigned>(type) < rnti_types.size() ? rnti_types[static_cast<unsigned>(type)] : "invalid";
 }
 
@@ -47,7 +62,8 @@ struct dci_dl_info {
                                     dci_1_0_c_rnti_configuration,
                                     dci_1_0_tc_rnti_configuration,
                                     dci_1_0_p_rnti_configuration,
-                                    dci_1_1_configuration>;
+                                    dci_1_1_configuration,
+                                    dci_2_5_ai_rnti_configuration>;
 
   dci_dl_rnti_config_type type() const { return static_cast<dci_dl_rnti_config_type>(payload.index()); }
 
@@ -83,6 +99,13 @@ struct dci_dl_info {
   const dci_1_1_configuration& as_c_rnti_f1_1() const { return std::get<dci_1_1_configuration>(payload); }
   dci_1_1_configuration&       as_c_rnti_f1_1() { return std::get<dci_1_1_configuration>(payload); }
   dci_1_1_configuration&       set_c_rnti_f1_1() { return payload.emplace<dci_1_1_configuration>(); }
+
+  const dci_2_5_ai_rnti_configuration& as_ai_rnti_f2_5() const
+  {
+    return std::get<dci_2_5_ai_rnti_configuration>(payload);
+  }
+  dci_2_5_ai_rnti_configuration& as_ai_rnti_f2_5() { return std::get<dci_2_5_ai_rnti_configuration>(payload); }
+  dci_2_5_ai_rnti_configuration& set_ai_rnti_f2_5() { return payload.emplace<dci_2_5_ai_rnti_configuration>(); }
 
   /// \brief Unpacked DCI content, as the alternative selected by \ref type().
   payload_type payload;

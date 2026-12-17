@@ -553,7 +553,8 @@ void ra_scheduler::handle_msga_occasion(const rach_indication_message::occasion&
   const pusch_time_domain_resource_allocation& td_alloc =
       get_pusch_td_list(cell_cfg)[msga_pusch_cfg.pusch_td_res_index];
   const unsigned start_ul_symbols = NOF_OFDM_SYM_PER_SLOT_NORMAL_CP - cell_cfg.get_nof_ul_symbol_per_slot(pusch_slot);
-  if (not cell_cfg.is_ul_enabled(pusch_slot) or td_alloc.symbols.start() < start_ul_symbols) {
+  if (not cell_cfg.is_ul_enabled(pusch_slot) or not cell_cfg.is_iab_ul_slot_available(pusch_slot) or
+      td_alloc.symbols.start() < start_ul_symbols) {
     logger.warning("pci={} msgb-rnti={}: Discarding MsgA PUSCH. Cause: PUSCH would fall in an invalid slot={}",
                    cell_cfg.params.pci,
                    msgb_rnti,
@@ -1068,7 +1069,7 @@ bool ra_scheduler::is_slot_candidate_for_rar(cell_slot_resource_allocator& slot_
   }
 
   // Ensure slot for RAR PDCCH has DL enabled.
-  if (not cell_cfg.is_dl_enabled(pdcch_slot)) {
+  if (not cell_cfg.is_dl_enabled(pdcch_slot) or not cell_cfg.is_iab_dl_slot_available(pdcch_slot)) {
     log_postponed_rar(pending_rars.front(), "PDCCH slot is not DL enabled", pdcch_slot);
     ++pending_rars.front().failed_attempts.pdcch;
     return false;
@@ -1208,7 +1209,7 @@ auto ra_scheduler::schedule_rar(std::vector<pending_rar_alloc>::iterator rar_it,
     }
 
     // > Ensure slot for RAR PDSCH has DL enabled.
-    if (not cell_cfg.is_dl_enabled(pdsch_alloc.slot)) {
+    if (not cell_cfg.is_dl_enabled(pdsch_alloc.slot) or not cell_cfg.is_iab_dl_slot_available(pdsch_alloc.slot)) {
       // Early exit.
       log_postponed_rar(rar, "PDSCH slot is not DL enabled", pdcch_slot);
       ++rar.failed_attempts.pdsch;
@@ -1286,7 +1287,8 @@ auto ra_scheduler::schedule_rar(std::vector<pending_rar_alloc>::iterator rar_it,
     cell_slot_resource_allocator& msg3_alloc = res_alloc[pdcch_slot + msg3_delay];
     const unsigned                start_ul_symbols =
         NOF_OFDM_SYM_PER_SLOT_NORMAL_CP - cell_cfg.get_nof_ul_symbol_per_slot(msg3_alloc.slot);
-    if (not cell_cfg.is_ul_enabled(msg3_alloc.slot) or pusch_list[pusch_idx].symbols.start() < start_ul_symbols) {
+    if (not cell_cfg.is_ul_enabled(msg3_alloc.slot) or not cell_cfg.is_iab_ul_slot_available(msg3_alloc.slot) or
+        pusch_list[pusch_idx].symbols.start() < start_ul_symbols) {
       continue;
     }
 
@@ -1403,7 +1405,8 @@ auto ra_scheduler::schedule_backoff_only_rar(std::vector<pending_rar_alloc>::ite
     const unsigned                time_resource = std::distance(pdsch_td_res_alloc_list.begin(), &pdsch_td_res);
     cell_slot_resource_allocator& pdsch_alloc   = res_alloc[pdcch_slot + pdsch_td_res.k0];
 
-    if (pdsch_alloc.result_builder().dl().rar_grants().full() or not cell_cfg.is_dl_enabled(pdsch_alloc.slot)) {
+    if (pdsch_alloc.result_builder().dl().rar_grants().full() or not cell_cfg.is_dl_enabled(pdsch_alloc.slot) or
+        not cell_cfg.is_iab_dl_slot_available(pdsch_alloc.slot)) {
       continue;
     }
     if (pdsch_td_res.symbols.stop() > cell_cfg.get_nof_dl_symbol_per_slot(pdsch_alloc.slot)) {
@@ -1581,7 +1584,7 @@ void ra_scheduler::schedule_msg3_retx(cell_resource_allocator& res_alloc, ra_ue_
   cell_slot_resource_allocator& pdcch_alloc = res_alloc[0];
   const bwp_configuration&      bwp_ul_cmn  = cell_cfg.params.ul_cfg_common.init_ul_bwp.generic_params;
 
-  if (not cell_cfg.is_dl_enabled(pdcch_alloc.slot)) {
+  if (not cell_cfg.is_dl_enabled(pdcch_alloc.slot) or not cell_cfg.is_iab_dl_slot_available(pdcch_alloc.slot)) {
     // Not possible to schedule Msg3s in this TDD slot.
     return;
   }
@@ -1622,8 +1625,8 @@ void ra_scheduler::schedule_msg3_retx(cell_resource_allocator& res_alloc, ra_ue_
     // If it is a retx, we need to ensure we use a time_domain_resource with the same number of symbols as used for
     // the first transmission.
     const bool sym_length_match_prev_grant_for_retx = pusch_td_cfg.symbols.length() == last_harq_params.nof_symbols;
-    if (not cell_cfg.is_ul_enabled(pusch_alloc.slot) or pusch_td_cfg.symbols.start() < start_ul_symbols or
-        !sym_length_match_prev_grant_for_retx) {
+    if (not cell_cfg.is_ul_enabled(pusch_alloc.slot) or not cell_cfg.is_iab_ul_slot_available(pusch_alloc.slot) or
+        pusch_td_cfg.symbols.start() < start_ul_symbols or !sym_length_match_prev_grant_for_retx) {
       // Not possible to schedule Msg3s in this TDD slot due to lack of PUSCH symbols.
       continue;
     }
@@ -1767,7 +1770,7 @@ void ra_scheduler::schedule_pending_msgbs(cell_resource_allocator& res_alloc, sl
   }
 
   // -- Check common PDCCH slot conditions.
-  if (not cell_cfg.is_dl_enabled(pdcch_slot)) {
+  if (not cell_cfg.is_dl_enabled(pdcch_slot) or not cell_cfg.is_iab_dl_slot_available(pdcch_slot)) {
     return;
   }
   cell_slot_resource_allocator&     pdcch_slot_alloc = res_alloc[pdcch_slot];
@@ -1822,7 +1825,7 @@ void ra_scheduler::schedule_pending_msgbs(cell_resource_allocator& res_alloc, sl
       if (pdsch_alloc.result_builder().dl().rar_grants().full()) {
         break;
       }
-      if (not cell_cfg.is_dl_enabled(pdsch_alloc.slot) or
+      if (not cell_cfg.is_dl_enabled(pdsch_alloc.slot) or not cell_cfg.is_iab_dl_slot_available(pdsch_alloc.slot) or
           pdsch_td_res.symbols.stop() > cell_cfg.get_nof_dl_symbol_per_slot(pdsch_alloc.slot) or
           pdsch_td_res.symbols.start() < ss_cfg.get_first_symbol_index() + coreset_duration) {
         // Not enough PDSCH symbols available.
@@ -1881,7 +1884,8 @@ void ra_scheduler::schedule_pending_msgbs(cell_resource_allocator& res_alloc, sl
       cell_slot_resource_allocator& msg3_alloc = res_alloc[pdcch_slot + msg3_delay];
       const unsigned                start_ul_sym =
           NOF_OFDM_SYM_PER_SLOT_NORMAL_CP - cell_cfg.get_nof_ul_symbol_per_slot(msg3_alloc.slot);
-      if (not cell_cfg.is_ul_enabled(msg3_alloc.slot) or pusch_td_list[pusch_idx].symbols.start() < start_ul_sym) {
+      if (not cell_cfg.is_ul_enabled(msg3_alloc.slot) or not cell_cfg.is_iab_ul_slot_available(msg3_alloc.slot) or
+          pusch_td_list[pusch_idx].symbols.start() < start_ul_sym) {
         continue;
       }
 

@@ -6,6 +6,7 @@
 #pragma once
 
 #include "../../ue_manager/ue_manager_impl.h"
+#include "ocudu/cu_cp/cu_cp_configuration.h"
 #include "ocudu/f1ap/cu_cp/f1ap_cu.h"
 #include "ocudu/rrc/rrc_types.h"
 #include "ocudu/support/async/async_task.h"
@@ -30,7 +31,8 @@ public:
                             f1ap_interface_management_handler& f1ap_if_mng_,
                             f1ap_ue_context_manager&          f1ap_ue_ctxt_mng_,
                             ue_manager&                       ue_mng_,
-                            ocudulog::basic_logger&           logger_);
+                            ocudulog::basic_logger&           logger_,
+                            cu_cp_iab_config                  iab_cfg_ = {});
 
   void operator()(coro_context<async_task<bool>>& ctx);
 
@@ -51,6 +53,7 @@ private:
   f1ap_ue_context_manager&           f1ap_ue_ctxt_mng;
   ue_manager&                        ue_mng;
   ocudulog::basic_logger&            logger;
+  cu_cp_iab_config                   iab_cfg;
 
   f1ap_iab_tnl_address_request          tnl_req;
   f1ap_iab_tnl_address_response         tnl_resp;

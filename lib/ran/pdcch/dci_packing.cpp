@@ -1516,6 +1516,31 @@ dci_payload ocudu::dci_rar_pack(const dci_rar_configuration& config)
   return payload;
 }
 
+dci_payload ocudu::dci_2_5_ai_rnti_pack(const dci_2_5_ai_rnti_configuration& config)
+{
+  ocudu_assert(config.payload_size_bits >= 12U && config.payload_size_bits <= pdcch_constants::MAX_DCI_PAYLOAD_SIZE,
+               "DCI Format 2_5 payload size {} bits out of supported range [12..{}]",
+               config.payload_size_bits,
+               pdcch_constants::MAX_DCI_PAYLOAD_SIZE);
+  ocudu_assert(config.ai_field_width_bits >= 1U && config.ai_field_width_bits <= 8U,
+               "DCI Format 2_5 AI field width {} bits out of range [1..8]",
+               config.ai_field_width_bits);
+
+  dci_payload payload;
+  const unsigned width = config.ai_field_width_bits;
+  const unsigned mask  = (1U << width) - 1U;
+  for (uint8_t ai_idx : config.ai_indices) {
+    if (payload.size() + width > config.payload_size_bits) {
+      break;
+    }
+    payload.push_back(static_cast<unsigned>(ai_idx) & mask, width);
+  }
+  if (payload.size() < config.payload_size_bits) {
+    payload.push_back(0x00U, config.payload_size_bits - payload.size());
+  }
+  return payload;
+}
+
 error_type<std::string> ocudu::validate_dci_size_config(const dci_size_config& config)
 {
   // Constants.

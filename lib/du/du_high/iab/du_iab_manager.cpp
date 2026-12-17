@@ -110,6 +110,14 @@ du_iab_manager::du_iab_manager(const du_iab_config&    cfg_,
     }
   }
 
+  if (auto tun_ip = parse_cidr_ipv4(cfg.bap_tun_ip_cidr); tun_ip.has_value()) {
+    char ip_buf[INET_ADDRSTRLEN] = {};
+    if (::inet_ntop(AF_INET, tun_ip->data(), ip_buf, sizeof(ip_buf)) != nullptr) {
+      active_f1c_ip = ip_buf;
+      active_f1u_ip = ip_buf;
+    }
+  }
+
   ue_mng.register_ul_bh_non_up_traffic_map_handler(
       [this](span<const f1ap_ul_bh_non_up_traffic_map_item> mappings) { apply_ul_bh_non_up_traffic_map(mappings); });
 
@@ -163,11 +171,19 @@ bool du_iab_manager::install_tun_io(std::unique_ptr<du_bap_tun_io> io)
   return tun_bridge->start();
 }
 
+void du_iab_manager::set_tnl_ip_migration_handler(tnl_ip_migration_handler_t handler)
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  tnl_ip_migration_handler = std::move(handler);
+}
+
 bool du_iab_manager::install_ipc_client(du_iab_ipc_client* client)
 {
   if (ipc_client != nullptr) {
     ipc_client->set_rx_pdu_callback({});
     ipc_client->set_bh_rlf_callback({});
+    ipc_client->set_timing_sync_callback({});
+    ipc_client->set_hsna_cfg_callback({});
     ipc_client->set_mt_update_callback({});
     ipc_client = nullptr;
   }
@@ -177,6 +193,25 @@ bool du_iab_manager::install_ipc_client(du_iab_ipc_client* client)
 
   if (client == nullptr) {
     return true;
+  }
+
+  if (auto initial_ready = client->cached_mt_ready();
+      initial_ready.has_value() && initial_ready->has_ipv4 != 0 &&
+      (initial_ready->f1c_ipv4_be != 0 || initial_ready->f1u_ipv4_be != 0)) {
+    char           ip_c[INET_ADDRSTRLEN] = {};
+    char           ip_u[INET_ADDRSTRLEN] = {};
+    const bool     has_c                 = (initial_ready->f1c_ipv4_be != 0) &&
+                       (::inet_ntop(AF_INET, &initial_ready->f1c_ipv4_be, ip_c, sizeof(ip_c)) != nullptr);
+    const uint32_t be_u = (initial_ready->f1u_ipv4_be != 0) ? initial_ready->f1u_ipv4_be : initial_ready->f1c_ipv4_be;
+    const bool     has_u =
+        (be_u != 0) && (::inet_ntop(AF_INET, &be_u, ip_u, sizeof(ip_u)) != nullptr);
+    std::lock_guard<std::mutex> lock(mutex);
+    if (has_c && active_f1c_ip.empty()) {
+      active_f1c_ip = ip_c;
+    }
+    if (has_u && (active_f1u_ip.empty() || (initial_ready->f1u_ipv4_be != 0 && active_f1u_ip == active_f1c_ip))) {
+      active_f1u_ip = ip_u;
+    }
   }
 
   bap_entity* bap = ue_mng.get_bap_entity();
@@ -242,6 +277,48 @@ bool du_iab_manager::install_ipc_client(du_iab_ipc_client* client)
     }
   });
 
+  client->set_hsna_cfg_callback([this, alive_token](const iab_ipc_tdd_hsna_cfg_t& hsna_cfg) {
+    if (!alive_token->load(std::memory_order_acquire)) {
+      return;
+    }
+    if (!ue_mng.get_du_mng_exec().execute([this, alive_token, hsna_cfg]() {
+          if (!alive_token->load(std::memory_order_acquire)) {
+            return;
+          }
+          apply_ipc_hsna_config(hsna_cfg);
+        })) {
+      logger.warning("IAB IPC: failed to dispatch TDD_HSNA_CFG because DU manager executor queue is full");
+    }
+  });
+
+  client->set_timing_sync_callback([this, alive_token](const iab_ipc_timing_sync_t& sync) {
+    if (!alive_token->load(std::memory_order_acquire)) {
+      return;
+    }
+    if (!ue_mng.get_du_mng_exec().execute([this, alive_token, sync]() {
+          if (!alive_token->load(std::memory_order_acquire)) {
+            return;
+          }
+          timing_sync_handler_t ts_cb;
+          {
+            std::lock_guard<std::mutex> lock(mutex);
+            latest_timing_sync = sync;
+            ts_cb              = timing_sync_handler;
+          }
+          logger.info("IAB IPC: received TIMING_SYNC (t_delta_ns={}, ta_ns={}, sfn={}, slot={}, ppm_q8={})",
+                      sync.t_delta_ns,
+                      sync.ta_ns,
+                      sync.sfn,
+                      sync.slot,
+                      sync.clock_offset_ppm_q8);
+          if (ts_cb) {
+            ts_cb(sync);
+          }
+        })) {
+      logger.warning("IAB IPC: failed to dispatch TIMING_SYNC because DU manager executor queue is full");
+    }
+  });
+
   client->set_mt_update_callback([this, alive_token](const iab_ipc_mt_ready_t& upd) {
     if (!alive_token->load(std::memory_order_acquire)) {
       return;
@@ -250,65 +327,105 @@ bool du_iab_manager::install_ipc_client(du_iab_ipc_client* client)
           if (!alive_token->load(std::memory_order_acquire)) {
             return;
           }
-          std::lock_guard<std::mutex> lock(mutex);
-          bap_entity*                 ent = ue_mng.get_bap_entity();
-          if (ent == nullptr) {
-            return;
-          }
-          if (upd.bap_address != 0) {
-            const uint16_t masked_bap = static_cast<uint16_t>(upd.bap_address & 0x3ffU);
-            cfg.bap_address           = masked_bap;
-            ue_mng.set_bap_address(masked_bap);
-          }
-          if (upd.donor_bap_address != 0) {
-            cfg.donor_bap_address = static_cast<uint16_t>(upd.donor_bap_address & 0x3ffU);
-          }
-          if (upd.parent_bap_address != 0) {
-            cfg.parent_bap_address = static_cast<uint16_t>(upd.parent_bap_address & 0x3ffU);
-          }
-          cfg.default_ul_path_id = static_cast<uint16_t>(upd.default_ul_path_id & 0x3ffU);
-          if (upd.default_ul_bh_rlc_ch != 0) {
-            cfg.default_ul_bh_rlc_ch = upd.default_ul_bh_rlc_ch;
-          }
-
-          const uint16_t donor_bap  = (upd.donor_bap_address != 0) ? upd.donor_bap_address : cfg.donor_bap_address;
-          const uint16_t parent_bap = (upd.parent_bap_address != 0) ? upd.parent_bap_address : cfg.parent_bap_address;
-          const uint16_t ul_ch      = (upd.default_ul_bh_rlc_ch != 0)
-                                          ? upd.default_ul_bh_rlc_ch
-                                          : (cfg.default_ul_bh_rlc_ch != 0 ? cfg.default_ul_bh_rlc_ch : uint16_t{1});
-
-          bap_entity_config_t bap_cfg = ent->config();
-          if (upd.bap_address != 0) {
-            bap_cfg.local_bap_address = bap_address_t{static_cast<uint16_t>(upd.bap_address & 0x3ffU)};
-          }
-          const bap_routing_id_t    default_rid{bap_address_t{static_cast<uint16_t>(donor_bap & 0x3ffU)},
-                                                bap_path_id_t{static_cast<uint16_t>(upd.default_ul_path_id & 0x3ffU)}};
-          const bap_address_t       default_nh{static_cast<uint16_t>(parent_bap & 0x3ffU)};
-          const bh_rlc_channel_id_t default_ch{ul_ch};
-          if (default_rid.is_valid() && is_valid_bap_address(default_nh)) {
-            bap_cfg.default_ul_routing_id = default_rid;
-            bap_cfg.default_ul_next_hop   = default_nh;
-            bap_cfg.default_ul_bh_rlc_ch  = default_ch;
-            ent->configure(bap_cfg);
-            if (ent->add_or_update_route(default_rid, default_nh)) {
-              routes_by_id[route_key{default_rid.bap_address.value(), default_rid.path_id.value()}] =
-                  default_nh.value();
-            }
-            ent->set_default_ul(default_rid, default_nh, default_ch);
-            if (ent->get_bh_rlf_state(default_nh) != bap_bh_rlf_state_t::normal) {
-              ent->trigger_bh_rlf_recovery(default_nh);
-            } else {
-              (void)ent->mark_bh_link_up(default_nh);
-            }
-          } else {
-            ent->configure(bap_cfg);
-          }
+          apply_mt_update(upd);
         })) {
       logger.warning("IAB IPC: failed to dispatch MT_UPDATE because DU manager executor queue is full");
     }
   });
 
   return true;
+}
+
+void du_iab_manager::apply_mt_update(const iab_ipc_mt_ready_t& upd)
+{
+  tnl_ip_migration_handler_t migrated_cb;
+  std::string                new_f1c_ip;
+  std::string                new_f1u_ip;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    bap_entity*                 ent = ue_mng.get_bap_entity();
+    if (ent == nullptr) {
+      return;
+    }
+    if (upd.bap_address != 0) {
+      const uint16_t masked_bap = static_cast<uint16_t>(upd.bap_address & 0x3ffU);
+      cfg.bap_address           = masked_bap;
+      ue_mng.set_bap_address(masked_bap);
+    }
+    if (upd.donor_bap_address != 0) {
+      cfg.donor_bap_address = static_cast<uint16_t>(upd.donor_bap_address & 0x3ffU);
+    }
+    if (upd.parent_bap_address != 0) {
+      cfg.parent_bap_address = static_cast<uint16_t>(upd.parent_bap_address & 0x3ffU);
+    }
+    cfg.default_ul_path_id = static_cast<uint16_t>(upd.default_ul_path_id & 0x3ffU);
+    if (upd.default_ul_bh_rlc_ch != 0) {
+      cfg.default_ul_bh_rlc_ch = upd.default_ul_bh_rlc_ch;
+    }
+
+    const uint16_t donor_bap  = (upd.donor_bap_address != 0) ? upd.donor_bap_address : cfg.donor_bap_address;
+    const uint16_t parent_bap = (upd.parent_bap_address != 0) ? upd.parent_bap_address : cfg.parent_bap_address;
+    const uint16_t ul_ch      = (upd.default_ul_bh_rlc_ch != 0)
+                                    ? upd.default_ul_bh_rlc_ch
+                                    : (cfg.default_ul_bh_rlc_ch != 0 ? cfg.default_ul_bh_rlc_ch : uint16_t{1});
+
+    bap_entity_config_t bap_cfg = ent->config();
+    if (upd.bap_address != 0) {
+      bap_cfg.local_bap_address = bap_address_t{static_cast<uint16_t>(upd.bap_address & 0x3ffU)};
+    }
+    const bap_routing_id_t    default_rid{bap_address_t{static_cast<uint16_t>(donor_bap & 0x3ffU)},
+                                          bap_path_id_t{static_cast<uint16_t>(upd.default_ul_path_id & 0x3ffU)}};
+    const bap_address_t       default_nh{static_cast<uint16_t>(parent_bap & 0x3ffU)};
+    const bh_rlc_channel_id_t default_ch{ul_ch};
+    if (default_rid.is_valid() && is_valid_bap_address(default_nh)) {
+      bap_cfg.default_ul_routing_id = default_rid;
+      bap_cfg.default_ul_next_hop   = default_nh;
+      bap_cfg.default_ul_bh_rlc_ch  = default_ch;
+      ent->configure(bap_cfg);
+      if (ent->add_or_update_route(default_rid, default_nh)) {
+        routes_by_id[route_key{default_rid.bap_address.value(), default_rid.path_id.value()}] = default_nh.value();
+      }
+      ent->set_default_ul(default_rid, default_nh, default_ch);
+      if (ent->get_bh_rlf_state(default_nh) != bap_bh_rlf_state_t::normal) {
+        ent->trigger_bh_rlf_recovery(default_nh);
+      } else {
+        (void)ent->mark_bh_link_up(default_nh);
+      }
+    } else {
+      ent->configure(bap_cfg);
+    }
+
+    if (upd.has_ipv4 != 0 && upd.f1c_ipv4_be != 0) {
+      char           ip_c[INET_ADDRSTRLEN] = {};
+      char           ip_u[INET_ADDRSTRLEN] = {};
+      const uint32_t be_u                  = (upd.f1u_ipv4_be != 0) ? upd.f1u_ipv4_be : upd.f1c_ipv4_be;
+      if (::inet_ntop(AF_INET, &upd.f1c_ipv4_be, ip_c, sizeof(ip_c)) != nullptr &&
+          ::inet_ntop(AF_INET, &be_u, ip_u, sizeof(ip_u)) != nullptr) {
+        const bool f1c_changed = (std::string(ip_c) != active_f1c_ip);
+        const bool f1u_changed = (std::string(ip_u) != active_f1u_ip);
+        if (f1c_changed) {
+          active_f1c_ip = ip_c;
+          new_f1c_ip    = active_f1c_ip;
+        }
+        if (f1u_changed) {
+          active_f1u_ip = ip_u;
+          new_f1u_ip    = active_f1u_ip;
+        }
+        if (f1c_changed || f1u_changed) {
+          migrated_cb = tnl_ip_migration_handler;
+        }
+      }
+    }
+    logger.info("IAB IPC: received MT_UPDATE bap=0x{:03x} donor=0x{:03x} parent=0x{:03x} f1c={} f1u={}",
+                cfg.bap_address,
+                cfg.donor_bap_address,
+                cfg.parent_bap_address,
+                active_f1c_ip,
+                active_f1u_ip);
+  }
+  if (migrated_cb && (!new_f1c_ip.empty() || !new_f1u_ip.empty())) {
+    migrated_cb(new_f1c_ip, new_f1u_ip);
+  }
 }
 
 void du_iab_manager::apply_ul_bh_non_up_traffic_map(span<const f1ap_ul_bh_non_up_traffic_map_item> mappings)
@@ -356,6 +473,8 @@ void du_iab_manager::stop()
   if (ipc_client != nullptr) {
     ipc_client->set_rx_pdu_callback({});
     ipc_client->set_bh_rlf_callback({});
+    ipc_client->set_timing_sync_callback({});
+    ipc_client->set_hsna_cfg_callback({});
     ipc_client->set_mt_update_callback({});
     ipc_client = nullptr;
   }
@@ -428,7 +547,7 @@ du_iab_manager::handle_tnl_address_allocation(const f1ap_iab_tnl_address_request
     resp.cause   = f1ap_cause_transport_t::transport_res_unavailable;
   };
 
-  auto alloc_ipv4 = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+  auto alloc_ipv4 = [&](uint16_t count, std::optional<f1ap_iab_tnl_address_usage> usage) {
     for (uint16_t i = 0; i != count; ++i) {
       std::optional<uint8_t> chosen;
       for (unsigned attempt = 0; attempt < 253U; ++attempt) {
@@ -455,7 +574,7 @@ du_iab_manager::handle_tnl_address_allocation(const f1ap_iab_tnl_address_request
     return true;
   };
 
-  auto alloc_ipv6 = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+  auto alloc_ipv6 = [&](uint16_t count, std::optional<f1ap_iab_tnl_address_usage> usage) {
     for (uint16_t i = 0; i != count; ++i) {
       std::optional<uint8_t> chosen;
       for (unsigned attempt = 0; attempt < 240U; ++attempt) {
@@ -482,7 +601,7 @@ du_iab_manager::handle_tnl_address_allocation(const f1ap_iab_tnl_address_request
     return true;
   };
 
-  auto alloc_ipv6_prefix = [&](uint16_t count, f1ap_iab_tnl_address_usage usage) {
+  auto alloc_ipv6_prefix = [&](uint16_t count, std::optional<f1ap_iab_tnl_address_usage> usage) {
     for (uint16_t i = 0; i != count; ++i) {
       std::optional<uint8_t> chosen;
       for (unsigned attempt = 0; attempt < 240U; ++attempt) {
@@ -511,7 +630,7 @@ du_iab_manager::handle_tnl_address_allocation(const f1ap_iab_tnl_address_request
 
   if (request.ipv4_addresses_requested.has_value()) {
     const auto& req = *request.ipv4_addresses_requested;
-    if ((req.all_traffic.has_value() && !alloc_ipv4(*req.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) ||
+    if ((req.all_traffic.has_value() && !alloc_ipv4(*req.all_traffic, std::nullopt)) ||
         (req.f1_c.has_value() && !alloc_ipv4(*req.f1_c, f1ap_iab_tnl_address_usage::f1_c)) ||
         (req.f1_u.has_value() && !alloc_ipv4(*req.f1_u, f1ap_iab_tnl_address_usage::f1_u)) ||
         (req.non_f1.has_value() && !alloc_ipv4(*req.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
@@ -521,7 +640,7 @@ du_iab_manager::handle_tnl_address_allocation(const f1ap_iab_tnl_address_request
   }
   if (request.ipv6_addresses_requested.has_value()) {
     const auto& req = *request.ipv6_addresses_requested;
-    if ((req.all_traffic.has_value() && !alloc_ipv6(*req.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) ||
+    if ((req.all_traffic.has_value() && !alloc_ipv6(*req.all_traffic, std::nullopt)) ||
         (req.f1_c.has_value() && !alloc_ipv6(*req.f1_c, f1ap_iab_tnl_address_usage::f1_c)) ||
         (req.f1_u.has_value() && !alloc_ipv6(*req.f1_u, f1ap_iab_tnl_address_usage::f1_u)) ||
         (req.non_f1.has_value() && !alloc_ipv6(*req.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
@@ -531,7 +650,7 @@ du_iab_manager::handle_tnl_address_allocation(const f1ap_iab_tnl_address_request
   }
   if (request.ipv6_prefixes_requested.has_value()) {
     const auto& req = *request.ipv6_prefixes_requested;
-    if ((req.all_traffic.has_value() && !alloc_ipv6_prefix(*req.all_traffic, f1ap_iab_tnl_address_usage::f1_c)) ||
+    if ((req.all_traffic.has_value() && !alloc_ipv6_prefix(*req.all_traffic, std::nullopt)) ||
         (req.f1_c.has_value() && !alloc_ipv6_prefix(*req.f1_c, f1ap_iab_tnl_address_usage::f1_c)) ||
         (req.f1_u.has_value() && !alloc_ipv6_prefix(*req.f1_u, f1ap_iab_tnl_address_usage::f1_u)) ||
         (req.non_f1.has_value() && !alloc_ipv6_prefix(*req.non_f1, f1ap_iab_tnl_address_usage::non_f1))) {
@@ -928,4 +1047,184 @@ std::vector<f1ap_up_tnl_address_update_item> du_iab_manager::get_recorded_ul_up_
 {
   std::lock_guard<std::mutex> lock(mutex);
   return recorded_ul_up_tnl_addr_updates;
+}
+
+void du_iab_manager::set_hsna_update_handler(hsna_update_handler_t handler)
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  hsna_update_handler = std::move(handler);
+}
+
+void du_iab_manager::set_timing_sync_handler(timing_sync_handler_t handler)
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  timing_sync_handler = std::move(handler);
+}
+
+sched_cell_iab_hsna_update du_iab_manager::build_effective_hsna_locked() const
+{
+  auto map_ipc_res = [](uint8_t v) -> iab_hsna_resource_type {
+    switch (v) {
+      case 1:
+        return iab_hsna_resource_type::soft;
+      case 2:
+        return iab_hsna_resource_type::not_available;
+      case 3:
+        return iab_hsna_resource_type::soft_ia;
+      case 0:
+      default:
+        return iab_hsna_resource_type::hard;
+    }
+  };
+  auto apply_ipc_on_f1ap = [](iab_hsna_resource_type f1ap_res, uint8_t ipc_val) {
+    // TS 38.473 + TS 38.213 §14: F1AP Hard/NA slots are authoritative for the child DU.
+    // MT DCI 2_5 / IPC only controls whether F1AP Soft slots are available (3 = soft_ia) or unavailable (2 = NA).
+    if (f1ap_res != iab_hsna_resource_type::soft and f1ap_res != iab_hsna_resource_type::soft_ia) {
+      return f1ap_res;
+    }
+    switch (ipc_val) {
+      case 3:
+        return iab_hsna_resource_type::soft_ia;
+      case 2:
+        return iab_hsna_resource_type::not_available;
+      case 1:
+      case 0:
+      default:
+        return iab_hsna_resource_type::soft;
+    }
+  };
+
+  if (f1ap_hsna_cfg.has_value()) {
+    sched_cell_iab_hsna_update eff = *f1ap_hsna_cfg;
+    if (latest_ipc_hsna_cfg.has_value() and latest_ipc_hsna_cfg->num_entries > 0) {
+      const uint32_t ipc_count = std::min<uint32_t>(latest_ipc_hsna_cfg->num_entries, IAB_IPC_MAX_HSNA_SLOTS);
+      for (size_t i = 0; i < eff.slots.size(); ++i) {
+        const uint32_t idx = static_cast<uint32_t>(i % ipc_count);
+        eff.slots[i].dl    = apply_ipc_on_f1ap(eff.slots[i].dl, latest_ipc_hsna_cfg->dl_type[idx]);
+        eff.slots[i].ul    = apply_ipc_on_f1ap(eff.slots[i].ul, latest_ipc_hsna_cfg->ul_type[idx]);
+        eff.slots[i].flex  = apply_ipc_on_f1ap(eff.slots[i].flex, latest_ipc_hsna_cfg->flex_type[idx]);
+      }
+    }
+    if (not cfg.tdd_hsna_enforce) {
+      eff.enabled = false;
+    }
+    if (cfg.dci_2_5_enabled and not eff.dci_2_5_cfg.enabled) {
+      eff.dci_2_5_cfg.enabled           = true;
+      eff.dci_2_5_cfg.ai_rnti           = to_rnti(cfg.ai_rnti);
+      eff.dci_2_5_cfg.payload_size_bits = cfg.dci_2_5_payload_size_bits;
+      eff.dci_2_5_cfg.period_slots      = cfg.dci_2_5_period_slots;
+      eff.dci_2_5_cfg.active_ai_index   = cfg.dci_2_5_active_ai_index;
+    }
+    eff.enforce_strict_soft_dci_2_5 |= cfg.enforce_strict_soft_dci_2_5;
+    return eff;
+  }
+
+  sched_cell_iab_hsna_update eff{};
+  if (latest_ipc_hsna_cfg.has_value()) {
+    const uint32_t count            = std::min<uint32_t>(latest_ipc_hsna_cfg->num_entries, IAB_IPC_MAX_HSNA_SLOTS);
+    eff.enabled                     = cfg.tdd_hsna_enforce && (count > 0);
+    eff.enforce_strict_soft_dci_2_5 = cfg.enforce_strict_soft_dci_2_5;
+    eff.period_slots                = latest_ipc_hsna_cfg->period_slots > 0 ? latest_ipc_hsna_cfg->period_slots : 20U;
+    eff.slots.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+      iab_hsna_slot_config sc{};
+      sc.dl   = map_ipc_res(latest_ipc_hsna_cfg->dl_type[i]);
+      sc.ul   = map_ipc_res(latest_ipc_hsna_cfg->ul_type[i]);
+      sc.flex = map_ipc_res(latest_ipc_hsna_cfg->flex_type[i]);
+      eff.slots.push_back(sc);
+    }
+    if (cfg.dci_2_5_enabled) {
+      eff.dci_2_5_cfg.enabled           = true;
+      eff.dci_2_5_cfg.ai_rnti           = to_rnti(cfg.ai_rnti);
+      eff.dci_2_5_cfg.payload_size_bits = cfg.dci_2_5_payload_size_bits;
+      eff.dci_2_5_cfg.period_slots      = cfg.dci_2_5_period_slots;
+      eff.dci_2_5_cfg.active_ai_index   = cfg.dci_2_5_active_ai_index;
+    }
+  }
+  return eff;
+}
+
+void du_iab_manager::apply_hsna_config_update(sched_cell_iab_hsna_update update)
+{
+  sched_cell_iab_hsna_update effective;
+  hsna_update_handler_t      handler;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    f1ap_hsna_cfg   = std::move(update);
+    effective       = build_effective_hsna_locked();
+    latest_hsna_cfg = effective;
+    handler         = hsna_update_handler;
+  }
+
+  logger.info("IAB TDD H/S/NA updated (enabled={}, period_slots={}, slots={}, dci_2_5={}, ai_rnti={}, ai_idx={})",
+              effective.enabled,
+              effective.period_slots,
+              effective.slots.size(),
+              effective.dci_2_5_cfg.enabled,
+              effective.dci_2_5_cfg.ai_rnti,
+              effective.dci_2_5_cfg.active_ai_index);
+
+  if (handler) {
+    handler(effective);
+  }
+}
+
+void du_iab_manager::apply_ipc_hsna_config(const iab_ipc_tdd_hsna_cfg_t& hsna_cfg)
+{
+  sched_cell_iab_hsna_update effective;
+  hsna_update_handler_t      handler;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    latest_ipc_hsna_cfg = hsna_cfg;
+    effective           = build_effective_hsna_locked();
+    latest_hsna_cfg     = effective;
+    handler             = hsna_update_handler;
+  }
+
+  logger.info("IAB TDD H/S/NA IPC updated (enabled={}, period_slots={}, slots={}, dci_2_5={}, ai_rnti={}, ai_idx={})",
+              effective.enabled,
+              effective.period_slots,
+              effective.slots.size(),
+              effective.dci_2_5_cfg.enabled,
+              effective.dci_2_5_cfg.ai_rnti,
+              effective.dci_2_5_cfg.active_ai_index);
+
+  if (handler) {
+    handler(effective);
+  }
+}
+
+std::optional<sched_cell_iab_hsna_update> du_iab_manager::get_latest_hsna_config() const
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  return latest_hsna_cfg;
+}
+
+std::optional<iab_ipc_timing_sync_t> du_iab_manager::get_latest_timing_sync() const
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  return latest_timing_sync;
+}
+
+void du_iab_manager::handle_iab_stc_info(const f1ap_iab_stc_info& stc)
+{
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    latest_stc_info = stc;
+  }
+  if (not stc.items.empty()) {
+    const auto& first = stc.items.front();
+    logger.info("IAB STC Info updated (items={}, ssb_freq={}, scs_khz={}, period_sf={}, offset={})",
+                stc.items.size(),
+                first.ssb_freq_info,
+                first.ssb_subcarrier_spacing_khz,
+                first.ssb_tx_periodicity_sf,
+                first.ssb_tx_timing_offset);
+  }
+}
+
+std::optional<f1ap_iab_stc_info> du_iab_manager::get_latest_stc_info() const
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  return latest_stc_info;
 }

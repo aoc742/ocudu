@@ -129,6 +129,12 @@ void sched_config_manager::update_ntn_ul_ta(const sched_cell_ntn_ul_ta_update& r
   added_cells[req.cell_index]->ntn_ref_location_ul_ta = req.ref_location_ul_ta;
 }
 
+void sched_config_manager::update_iab_hsna_config(const sched_cell_iab_hsna_update& update)
+{
+  ocudu_assert(added_cells.contains(update.cell_index), "cell={} does not exist", update.cell_index);
+  added_cells[update.cell_index]->update_iab_hsna_config(update);
+}
+
 void sched_config_manager::rem_cell(du_cell_index_t cell_index)
 {
   const du_cell_group_index_t group_index = added_cells[cell_index]->cell_group_index;

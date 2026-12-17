@@ -7,6 +7,7 @@
 
 #include "../../iab/iab_topology_manager.h"
 #include "../../ue_manager/ue_manager_impl.h"
+#include "ocudu/cu_cp/cu_cp_configuration.h"
 #include "ocudu/f1ap/cu_cp/f1ap_cu.h"
 #include "ocudu/rrc/rrc_types.h"
 #include "ocudu/support/async/async_task.h"
@@ -40,7 +41,8 @@ public:
                           ue_manager&                        ue_mng_,
                           iab_topology_manager*              topo_mng_,
                           std::function<void()>              on_integration_complete_,
-                          ocudulog::basic_logger&            logger_);
+                          ocudulog::basic_logger&            logger_,
+                          cu_cp_iab_config                   iab_cfg_ = {});
 
   void operator()(coro_context<async_task<bool>>& ctx);
 
@@ -65,6 +67,7 @@ private:
   iab_topology_manager*              topo_mng = nullptr;
   std::function<void()>              on_integration_complete;
   ocudulog::basic_logger&            logger;
+  cu_cp_iab_config                   iab_cfg;
 
   f1ap_iab_tnl_address_request          tnl_req;
   f1ap_iab_tnl_address_response         tnl_resp;

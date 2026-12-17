@@ -818,6 +818,24 @@ static void configure_cli11_iab_args(CLI::App& app, cu_cp_unit_iab_config& iab_p
       ->check(CLI::Range(0, 1023));
   add_option(app, "--f1_ip_pool_prefix", iab_params.f1_ip_pool_prefix, "IAB F1-C/F1-U IPv4 pool prefix")
       ->capture_default_str();
+  add_option(app, "--tdd_hsna_enabled", iab_params.tdd_hsna_enabled, "Enable F1AP Proc 33 IAB TDD H/S/NA coordination")
+      ->capture_default_str();
+  add_option(app, "--ai_rnti", iab_params.ai_rnti, "Availability Indicator RNTI (AI-RNTI) for DCI Format 2_5")
+      ->capture_default_str()
+      ->check(CLI::Range(0x0001, 0xFFF3));
+  add_option(app,
+             "--dci_2_5_payload_size_bits",
+             iab_params.dci_2_5_payload_size_bits,
+             "DCI Format 2_5 payload size in bits")
+      ->default_function([&v = iab_params.dci_2_5_payload_size_bits]() { return std::to_string(v); })
+      ->capture_default_str()
+      ->check(CLI::Range(1, 128));
+  add_option(app, "--hsna_period_slots", iab_params.hsna_period_slots, "IAB TDD H/S/NA pattern periodicity in slots")
+      ->capture_default_str()
+      ->positive();
+  add_option(app, "--hsna_hard_slots", iab_params.hsna_hard_slots, "Slot indices marked Hard in H/S/NA pattern");
+  add_option(app, "--hsna_soft_slots", iab_params.hsna_soft_slots, "Slot indices marked Soft in H/S/NA pattern");
+  add_option(app, "--hsna_na_slots", iab_params.hsna_na_slots, "Slot indices marked Not-Available in H/S/NA pattern");
 }
 
 /// Configues the CLI11 CU-CP arguments.

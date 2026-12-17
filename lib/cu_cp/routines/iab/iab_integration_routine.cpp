@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "iab_integration_routine.h"
+#include "../../../rrc/ue/rrc_asn1_helpers.h"
 #include "ocudu/adt/format.h"
 #include <arpa/inet.h>
 
@@ -28,10 +29,10 @@ std::array<uint8_t, 4> make_local_fallback_ipv4(const std::string& prefix, cu_cp
   return out;
 }
 
-rrc_iab_ip_addr_cfg::ip_usage_t to_rrc_ip_usage(std::optional<f1ap_iab_tnl_address_usage> usage)
+std::optional<rrc_iab_ip_addr_cfg::ip_usage_t> to_rrc_ip_usage(std::optional<f1ap_iab_tnl_address_usage> usage)
 {
   if (not usage.has_value()) {
-    return rrc_iab_ip_addr_cfg::ip_usage_t::f1_c;
+    return std::nullopt;
   }
   switch (*usage) {
     case f1ap_iab_tnl_address_usage::f1_c:
@@ -41,7 +42,7 @@ rrc_iab_ip_addr_cfg::ip_usage_t to_rrc_ip_usage(std::optional<f1ap_iab_tnl_addre
     case f1ap_iab_tnl_address_usage::non_f1:
       return rrc_iab_ip_addr_cfg::ip_usage_t::non_f1;
   }
-  return rrc_iab_ip_addr_cfg::ip_usage_t::f1_c;
+  return std::nullopt;
 }
 
 } // namespace
@@ -59,7 +60,8 @@ iab_integration_routine::iab_integration_routine(cu_cp_ue_index_t               
                                                  ue_manager&                        ue_mng_,
                                                  iab_topology_manager*              topo_mng_,
                                                  std::function<void()>              on_integration_complete_,
-                                                 ocudulog::basic_logger&            logger_) :
+                                                 ocudulog::basic_logger&            logger_,
+                                                 cu_cp_iab_config                   iab_cfg_) :
   ue_index(ue_index_),
   parent_du_index(parent_du_index_),
   is_mobile_iab(is_mobile_iab_),
@@ -73,7 +75,8 @@ iab_integration_routine::iab_integration_routine(cu_cp_ue_index_t               
   ue_mng(ue_mng_),
   topo_mng(topo_mng_),
   on_integration_complete(std::move(on_integration_complete_)),
-  logger(logger_)
+  logger(logger_),
+  iab_cfg(std::move(iab_cfg_))
 {
 }
 
@@ -176,7 +179,10 @@ std::optional<rrc_reconfiguration_procedure_request> iab_integration_routine::bu
       if (tnl.type == f1ap_iab_tnl_address::addr_type::ipv4) {
         item.ipv4_address     = tnl.ipv4_addr;
         const uint32_t ip_u32 = iab_topology_manager::ipv4_bytes_to_u32(tnl.ipv4_addr);
-        if (tnl.usage == f1ap_iab_tnl_address_usage::f1_u) {
+        if (not tnl.usage.has_value()) {
+          assigned_f1c_ips.push_back(ip_u32);
+          assigned_f1u_ips.push_back(ip_u32);
+        } else if (tnl.usage == f1ap_iab_tnl_address_usage::f1_u) {
           assigned_f1u_ips.push_back(ip_u32);
         } else {
           assigned_f1c_ips.push_back(ip_u32);
@@ -208,6 +214,72 @@ std::optional<rrc_reconfiguration_procedure_request> iab_integration_routine::bu
     ip_list.to_add_mod_list.push_back(fallback);
   }
   req.iab_ip_addr_cfg_list_r16 = std::move(ip_list);
+  if (iab_cfg.tdd_hsna_enabled) {
+    asn1::rrc_nr::cell_group_cfg_s cell_group_cfg;
+    bool                           unpacked = true;
+    if (req.non_crit_ext.has_value() and not req.non_crit_ext->master_cell_group.empty()) {
+      asn1::cbit_ref bref(req.non_crit_ext->master_cell_group);
+      unpacked = (asn1::unpack(cell_group_cfg, bref) == asn1::OCUDUASN_SUCCESS);
+    }
+    if (unpacked) {
+      rrc_availability_ind_r16 avail_ind;
+      avail_ind.ai_rnti_r16             = iab_cfg.ai_rnti;
+      avail_ind.dci_payload_size_ai_r16 = iab_cfg.dci_2_5_payload_size_bits;
+      rrc_availability_combinations_per_cell_r16 pc;
+      pc.per_cell_idx           = 0;
+      pc.iab_du_cell_id         = bap_address;
+      pc.position_in_dci_ai_r16 = 0;
+      // TS 38.213 §14 Table 14-1: resourceAvailability is a 3-bit IA mask (0x01=DL, 0x02=UL, 0x04=Flex):
+      // cid=0 -> {0} (NA), cid=1 -> {7} (DL+UL+Flex IA), cid=2 -> {1} (DL IA), cid=3 -> {2} (UL IA).
+      pc.combinations.push_back({0U, {0U}});
+      pc.combinations.push_back({1U, {7U}});
+      pc.combinations.push_back({2U, {1U}});
+      pc.combinations.push_back({3U, {2U}});
+      avail_ind.to_add_mod_list.push_back(std::move(pc));
+
+      std::vector<rrc_search_space_ext_r16_dci_2_5> ss_list;
+      const uint16_t dci_period = static_cast<uint16_t>(std::max<uint32_t>(1U, iab_cfg.hsna_period_slots));
+      const uint16_t dci_offset = (dci_period > 2U) ? 2U : 0U;
+      ss_list.push_back({.search_space_id         = 3,
+                         .coreset_id_r16          = 0,
+                         .nrof_candidates_al4     = 2,
+                         .monitoring_period_slots = dci_period,
+                         .monitoring_slot_offset  = dci_offset});
+
+      cell_group_cfg.sp_cell_cfg_present                 = true;
+      cell_group_cfg.sp_cell_cfg.sp_cell_cfg_ded_present = true;
+      fill_asn1_serving_cell_iab_tdd(
+          cell_group_cfg.sp_cell_cfg.sp_cell_cfg_ded, std::nullopt, avail_ind, std::nullopt, ss_list);
+
+      std::vector<rrc_iab_resource_cfg_r17> res_cfgs;
+      if (not iab_cfg.hsna_soft_slots.empty()) {
+        rrc_iab_resource_cfg_r17 rc;
+        rc.iab_resource_cfg_id              = 1;
+        switch (iab_cfg.hsna_period_slots) {
+          case 10U:
+            rc.periodicity_slot_list = rrc_iab_resource_cfg_r17::periodicity_t::ms5;
+            break;
+          case 40U:
+            rc.periodicity_slot_list = rrc_iab_resource_cfg_r17::periodicity_t::ms20;
+            break;
+          case 80U:
+            rc.periodicity_slot_list = rrc_iab_resource_cfg_r17::periodicity_t::ms40;
+            break;
+          case 20U:
+          default:
+            rc.periodicity_slot_list = rrc_iab_resource_cfg_r17::periodicity_t::ms10;
+            break;
+        }
+        rc.slot_list_subcarrier_spacing_idx = 1; // 30 kHz
+        for (uint32_t s : iab_cfg.hsna_soft_slots) {
+          rc.slot_list.push_back(static_cast<uint16_t>(s));
+        }
+        res_cfgs.push_back(std::move(rc));
+      }
+      fill_asn1_cell_group_cfg_iab(cell_group_cfg, bap_address, {}, {}, res_cfgs, {});
+      req.non_crit_ext.emplace().master_cell_group = pack_into_pdu(cell_group_cfg, "CellGroupConfig-IAB-TDD");
+    }
+  }
   if (cu_cp_ue* ue = ue_mng.find_du_ue(ue_index); ue != nullptr && ue->get_rrc_ue() != nullptr) {
     req.meas_cfg = ue->get_rrc_ue()->generate_meas_config(std::nullopt);
   }

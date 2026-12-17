@@ -162,3 +162,53 @@ void f1ap_cu_iab_up_configuration_update_procedure::operator()(
   }
   CORO_RETURN(fail);
 }
+
+f1ap_cu_gnb_du_resource_configuration_procedure::f1ap_cu_gnb_du_resource_configuration_procedure(
+    const f1ap_configuration&                 f1ap_cfg_,
+    const f1ap_gnb_du_resource_config_request& req_,
+    f1ap_message_notifier&                    tx_notif_,
+    f1ap_event_manager&                       ev_mng_,
+    ocudulog::basic_logger&                   logger_) :
+  f1ap_cfg(f1ap_cfg_), request(req_), tx_notifier(tx_notif_), ev_mng(ev_mng_), logger(logger_)
+{
+}
+
+void f1ap_cu_gnb_du_resource_configuration_procedure::operator()(
+    coro_context<async_task<f1ap_gnb_du_resource_config_response>>& ctx)
+{
+  CORO_BEGIN(ctx);
+
+  transaction = ev_mng.transactions.create_transaction(f1ap_cfg.proc_timeout);
+  if (transaction.aborted()) {
+    CORO_EARLY_RETURN(f1ap_gnb_du_resource_config_response{});
+  }
+
+  {
+    f1ap_message msg;
+    msg.pdu.set_init_msg().load_info_obj(ASN1_F1AP_ID_GNB_DU_RES_CFG);
+    auto& req           = msg.pdu.init_msg().value.gnb_du_res_cfg();
+    req->transaction_id = transaction.id();
+    fill_asn1_gnb_du_res_cfg(*req, request);
+    tx_notifier.on_new_message(msg);
+  }
+
+  CORO_AWAIT(transaction);
+
+  if (transaction.aborted()) {
+    logger.warning("\"{}\": timed out or aborted", name());
+    CORO_EARLY_RETURN(f1ap_gnb_du_resource_config_response{});
+  }
+
+  const auto& resp = transaction.response();
+  if (resp.has_value() and
+      resp.value().value.type().value == f1ap_elem_procs_o::successful_outcome_c::types_opts::gnb_du_res_cfg_ack) {
+    CORO_EARLY_RETURN(f1ap_gnb_du_resource_config_response{true, std::nullopt});
+  }
+
+  f1ap_gnb_du_resource_config_response fail{};
+  if (not resp.has_value() and
+      resp.error().value.type().value == f1ap_elem_procs_o::unsuccessful_outcome_c::types_opts::gnb_du_res_cfg_fail) {
+    fail.cause = asn1_to_cause(resp.error().value.gnb_du_res_cfg_fail()->cause);
+  }
+  CORO_RETURN(fail);
+}

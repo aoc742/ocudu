@@ -1252,8 +1252,18 @@ static YAML::Node build_du_high_iab_section(const du_high_unit_iab_config& confi
   node["bap_tun_ifname"]           = config.bap_tun_ifname;
   node["bap_tun_ip_cidr"]          = config.bap_tun_ip_cidr;
   node["iab_tnl_ipv4_pool_prefix"] = config.iab_tnl_ipv4_pool_prefix;
-  node["ipc_uds_path"]             = config.ipc_uds_path;
-  node["ipc_wait_timeout_ms"]      = config.ipc_wait_timeout_ms;
+  node["ipc_uds_path"]                = config.ipc_uds_path;
+  node["ipc_wait_timeout_ms"]         = config.ipc_wait_timeout_ms;
+  node["dci_2_5_enabled"]             = config.dci_2_5_enabled;
+  node["ai_rnti"]                     = config.ai_rnti;
+  node["dci_2_5_payload_size_bits"]   = static_cast<unsigned>(config.dci_2_5_payload_size_bits);
+  node["dci_2_5_period_slots"]        = config.dci_2_5_period_slots;
+  node["dci_2_5_active_ai_index"]     = static_cast<unsigned>(config.dci_2_5_active_ai_index);
+  node["tdd_hsna_enforce"]            = config.tdd_hsna_enforce;
+  node["enforce_strict_soft_dci_2_5"] = config.enforce_strict_soft_dci_2_5;
+  node["pre_bsr_enabled"]             = config.pre_bsr_enabled;
+  node["guard_symbols_enabled"]       = config.guard_symbols_enabled;
+  node["controlled_f1c_migration"]    = config.controlled_f1c_migration;
   return node;
 }
 

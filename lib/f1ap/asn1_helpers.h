@@ -217,4 +217,13 @@ void fill_asn1_miab_f1_setup_outcome_notif(asn1::f1ap::miabf1_setup_outcome_noti
 f1ap_miab_f1_setup_outcome_notification
 asn1_to_miab_f1_setup_outcome_notif(const asn1::f1ap::miabf1_setup_outcome_notif_ies_container& in);
 
+/// F1AP Proc 33 (GNBDUResourceConfiguration) and IAB-STC-Info ASN.1 converters.
+void fill_asn1_gnb_du_res_cfg(asn1::f1ap::gnb_du_res_cfg_ies_container& out,
+                              const f1ap_gnb_du_resource_config_request& in);
+f1ap_gnb_du_resource_config_request
+asn1_to_gnb_du_res_cfg(const asn1::f1ap::gnb_du_res_cfg_ies_container& in);
+
+asn1::f1ap::iab_stc_info_s iab_stc_info_to_asn1(const f1ap_iab_stc_info& in);
+f1ap_iab_stc_info          asn1_to_iab_stc_info(const asn1::f1ap::iab_stc_info_s& in);
+
 } // namespace ocudu

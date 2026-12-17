@@ -354,7 +354,7 @@ public:
       return;
     }
     fmt::format_to(std::back_inserter(fmtbuf),
-                   "{}PROVIDED_GS: cell_id={} scs={}",
+                   "{}Provided Guard Symbols: cell_id={} scs={}",
                    separator(),
                    ce_payload.serving_cell_id,
                    ce_payload.scs);

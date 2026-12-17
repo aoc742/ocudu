@@ -86,6 +86,19 @@ void cell_scheduler::handle_slice_reconfiguration_request(const du_cell_slice_re
   ev_mng.handle_slice_reconfiguration_request(slice_reconf_req);
 }
 
+void cell_scheduler::handle_iab_hsna_config_update(const sched_cell_iab_hsna_update& update)
+{
+  logger.info("cell={}: Applied IAB TDD H/S/NA config (enabled={}, period_slots={}, nof_slots={}, dci_2_5={}, "
+              "ai_rnti={}, ai_idx={})",
+              cell_cfg.cell_index,
+              update.enabled,
+              update.period_slots,
+              update.slots.size(),
+              update.dci_2_5_cfg.enabled,
+              update.dci_2_5_cfg.ai_rnti,
+              update.dci_2_5_cfg.active_ai_index);
+}
+
 void cell_scheduler::handle_crc_indication(const ul_crc_indication& crc_ind)
 {
   // The cell event manager selects the CRCs of the RA procedure and those of the UEs of this cell.
@@ -148,6 +161,9 @@ sched_slot_result_reader cell_scheduler::run_slot(slot_point_extended sl_tx_ext)
 
   // > Schedule the periodic SRS before any UE grant.
   srs_sch.run_slot(res_grid);
+
+  // > Schedule IAB DCI Format 2_5 (AI-RNTI) availability indication on CSS.
+  schedule_iab_dci_2_5(sl_tx);
 
   // > Schedule UE DL and UL data.
   ue_sched->run_slot(sl_tx);
@@ -241,4 +257,77 @@ void cell_scheduler::stop()
 
   // Report last metrics.
   metrics.handle_cell_deactivation();
+}
+
+void cell_scheduler::schedule_iab_dci_2_5(slot_point sl_tx)
+{
+  const auto& hsna_cfg = cell_cfg.get_iab_hsna_config();
+  const auto& dci_cfg  = hsna_cfg.dci_2_5_cfg;
+  if (not dci_cfg.enabled) {
+    return;
+  }
+  if (not cell_cfg.is_dl_enabled(sl_tx)) {
+    return;
+  }
+  const uint32_t period = std::max<uint32_t>(1U, dci_cfg.period_slots);
+  const uint32_t offset = dci_cfg.slot_offset % period;
+  if ((sl_tx.count() % period) != offset) {
+    return;
+  }
+
+  // Pick configured CSS (or fallback to an active CSS with candidates).
+  const auto& common_spaces = cell_cfg.params.dl_cfg_common.init_dl_bwp.pdcch_common.search_spaces;
+  const search_space_configuration* selected_ss = nullptr;
+  for (const auto& ss : common_spaces) {
+    if (ss.is_common_search_space() and ss.get_id() == dci_cfg.ss_id) {
+      selected_ss = &ss;
+      break;
+    }
+  }
+  if (selected_ss == nullptr) {
+    for (const auto& ss : common_spaces) {
+      if (ss.is_common_search_space()) {
+        selected_ss = &ss;
+        break;
+      }
+    }
+  }
+  if (selected_ss == nullptr) {
+    return;
+  }
+
+  aggregation_level aggr_lvl = dci_cfg.aggr_lvl;
+  const auto&       nof_cands = selected_ss->get_nof_candidates();
+  if (nof_cands[to_aggregation_level_index(aggr_lvl)] == 0) {
+    bool found = false;
+    for (unsigned lidx = 0; lidx != NOF_AGGREGATION_LEVELS; ++lidx) {
+      if (nof_cands[lidx] > 0) {
+        aggr_lvl = aggregation_index_to_level(lidx);
+        found    = true;
+        break;
+      }
+    }
+    if (not found) {
+      return;
+    }
+  }
+
+  pdcch_dl_information* pdcch = pdcch_sch.alloc_dl_pdcch_common(
+      res_grid[0], dci_cfg.ai_rnti, selected_ss->get_id(), aggr_lvl, std::nullopt);
+  if (pdcch == nullptr) {
+    return;
+  }
+
+  pdcch->ctx.context.dci_format      = "2_5";
+  dci_2_5_ai_rnti_configuration& dci25 = pdcch->dci.set_ai_rnti_f2_5();
+  dci25.payload_size_bits            = dci_cfg.payload_size_bits;
+  dci25.ai_field_width_bits          = dci_cfg.field_width_bits;
+  dci25.ai_indices.push_back(dci_cfg.active_ai_index);
+
+  logger.info("cell={} slot={}: Scheduled DCI 2_5 (AI-RNTI={}, AI_idx={}, size={} bits)",
+              cell_cfg.cell_index,
+              sl_tx,
+              dci_cfg.ai_rnti,
+              dci_cfg.active_ai_index,
+              dci_cfg.payload_size_bits);
 }

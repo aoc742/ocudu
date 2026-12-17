@@ -1667,8 +1667,18 @@ static odu::du_iab_config generate_du_iab_config(const du_high_unit_iab_config& 
   out.donor_bap_address        = cfg.donor_bap_address;
   out.parent_bap_address       = cfg.parent_bap_address;
   out.default_ul_path_id       = cfg.default_ul_path_id;
-  out.default_ul_bh_rlc_ch     = cfg.default_ul_bh_rlc_ch;
-  out.shm_name                 = cfg.shm_name;
+  out.default_ul_bh_rlc_ch        = cfg.default_ul_bh_rlc_ch;
+  out.shm_name                    = cfg.shm_name;
+  out.dci_2_5_enabled             = cfg.dci_2_5_enabled;
+  out.ai_rnti                     = cfg.ai_rnti;
+  out.dci_2_5_payload_size_bits   = cfg.dci_2_5_payload_size_bits;
+  out.dci_2_5_period_slots        = cfg.dci_2_5_period_slots;
+  out.dci_2_5_active_ai_index     = cfg.dci_2_5_active_ai_index;
+  out.tdd_hsna_enforce            = cfg.tdd_hsna_enforce;
+  out.enforce_strict_soft_dci_2_5 = cfg.enforce_strict_soft_dci_2_5;
+  out.pre_bsr_enabled             = cfg.pre_bsr_enabled;
+  out.guard_symbols_enabled       = cfg.guard_symbols_enabled;
+  out.controlled_f1c_migration    = cfg.controlled_f1c_migration;
   return out;
 }
 

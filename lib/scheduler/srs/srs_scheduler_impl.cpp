@@ -405,7 +405,7 @@ bool srs_scheduler_impl::allocate_srs_opportunity(cell_slot_resource_allocator& 
       return false;
     }
 
-    if (not ue_cc->is_ul_enabled(sl_srs)) {
+    if (not ue_cc->is_ul_enabled(sl_srs) or not cell_cfg.is_iab_ul_slot_available(sl_srs)) {
       logger.warning("cell={} c-rnti={}: slot={} for SRS resource id={} is being scheduled is not UL enabled",
                      cell_cfg.cell_index,
                      srs_opportunity.rnti,

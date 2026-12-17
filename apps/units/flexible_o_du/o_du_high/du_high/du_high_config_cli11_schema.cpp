@@ -3209,6 +3209,41 @@ static void configure_cli11_du_iab_args(CLI::App& app, du_high_unit_iab_config& 
       ->range(0, 1023);
   add_option(app, "--default_ul_bh_rlc_ch", iab_params.default_ul_bh_rlc_ch, "16-bit default UL BH-RLC channel ID")
       ->capture_default_str();
+  add_option(app, "--dci_2_5_enabled", iab_params.dci_2_5_enabled, "Enable DCI Format 2_5 (AI-RNTI) scheduling")
+      ->capture_default_str();
+  add_option(app, "--ai_rnti", iab_params.ai_rnti, "AI-RNTI value for DCI Format 2_5")
+      ->capture_default_str()
+      ->range(0x0001, 0xFFF3);
+  add_option(app,
+             "--dci_2_5_payload_size_bits",
+             iab_params.dci_2_5_payload_size_bits,
+             "DCI Format 2_5 payload size in bits")
+      ->default_function([&v = iab_params.dci_2_5_payload_size_bits]() { return std::to_string(v); })
+      ->capture_default_str()
+      ->range(1, 128);
+  add_option(app, "--dci_2_5_period_slots", iab_params.dci_2_5_period_slots, "DCI Format 2_5 transmission period in slots")
+      ->capture_default_str()
+      ->positive();
+  add_option(app, "--dci_2_5_active_ai_index", iab_params.dci_2_5_active_ai_index, "Active AI index in DCI Format 2_5")
+      ->default_function([&v = iab_params.dci_2_5_active_ai_index]() { return std::to_string(v); })
+      ->capture_default_str()
+      ->range(0, 7);
+  add_option(app, "--tdd_hsna_enforce", iab_params.tdd_hsna_enforce, "Enforce IAB TDD H/S/NA resource masking")
+      ->capture_default_str();
+  add_option(app,
+             "--enforce_strict_soft_dci_2_5",
+             iab_params.enforce_strict_soft_dci_2_5,
+             "Require active DCI 2_5 availability to schedule Soft resources")
+      ->capture_default_str();
+  add_option(app, "--pre_bsr_enabled", iab_params.pre_bsr_enabled, "Enable Pre-emptive BSR IPC triggers toward IAB-MT")
+      ->capture_default_str();
+  add_option(app, "--guard_symbols_enabled", iab_params.guard_symbols_enabled, "Enable IAB Guard Symbols MAC CE")
+      ->capture_default_str();
+  add_option(app,
+             "--controlled_f1c_migration",
+             iab_params.controlled_f1c_migration,
+             "Preserve DU cells/UEs across controlled F1-C TNL IP migration on miab_du")
+      ->capture_default_str();
 }
 
 void ocudu::configure_cli11_with_du_high_config_schema(CLI::App& app, du_high_parsed_config& parsed_cfg)

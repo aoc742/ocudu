@@ -10,6 +10,7 @@
 #include "ocudu/mac/mac_pdu_handler.h"
 #include "ocudu/pcap/mac_pcap.h"
 #include "ocudu/scheduler/config/scheduler_expert_config.h"
+#include <functional>
 
 namespace ocudu {
 
@@ -58,6 +59,8 @@ struct mac_config {
   metrics_config            metrics;
   // Parameters passed to MAC scheduler.
   scheduler_expert_config sched_cfg;
+  /// Optional callback invoked when a child UE reports non-zero UL BSR (used for IAB Pre-emptive BSR).
+  std::function<void(uint8_t lcg_id, uint32_t buffer_bytes, bool is_extended_lcg)> iab_pre_bsr_notifier;
 };
 
 } // namespace ocudu

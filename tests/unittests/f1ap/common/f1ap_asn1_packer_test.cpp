@@ -158,6 +158,92 @@ TEST_F(f1ap_asn1_packer_test, when_iab_procedures_packed_then_unpacking_succeeds
     EXPECT_EQ(f1ap->last_msg.pdu.init_msg().value.type().value,
               asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::miabf1_setup_outcome_notif);
   }
+
+  // Proc 33: GNBDUResourceConfiguration (IAB H/S/NA TDD slot configuration)
+  {
+    f1ap_message                         msg;
+    f1ap_gnb_du_resource_config_request  req;
+    f1ap_iab_du_cell_resource_cfg        cell;
+    cell.nr_cgi = nr_cell_global_id_t{plmn_identity::test_value(), nr_cell_identity::create({0x101, 22}, 1).value()};
+    cell.subcarrier_spacing_khz = 30;
+    cell.hsna_tx_periodicity    = f1ap_hsna_tx_periodicity::ms10;
+    cell.hsna_slot_cfg_list.push_back(
+        {.dl = f1ap_hsna_resource_type::hard, .ul = f1ap_hsna_resource_type::not_available, .flexible = f1ap_hsna_resource_type::soft});
+    cell.hsna_slot_cfg_list.push_back(
+        {.dl = f1ap_hsna_resource_type::soft, .ul = f1ap_hsna_resource_type::hard, .flexible = f1ap_hsna_resource_type::not_available});
+    req.cells_to_be_updated_list.push_back(cell);
+
+    msg.pdu.set_init_msg().load_info_obj(ASN1_F1AP_ID_GNB_DU_RES_CFG);
+    msg.pdu.init_msg().value.gnb_du_res_cfg()->transaction_id = 4;
+    fill_asn1_gnb_du_res_cfg(*msg.pdu.init_msg().value.gnb_du_res_cfg(), req);
+    packer->handle_message(msg);
+    packer->handle_packed_pdu(std::move(gw->last_pdu));
+    ASSERT_EQ(f1ap->last_msg.pdu.type().value, asn1::f1ap::f1ap_pdu_c::types::init_msg);
+    ASSERT_EQ(f1ap->last_msg.pdu.init_msg().value.type().value,
+              asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::gnb_du_res_cfg);
+    const auto decoded = asn1_to_gnb_du_res_cfg(*f1ap->last_msg.pdu.init_msg().value.gnb_du_res_cfg());
+    ASSERT_EQ(decoded.cells_to_be_updated_list.size(), 1U);
+    EXPECT_EQ(decoded.cells_to_be_updated_list[0].subcarrier_spacing_khz, 30U);
+    EXPECT_EQ(decoded.cells_to_be_updated_list[0].hsna_tx_periodicity, f1ap_hsna_tx_periodicity::ms10);
+    ASSERT_EQ(decoded.cells_to_be_updated_list[0].hsna_slot_cfg_list.size(), 2U);
+    EXPECT_EQ(decoded.cells_to_be_updated_list[0].hsna_slot_cfg_list[0].dl, f1ap_hsna_resource_type::hard);
+    EXPECT_EQ(decoded.cells_to_be_updated_list[0].hsna_slot_cfg_list[1].ul, f1ap_hsna_resource_type::hard);
+  }
+
+  // Proc 4: GNB-CU Configuration Update (IAB STC Info & Cells-to-be-Barred)
+  {
+    f1ap_message msg;
+    msg.pdu.set_init_msg().load_info_obj(ASN1_F1AP_ID_GNB_CU_CFG_UPD);
+    auto& upd                     = *msg.pdu.init_msg().value.gnb_cu_cfg_upd();
+    upd.transaction_id            = 5;
+    upd.cells_to_be_activ_list_present = true;
+    asn1::protocol_ie_single_container_s<asn1::f1ap::cells_to_be_activ_list_item_ies_o> act_cont;
+    auto& act                                                = act_cont->cells_to_be_activ_list_item();
+    act.nr_cgi                                               = cgi_to_asn1(
+        nr_cell_global_id_t{plmn_identity::test_value(), nr_cell_identity::create({0x102, 22}, 2).value()});
+    act.nr_pci_present                                       = true;
+    act.nr_pci                                               = 22;
+    act.ie_exts_present                                      = true;
+    act.ie_exts.iab_info_iab_donor_cu_present                = true;
+    act.ie_exts.iab_info_iab_donor_cu.iab_stc_info_present   = true;
+    f1ap_iab_stc_info stc;
+    stc.items.push_back({.ssb_freq_info              = 632628,
+                         .ssb_subcarrier_spacing_khz = 30,
+                         .ssb_tx_periodicity_sf      = 20,
+                         .ssb_tx_timing_offset       = 0,
+                         .ssb_tx_bitmap              = 0x8,
+                         .ssb_tx_bitmap_len          = 4});
+    act.ie_exts.iab_info_iab_donor_cu.iab_stc_info = iab_stc_info_to_asn1(stc);
+    upd.cells_to_be_activ_list.push_back(act_cont);
+
+    upd.cells_to_be_barred_list_present = true;
+    asn1::protocol_ie_single_container_s<asn1::f1ap::cells_to_be_barred_item_ies_o> bar_cont;
+    auto& bar                           = bar_cont->cells_to_be_barred_item();
+    bar.nr_cgi                          = act.nr_cgi;
+    bar.cell_barred.value               = asn1::f1ap::cell_barred_opts::barred;
+    bar.ie_exts_present                 = true;
+    bar.ie_exts.iab_barred_present      = true;
+    bar.ie_exts.iab_barred.value        = asn1::f1ap::iab_barred_opts::barred;
+    upd.cells_to_be_barred_list.push_back(bar_cont);
+
+    packer->handle_message(msg);
+    packer->handle_packed_pdu(std::move(gw->last_pdu));
+    ASSERT_EQ(f1ap->last_msg.pdu.type().value, asn1::f1ap::f1ap_pdu_c::types::init_msg);
+    ASSERT_EQ(f1ap->last_msg.pdu.init_msg().value.type().value,
+              asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::gnb_cu_cfg_upd);
+    const auto& dec_upd = *f1ap->last_msg.pdu.init_msg().value.gnb_cu_cfg_upd();
+    ASSERT_TRUE(dec_upd.cells_to_be_activ_list_present);
+    ASSERT_EQ(dec_upd.cells_to_be_activ_list.size(), 1U);
+    const auto& dec_act = dec_upd.cells_to_be_activ_list[0]->cells_to_be_activ_list_item();
+    ASSERT_TRUE(dec_act.ie_exts_present && dec_act.ie_exts.iab_info_iab_donor_cu_present &&
+                dec_act.ie_exts.iab_info_iab_donor_cu.iab_stc_info_present);
+    const auto dec_stc = asn1_to_iab_stc_info(dec_act.ie_exts.iab_info_iab_donor_cu.iab_stc_info);
+    ASSERT_EQ(dec_stc.items.size(), 1U);
+    EXPECT_EQ(dec_stc.items[0].ssb_freq_info, 632628U);
+    EXPECT_EQ(dec_stc.items[0].ssb_tx_bitmap, 0x8U);
+    ASSERT_TRUE(dec_upd.cells_to_be_barred_list_present);
+    ASSERT_EQ(dec_upd.cells_to_be_barred_list.size(), 1U);
+  }
 }
 
 // TODO: test unsuccessful unpacking

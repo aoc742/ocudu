@@ -122,6 +122,9 @@ public:
   /// that \c update_cell flushes off the critical path.
   void update_ntn_ul_ta(const sched_cell_ntn_ul_ta_update& req);
 
+  /// Updates IAB TDD H/S/NA and DCI 2_5 configuration for a cell.
+  void update_iab_hsna_config(const sched_cell_iab_hsna_update& update);
+
   void rem_cell(du_cell_index_t cell_index);
 
   ue_config_update_event add_ue(const sched_ue_creation_request_message& cfg_req);

@@ -17,6 +17,9 @@
 #include "ocudu/ran/slot_point_extended.h"
 #include "ocudu/scheduler/mac_scheduler.h"
 #include "ocudu/support/async/manual_event.h"
+#include <array>
+#include <functional>
+#include <mutex>
 
 namespace ocudu {
 
@@ -28,6 +31,8 @@ struct ocudu_mac_sched_config {
   timer_manager& timers;
   // Parameters passed to MAC scheduler.
   const scheduler_expert_config& sched_cfg;
+  /// Optional callback invoked when a child UE reports non-zero UL BSR (IAB Pre-emptive BSR trigger).
+  std::function<void(uint8_t lcg_id, uint32_t buffer_bytes, bool is_extended_lcg)> iab_pre_bsr_notifier;
 };
 
 /// \brief This class adapts OCUDU scheduler interface to operate with OCUDU MAC.
@@ -113,6 +118,8 @@ public:
 
   void handle_ntn_ul_ta_update(const sched_cell_ntn_ul_ta_update& req) override;
 
+  void handle_iab_hsna_config_update(const sched_cell_iab_hsna_update& req) override;
+
   mac_cell_rach_handler& get_cell_rach_handler(du_cell_index_t cell_index) override
   {
     return cell_handlers[cell_index].get_rach_handler();
@@ -174,7 +181,22 @@ private:
   const float             cg_pusch_sinr_threshold_dB;
   task_executor&          ctrl_exec;
   timer_manager&          timers;
+  struct pre_bsr_ue_state {
+    slot_point last_slot;
+    slot_point last_sr_rx_slot;
+    uint32_t   last_bytes  = 0;
+    bool       initialized = false;
+  };
+
+  void record_bsr_pre_bsr(du_ue_index_t ue_index, uint32_t max_bytes);
+  bool should_notify_sr_pre_bsr(du_ue_index_t ue_index, slot_point sl_rx, uint32_t est_bytes);
+  bool should_notify_pusch_pre_bsr(du_ue_index_t ue_index, slot_point sl_tx, uint32_t tbs_bytes);
+  void reset_ue_pre_bsr(du_ue_index_t ue_index);
+
   ocudulog::basic_logger& logger;
+  std::function<void(uint8_t lcg_id, uint32_t buffer_bytes, bool is_extended_lcg)> iab_pre_bsr_notifier;
+  std::mutex                                          pre_bsr_mutex;
+  std::array<pre_bsr_ue_state, MAX_NOF_DU_UES>        pre_bsr_ue_states{};
 
   /// Notifier that is used by MAC to start and await configurations of the scheduler.
   sched_config_notif_adapter notifier;

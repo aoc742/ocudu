@@ -540,3 +540,192 @@ void ocudu::ocucp::fill_asn1_cell_group_cfg_iab(asn1::rrc_nr::cell_group_cfg_s& 
     }
   }
 }
+
+void ocudu::ocucp::fill_asn1_serving_cell_iab_tdd(
+    asn1::rrc_nr::serving_cell_cfg_s&                      serving_cell_cfg,
+    const std::optional<rrc_tdd_ul_dl_cfg_ded_iab_mt_r16>& tdd_ded_iab_mt,
+    const std::optional<rrc_availability_ind_r16>&         availability_ind,
+    const std::optional<rrc_slot_format_indicator>&        sfi,
+    span<const rrc_search_space_ext_r16_dci_2_5>           css_dci_2_5_list)
+{
+  using namespace asn1::rrc_nr;
+
+  if (tdd_ded_iab_mt.has_value()) {
+    serving_cell_cfg.tdd_ul_dl_cfg_ded_iab_mt_r16.set_present();
+    auto& asn1_tdd = *serving_cell_cfg.tdd_ul_dl_cfg_ded_iab_mt_r16;
+    for (const auto& slot : tdd_ded_iab_mt->slot_specific_cfgs_to_add_mod) {
+      tdd_ul_dl_slot_cfg_iab_mt_r16_s asn1_slot;
+      asn1_slot.slot_idx_r16 = slot.slot_index_r16;
+      switch (slot.kind) {
+        case rrc_tdd_ul_dl_slot_cfg_iab_mt_r16::symbols_kind::all_dl:
+          asn1_slot.symbols_iab_mt_r16.set_all_dl_r16();
+          break;
+        case rrc_tdd_ul_dl_slot_cfg_iab_mt_r16::symbols_kind::all_ul:
+          asn1_slot.symbols_iab_mt_r16.set_all_ul_r16();
+          break;
+        case rrc_tdd_ul_dl_slot_cfg_iab_mt_r16::symbols_kind::explicit_r16: {
+          auto& ex = asn1_slot.symbols_iab_mt_r16.set_explicit_r16();
+          if (slot.nrof_dl_symbols_r16.has_value()) {
+            ex.nrof_dl_symbols_r16_present = true;
+            ex.nrof_dl_symbols_r16         = *slot.nrof_dl_symbols_r16;
+          }
+          if (slot.nrof_ul_symbols_r16.has_value()) {
+            ex.nrof_ul_symbols_r16_present = true;
+            ex.nrof_ul_symbols_r16         = *slot.nrof_ul_symbols_r16;
+          }
+        } break;
+        case rrc_tdd_ul_dl_slot_cfg_iab_mt_r16::symbols_kind::explicit_iab_mt_r16: {
+          auto& ex = asn1_slot.symbols_iab_mt_r16.set_explicit_iab_mt_r16();
+          if (slot.nrof_dl_symbols_r16.has_value()) {
+            ex.nrof_dl_symbols_r16_present = true;
+            ex.nrof_dl_symbols_r16         = *slot.nrof_dl_symbols_r16;
+          }
+          if (slot.nrof_ul_symbols_r16.has_value()) {
+            ex.nrof_ul_symbols_r16_present = true;
+            ex.nrof_ul_symbols_r16         = *slot.nrof_ul_symbols_r16;
+          }
+        } break;
+      }
+      asn1_tdd.slot_specific_cfgs_to_add_mod_list_iab_mt_r16.push_back(asn1_slot);
+    }
+    for (uint16_t rel_slot : tdd_ded_iab_mt->slot_specific_cfgs_to_release) {
+      asn1_tdd.slot_specific_cfgs_to_release_list_iab_mt_r16.push_back(rel_slot);
+    }
+  }
+
+  if (availability_ind.has_value() or sfi.has_value()) {
+    serving_cell_cfg.pdcch_serving_cell_cfg_present = true;
+    auto& pdcch_sc =
+        serving_cell_cfg.pdcch_serving_cell_cfg.type() == asn1::setup_release_c<pdcch_serving_cell_cfg_s>::types_opts::setup
+            ? serving_cell_cfg.pdcch_serving_cell_cfg.setup()
+            : serving_cell_cfg.pdcch_serving_cell_cfg.set_setup();
+    if (sfi.has_value()) {
+      pdcch_sc.slot_format_ind_present = true;
+      auto& asn1_sfi                   = pdcch_sc.slot_format_ind.set_setup();
+      asn1_sfi.sfi_rnti                = sfi->sfi_rnti;
+      asn1_sfi.dci_payload_size        = sfi->dci_payload_size;
+    }
+    if (availability_ind.has_value()) {
+      pdcch_sc.availability_ind_r16.set_present();
+      auto& asn1_ai                   = pdcch_sc.availability_ind_r16->set_setup();
+      asn1_ai.ai_rnti_r16             = availability_ind->ai_rnti_r16;
+      asn1_ai.dci_payload_size_ai_r16 = availability_ind->dci_payload_size_ai_r16;
+      for (const auto& per_cell : availability_ind->to_add_mod_list) {
+        availability_combinations_per_cell_r16_s asn1_pc;
+        asn1_pc.availability_combinations_per_cell_idx_r16 = per_cell.per_cell_idx;
+        asn1_pc.iab_du_cell_id_r16.from_number(per_cell.iab_du_cell_id);
+        if (per_cell.position_in_dci_ai_r16.has_value()) {
+          asn1_pc.position_in_dci_ai_r16_present = true;
+          asn1_pc.position_in_dci_ai_r16         = *per_cell.position_in_dci_ai_r16;
+        }
+        for (const auto& comb : per_cell.combinations) {
+          availability_combination_r16_s asn1_c;
+          asn1_c.availability_combination_id_r16 = comb.combination_id;
+          for (uint8_t r : comb.resource_availability) {
+            asn1_c.res_availability_r16.push_back(r);
+          }
+          asn1_pc.availability_combinations_r16.push_back(std::move(asn1_c));
+        }
+        asn1_ai.available_comb_to_add_mod_list_r16.push_back(std::move(asn1_pc));
+      }
+      for (uint16_t rel_id : availability_ind->to_release_list) {
+        asn1_ai.available_comb_to_release_list_r16.push_back(rel_id);
+      }
+    }
+  }
+
+  if (not css_dci_2_5_list.empty()) {
+    serving_cell_cfg.init_dl_bwp_present          = true;
+    serving_cell_cfg.init_dl_bwp.pdcch_cfg_present = true;
+    auto& pdcch_cfg =
+        serving_cell_cfg.init_dl_bwp.pdcch_cfg.type() == asn1::setup_release_c<pdcch_cfg_s>::types_opts::setup
+            ? serving_cell_cfg.init_dl_bwp.pdcch_cfg.setup()
+            : serving_cell_cfg.init_dl_bwp.pdcch_cfg.set_setup();
+    pdcch_cfg.search_spaces_to_add_mod_list_ext_r16.set_present();
+    for (const auto& ss : css_dci_2_5_list) {
+      std::optional<size_t> ss_idx;
+      for (size_t i = 0; i < pdcch_cfg.search_spaces_to_add_mod_list.size(); ++i) {
+        if (pdcch_cfg.search_spaces_to_add_mod_list[i].search_space_id == ss.search_space_id) {
+          ss_idx = i;
+          break;
+        }
+      }
+      if (not ss_idx.has_value()) {
+        search_space_s base_ss;
+        base_ss.search_space_id    = ss.search_space_id;
+        base_ss.coreset_id_present = true;
+        base_ss.coreset_id         = ss.coreset_id_r16.value_or(0U);
+        base_ss.monitoring_slot_periodicity_and_offset_present = true;
+        const uint16_t mon_offset =
+            ss.monitoring_period_slots > 0U ? static_cast<uint16_t>(ss.monitoring_slot_offset % ss.monitoring_period_slots) : 0U;
+        switch (ss.monitoring_period_slots) {
+          case 2U:
+            base_ss.monitoring_slot_periodicity_and_offset.set_sl2() = mon_offset;
+            break;
+          case 4U:
+            base_ss.monitoring_slot_periodicity_and_offset.set_sl4() = mon_offset;
+            break;
+          case 5U:
+            base_ss.monitoring_slot_periodicity_and_offset.set_sl5() = mon_offset;
+            break;
+          case 8U:
+            base_ss.monitoring_slot_periodicity_and_offset.set_sl8() = mon_offset;
+            break;
+          case 10U:
+            base_ss.monitoring_slot_periodicity_and_offset.set_sl10() = mon_offset;
+            break;
+          case 16U:
+            base_ss.monitoring_slot_periodicity_and_offset.set_sl16() = mon_offset;
+            break;
+          case 20U:
+            base_ss.monitoring_slot_periodicity_and_offset.set_sl20() = mon_offset;
+            break;
+          case 40U:
+            base_ss.monitoring_slot_periodicity_and_offset.set_sl40() = mon_offset;
+            break;
+          case 80U:
+            base_ss.monitoring_slot_periodicity_and_offset.set_sl80() = mon_offset;
+            break;
+          case 160U:
+            base_ss.monitoring_slot_periodicity_and_offset.set_sl160() = mon_offset;
+            break;
+          default:
+            base_ss.monitoring_slot_periodicity_and_offset.set_sl1();
+            break;
+        }
+        base_ss.monitoring_symbols_within_slot_present = true;
+        // 14-bit fixed_bitstring is MSB-first: bit 13 (0x2000U) encodes symbol 0 ("8000" in hex/PER).
+        base_ss.monitoring_symbols_within_slot.from_number(0x2000U);
+        pdcch_cfg.search_spaces_to_add_mod_list.push_back(base_ss);
+        ss_idx = pdcch_cfg.search_spaces_to_add_mod_list.size() - 1U;
+      }
+
+      search_space_ext_r16_s asn1_ss_ext;
+      if (ss.coreset_id_r16.has_value()) {
+        asn1_ss_ext.coreset_id_r16_present = true;
+        asn1_ss_ext.coreset_id_r16         = *ss.coreset_id_r16;
+      }
+      asn1_ss_ext.search_space_type_r16_present                               = true;
+      asn1_ss_ext.search_space_type_r16.common_r16.dci_format2_5_r16_present = true;
+      auto& cand   = asn1_ss_ext.search_space_type_r16.common_r16.dci_format2_5_r16.nrof_candidates_iab_r16;
+      auto  set_al = [](auto& field, bool& present, uint8_t n) {
+        if (n == 0U) {
+          return;
+        }
+        present      = true;
+        using opts_t = typename std::decay_t<decltype(field)>::options;
+        field.value  = (n >= 2U) ? opts_t::n2 : opts_t::n1;
+      };
+      set_al(cand.aggregation_level1_r16, cand.aggregation_level1_r16_present, ss.nrof_candidates_al1);
+      set_al(cand.aggregation_level2_r16, cand.aggregation_level2_r16_present, ss.nrof_candidates_al2);
+      set_al(cand.aggregation_level4_r16, cand.aggregation_level4_r16_present, ss.nrof_candidates_al4);
+      set_al(cand.aggregation_level8_r16, cand.aggregation_level8_r16_present, ss.nrof_candidates_al8);
+      set_al(cand.aggregation_level16_r16, cand.aggregation_level16_r16_present, ss.nrof_candidates_al16);
+      // TS 38.331 PDCCH-Config: searchSpacesToAddModListExt-r16 entries map 1:1 by array index to searchSpacesToAddModList.
+      if (pdcch_cfg.search_spaces_to_add_mod_list_ext_r16->size() < pdcch_cfg.search_spaces_to_add_mod_list.size()) {
+        pdcch_cfg.search_spaces_to_add_mod_list_ext_r16->resize(pdcch_cfg.search_spaces_to_add_mod_list.size());
+      }
+      (*pdcch_cfg.search_spaces_to_add_mod_list_ext_r16)[*ss_idx] = std::move(asn1_ss_ext);
+    }
+  }
+}

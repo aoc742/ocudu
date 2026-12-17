@@ -245,6 +245,14 @@ public:
   {
     (void)msg;
   }
+
+  /// \brief Initiates the F1AP GNB-DU Resource Configuration procedure (proc 33, TS 38.473 section 8.14.x).
+  virtual async_task<f1ap_gnb_du_resource_config_response>
+  handle_gnb_du_resource_configuration(const f1ap_gnb_du_resource_config_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(f1ap_gnb_du_resource_config_response{});
+  }
 };
 
 /// Handle F1AP Write-Replace Warning procedure as defined in TS 38.473 section 8.9.

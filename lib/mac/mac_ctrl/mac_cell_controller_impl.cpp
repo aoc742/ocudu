@@ -43,6 +43,7 @@ async_task<mac_cell_reconfig_response> mac_cell_controller_impl::reconfigure(con
 
         dl_req.slice_reconf_req           = request.slice_reconf_req;
         dl_req.ntn_ul_ta_update           = request.ntn_ul_ta_update;
+        dl_req.iab_hsna_update            = request.iab_hsna_update;
         dl_req.cell_barred_mod            = request.cell_barred_mod;
         dl_req.intra_freq_reselection_mod = request.intra_freq_reselection_mod;
 

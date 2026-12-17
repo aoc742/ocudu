@@ -53,6 +53,7 @@ add_executable(scheduler_test
 		scheduler_no_ue_test.cpp
         scheduler_positioning_test.cpp
         scheduler_iab_bh_lc_test.cpp
+        scheduler_iab_tdd_hsna_test.cpp
 )
 target_link_libraries(scheduler_test
         ocudu_sched

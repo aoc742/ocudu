@@ -242,7 +242,8 @@ ul_time_domain_mapper::find_pusch_td_res_indices(dci_ul_format          dci_form
                                                  ofdm_symbol_range      usable_symbols,
                                                  unsigned               ntn_ul_delay_slots,
                                                  std::optional<uint8_t> nof_repetitions,
-                                                 std::optional<uint8_t> retx_symbols) const
+                                                 std::optional<uint8_t> retx_symbols,
+                                                 bool                   allow_all_td_res_fallback) const
 {
   const auto pusch_td_res_list = pusch_td_resources(dci_format);
 
@@ -255,18 +256,17 @@ ul_time_domain_mapper::find_pusch_td_res_indices(dci_ul_format          dci_form
     }
   };
 
-  pusch_td_res_selection sel;
-  for (uint8_t idx : pusch_td_res_indices(dci_format, pdcch_slot.count())) {
+  auto try_add_candidate = [&](pusch_td_res_selection& sel, uint8_t idx) {
     const pusch_time_domain_resource_allocation& pusch_td_res = pusch_td_res_list[idx];
 
     if (pdcch_slot + pusch_td_res.k2 + ntn_ul_delay_slots != pusch_slot) {
-      continue;
+      return;
     }
     if (not usable_symbols.contains(pusch_td_res.symbols)) {
-      continue;
+      return;
     }
     if (retx_symbols.has_value() and pusch_td_res.symbols.length() != *retx_symbols) {
-      continue;
+      return;
     }
 
     if (pusch_td_res.nof_repetitions == nof_repetitions) {
@@ -275,6 +275,16 @@ ul_time_domain_mapper::find_pusch_td_res_indices(dci_ul_format          dci_form
       // A single-transmission row qualifying for the same slot: the fallback, had the caller not asked for
       // repetitions. Found here for free, as the search walks these candidates anyway.
       keep_best(sel.single_tx, idx);
+    }
+  };
+
+  pusch_td_res_selection sel;
+  for (uint8_t idx : pusch_td_res_indices(dci_format, pdcch_slot.count())) {
+    try_add_candidate(sel, idx);
+  }
+  if (allow_all_td_res_fallback and not sel.selected.has_value() and not sel.single_tx.has_value()) {
+    for (uint8_t idx = 0, sz = static_cast<uint8_t>(pusch_td_res_list.size()); idx != sz; ++idx) {
+      try_add_candidate(sel, idx);
     }
   }
   return sel;

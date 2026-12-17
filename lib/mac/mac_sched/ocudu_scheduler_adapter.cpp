@@ -43,6 +43,7 @@ ocudu_scheduler_adapter::ocudu_scheduler_adapter(const ocudu_mac_sched_config& p
   ctrl_exec(params.ctrl_exec),
   timers(params.timers),
   logger(ocudulog::fetch_basic_logger("MAC")),
+  iab_pre_bsr_notifier(params.iab_pre_bsr_notifier),
   notifier(*this),
   sched_impl(create_scheduler(scheduler_config{params.sched_cfg, notifier})),
   rach_handler(*sched_impl, rnti_mng, logger),
@@ -167,6 +168,7 @@ async_task<void> ocudu_scheduler_adapter::handle_ue_removal_request(const mac_ue
 
     // Remove UE from RLF handler.
     rlf_handler.rem_ue(msg.ue_index, msg.cell_index);
+    reset_ue_pre_bsr(msg.ue_index);
 
     CORO_RETURN();
   });
@@ -216,6 +218,23 @@ void ocudu_scheduler_adapter::handle_ul_bsr_indication(const mac_bsr_ce_info& bs
 
   // Send UL BSR indication to Scheduler.
   sched_impl->handle_ul_bsr_indication(ul_bsr_ind);
+
+  if (iab_pre_bsr_notifier) {
+    uint32_t max_bytes = 0;
+    for (const auto& lcg : ul_bsr_ind.reported_lcgs) {
+      if (lcg.nof_bytes > 0) {
+        max_bytes = std::max(max_bytes, static_cast<uint32_t>(lcg.nof_bytes));
+      }
+    }
+    if (max_bytes > 0) {
+      record_bsr_pre_bsr(bsr.ue_index, max_bytes);
+      for (const auto& lcg : ul_bsr_ind.reported_lcgs) {
+        if (lcg.nof_bytes > 0) {
+          iab_pre_bsr_notifier(static_cast<uint8_t>(lcg.lcg_id), lcg.nof_bytes, false);
+        }
+      }
+    }
+  }
 }
 
 void ocudu_scheduler_adapter::handle_ul_preemptive_bsr_indication(const mac_iab_bsr_ce_info& bsr)
@@ -242,6 +261,23 @@ void ocudu_scheduler_adapter::handle_ul_iab_bsr_indication(const mac_iab_bsr_ce_
     ind.reported_lcgs.push_back(ul_iab_bsr_lcg_report{r.lcg_id, buff_size_field_to_bytes(r.buffer_size, bsr.bsr_fmt)});
   }
   sched_impl->handle_ul_iab_bsr_indication(ind);
+
+  if (iab_pre_bsr_notifier) {
+    uint32_t max_bytes = 0;
+    for (const auto& lcg : ind.reported_lcgs) {
+      if (lcg.nof_bytes > 0) {
+        max_bytes = std::max(max_bytes, static_cast<uint32_t>(lcg.nof_bytes));
+      }
+    }
+    if (max_bytes > 0) {
+      record_bsr_pre_bsr(bsr.ue_index, max_bytes);
+      for (const auto& lcg : ind.reported_lcgs) {
+        if (lcg.nof_bytes > 0) {
+          iab_pre_bsr_notifier(lcg.lcg_id.value(), lcg.nof_bytes, true);
+        }
+      }
+    }
+  }
 }
 
 void ocudu_scheduler_adapter::handle_ul_desired_guard_symbols_indication(const mac_desired_guard_symbols_ce_info& gs)
@@ -390,6 +426,17 @@ sched_slot_result_reader ocudu_scheduler_adapter::slot_indication(slot_point_ext
     const auto ul_res = res.ul();
     cell_handlers[cell_idx].uci_decoder.store_uci(
         slot_tx.without_hyper_sfn(), ul_res.pucchs().unsorted(), ul_res.puschs());
+
+    if (iab_pre_bsr_notifier) {
+      for (const ul_sched_info& pusch : ul_res.puschs()) {
+        const uint32_t tbs = static_cast<uint32_t>(pusch.pusch_cfg.tb_size_bytes.value());
+        if (pusch.context.ue_index != INVALID_DU_UE_INDEX and pusch.pusch_cfg.new_data and
+            pusch.context.nof_retxs == 0 and tbs > 0 and
+            should_notify_pusch_pre_bsr(pusch.context.ue_index, slot_tx.without_hyper_sfn(), tbs)) {
+          iab_pre_bsr_notifier(0U, tbs, false);
+        }
+      }
+    }
   }
 
   return res;
@@ -426,6 +473,11 @@ void ocudu_scheduler_adapter::handle_ntn_ul_ta_update(const sched_cell_ntn_ul_ta
 {
   // Update the reference location uplink timing advance in the scheduler cell configuration.
   sched_impl->handle_ntn_ul_ta_update(req);
+}
+
+void ocudu_scheduler_adapter::handle_iab_hsna_config_update(const sched_cell_iab_hsna_update& req)
+{
+  sched_impl->handle_iab_hsna_config_update(req);
 }
 
 void ocudu_scheduler_adapter::sched_config_notif_adapter::on_ue_config_complete(du_ue_index_t ue_index,
@@ -523,8 +575,81 @@ void ocudu_scheduler_adapter::cell_handler::handle_crc(const mac_crc_indication_
 
 void ocudu_scheduler_adapter::cell_handler::handle_uci(const mac_uci_indication_message& msg)
 {
+  const uci_indication sched_uci = uci_decoder.decode_uci(msg);
+
   // Forward UCI indication to the scheduler.
-  parent.sched_impl->handle_uci_indication(uci_decoder.decode_uci(msg));
+  parent.sched_impl->handle_uci_indication(sched_uci);
+
+  if (parent.iab_pre_bsr_notifier) {
+    static constexpr uint32_t default_sr_pre_bsr_bytes = 592U;
+    for (const auto& uci_pdu : sched_uci.ucis) {
+      if (const auto* f01 = std::get_if<uci_indication::uci_pdu::uci_pucch_f0_or_f1_pdu>(&uci_pdu.pdu);
+          f01 != nullptr and f01->sr_detected and
+          parent.should_notify_sr_pre_bsr(uci_pdu.ue_index, sched_uci.slot_rx, default_sr_pre_bsr_bytes)) {
+        parent.iab_pre_bsr_notifier(0U, default_sr_pre_bsr_bytes, false);
+      }
+    }
+  }
+}
+
+void ocudu_scheduler_adapter::record_bsr_pre_bsr(du_ue_index_t ue_index, uint32_t max_bytes)
+{
+  if (not is_du_ue_index_valid(ue_index)) {
+    return;
+  }
+  const slot_point            cur_sl = last_slot_point.load(std::memory_order_relaxed).without_hyper_sfn();
+  std::lock_guard<std::mutex> lock(pre_bsr_mutex);
+  pre_bsr_ue_state&           st = pre_bsr_ue_states[ue_index];
+  st.initialized                 = true;
+  if (cur_sl.valid()) {
+    st.last_slot = cur_sl;
+  }
+  st.last_bytes = max_bytes;
+}
+
+bool ocudu_scheduler_adapter::should_notify_sr_pre_bsr(du_ue_index_t ue_index, slot_point sl_rx, uint32_t est_bytes)
+{
+  if (not is_du_ue_index_valid(ue_index)) {
+    return false;
+  }
+  const slot_point            cur_sl = last_slot_point.load(std::memory_order_relaxed).without_hyper_sfn();
+  std::lock_guard<std::mutex> lock(pre_bsr_mutex);
+  pre_bsr_ue_state&           st = pre_bsr_ue_states[ue_index];
+  if (st.initialized and st.last_sr_rx_slot.valid() and st.last_sr_rx_slot == sl_rx) {
+    return false;
+  }
+  st.initialized     = true;
+  st.last_sr_rx_slot = sl_rx;
+  st.last_slot       = cur_sl.valid() ? cur_sl : sl_rx;
+  st.last_bytes      = std::max(st.last_bytes, est_bytes);
+  return true;
+}
+
+bool ocudu_scheduler_adapter::should_notify_pusch_pre_bsr(du_ue_index_t ue_index, slot_point sl_tx, uint32_t tbs_bytes)
+{
+  if (not is_du_ue_index_valid(ue_index) or tbs_bytes == 0) {
+    return false;
+  }
+  static constexpr int        dedup_window_slots = 10;
+  std::lock_guard<std::mutex> lock(pre_bsr_mutex);
+  pre_bsr_ue_state&           st = pre_bsr_ue_states[ue_index];
+  if (st.initialized and st.last_slot.valid() and std::abs(sl_tx - st.last_slot) < dedup_window_slots and
+      st.last_bytes >= tbs_bytes) {
+    return false;
+  }
+  st.initialized = true;
+  st.last_slot   = sl_tx;
+  st.last_bytes  = tbs_bytes;
+  return true;
+}
+
+void ocudu_scheduler_adapter::reset_ue_pre_bsr(du_ue_index_t ue_index)
+{
+  if (not is_du_ue_index_valid(ue_index)) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(pre_bsr_mutex);
+  pre_bsr_ue_states[ue_index] = {};
 }
 
 void ocudu_scheduler_adapter::cell_handler::handle_srs(const mac_srs_indication_message& msg)

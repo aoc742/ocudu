@@ -539,11 +539,18 @@ struct cu_cp_unit_metrics_config {
 
 /// IAB / Mobile-IAB configuration.
 struct cu_cp_unit_iab_config {
-  bool        enabled                  = false;
-  bool        mobile_iab_enabled       = false;
-  bool        iab_allow_unauth_open5gs = false;
-  uint16_t    default_bap_address      = 0x001;
-  std::string f1_ip_pool_prefix        = "10.53.3.";
+  bool                  enabled                  = false;
+  bool                  mobile_iab_enabled       = false;
+  bool                  iab_allow_unauth_open5gs = false;
+  uint16_t              default_bap_address      = 0x001;
+  std::string           f1_ip_pool_prefix        = "10.53.3.";
+  bool                  tdd_hsna_enabled         = false;
+  uint16_t              ai_rnti                  = 0xfff0;
+  uint8_t               dci_2_5_payload_size_bits = 16;
+  uint32_t              hsna_period_slots        = 20;
+  std::vector<uint32_t> hsna_hard_slots;
+  std::vector<uint32_t> hsna_soft_slots;
+  std::vector<uint32_t> hsna_na_slots;
 };
 
 /// CU-CP application unit configuration.

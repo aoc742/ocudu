@@ -265,7 +265,8 @@ struct ul_time_domain_mapper {
                                                    ofdm_symbol_range      usable_symbols,
                                                    unsigned               ntn_ul_delay_slots,
                                                    std::optional<uint8_t> nof_repetitions,
-                                                   std::optional<uint8_t> retx_symbols = std::nullopt) const;
+                                                   std::optional<uint8_t> retx_symbols              = std::nullopt,
+                                                   bool                   allow_all_td_res_fallback = false) const;
 
   /// \brief Highest \e numberOfRepetitions-r16 in the dedicated PUSCH TDRA list, or nullopt if it has no repetition
   /// row. This is the count requested when link quality triggers repetitions.

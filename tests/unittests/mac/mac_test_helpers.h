@@ -129,6 +129,7 @@ public:
   void handle_positioning_measurement_stop(const positioning_measurement_stop_request& req) override {}
   void handle_slice_reconfiguration_request(const du_cell_slice_reconfig_request& req) override {}
   void handle_ntn_ul_ta_update(const sched_cell_ntn_ul_ta_update& req) override {}
+  void handle_iab_hsna_config_update(const sched_cell_iab_hsna_update& update) override {}
 };
 
 class dummy_mac_sfn_time_mapper : public mac_subframe_time_mapper

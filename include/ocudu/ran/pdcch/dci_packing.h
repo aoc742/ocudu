@@ -1155,6 +1155,19 @@ struct dci_rar_configuration {
 /// Packs a DCI transmitted in a Random Access Response.
 dci_payload dci_rar_pack(const dci_rar_configuration& config);
 
+/// \brief Required parameters for packing a DCI format 2_5 scrambled by AI-RNTI (TS 38.212 Section 7.3.1.3.6).
+struct dci_2_5_ai_rnti_configuration {
+  /// Total DCI format 2_5 payload size in bits (from RRC \e dci-PayloadSize-IAB-r16, range [12..128]).
+  uint16_t payload_size_bits = 16;
+  /// Width in bits of each Availability Indicator (AI) field (\f$\lceil \log_2(\max\_ai\_index + 1) \rceil\f$, [1..8]).
+  uint8_t ai_field_width_bits = 4;
+  /// Availability Indicator index per configured IAB cell / resource combination, packed MSB-first from bit 0.
+  static_vector<uint8_t, 8> ai_indices;
+};
+
+/// Packs a DCI format 2_5 scrambled by AI-RNTI (TS 38.212 Section 7.3.1.3.6).
+dci_payload dci_2_5_ai_rnti_pack(const dci_2_5_ai_rnti_configuration& config);
+
 /// Validates a DCI configuration for the DCI size alignment procedure.
 error_type<std::string> validate_dci_size_config(const dci_size_config& config);
 

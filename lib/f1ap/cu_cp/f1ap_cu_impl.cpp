@@ -304,6 +304,12 @@ void f1ap_cu_impl::handle_miab_f1_setup_outcome_notification(const f1ap_miab_f1_
   tx_pdu_notifier.on_new_message(pdu);
 }
 
+async_task<f1ap_gnb_du_resource_config_response>
+f1ap_cu_impl::handle_gnb_du_resource_configuration(const f1ap_gnb_du_resource_config_request& request)
+{
+  return launch_async<f1ap_cu_gnb_du_resource_configuration_procedure>(cfg, request, tx_pdu_notifier, ev_mng, logger);
+}
+
 void f1ap_cu_impl::handle_initiating_message(const asn1::f1ap::init_msg_s& msg)
 {
   switch (msg.value.type().value) {
@@ -648,6 +654,7 @@ void f1ap_cu_impl::handle_successful_outcome(const asn1::f1ap::successful_outcom
     case asn1::f1ap::f1ap_elem_procs_o::successful_outcome_c::types_opts::iab_tnl_address_resp:
     case asn1::f1ap::f1ap_elem_procs_o::successful_outcome_c::types_opts::bap_map_cfg_ack:
     case asn1::f1ap::f1ap_elem_procs_o::successful_outcome_c::types_opts::iab_up_cfg_upd_resp:
+    case asn1::f1ap::f1ap_elem_procs_o::successful_outcome_c::types_opts::gnb_du_res_cfg_ack:
       transaction_id = get_transaction_id(outcome);
       if (not transaction_id.has_value()) {
         logger.error("Successful outcome of type {} is not supported", outcome.value.type().to_string());
@@ -734,6 +741,7 @@ void f1ap_cu_impl::handle_unsuccessful_outcome(const asn1::f1ap::unsuccessful_ou
     case asn1::f1ap::f1ap_elem_procs_o::unsuccessful_outcome_c::types_opts::iab_tnl_address_fail:
     case asn1::f1ap::f1ap_elem_procs_o::unsuccessful_outcome_c::types_opts::bap_map_cfg_fail:
     case asn1::f1ap::f1ap_elem_procs_o::unsuccessful_outcome_c::types_opts::iab_up_cfg_upd_fail:
+    case asn1::f1ap::f1ap_elem_procs_o::unsuccessful_outcome_c::types_opts::gnb_du_res_cfg_fail:
       transaction_id = get_transaction_id(outcome);
       if (not transaction_id.has_value()) {
         logger.error("Unsuccessful outcome of type {} is not supported", outcome.value.type().to_string());

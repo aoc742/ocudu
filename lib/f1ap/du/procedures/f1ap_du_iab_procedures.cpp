@@ -200,3 +200,36 @@ void f1ap_du_iab_up_configuration_update_procedure::operator()(
   }
   CORO_RETURN(fail);
 }
+
+f1ap_du_gnb_du_resource_configuration_responder::f1ap_du_gnb_du_resource_configuration_responder(
+    const asn1::f1ap::gnb_du_res_cfg_s& msg_,
+    f1ap_du_configurator&               du_mng_,
+    f1ap_message_notifier&              cu_notif_) :
+  msg(msg_), du_mng(du_mng_), cu_notifier(cu_notif_)
+{
+}
+
+void f1ap_du_gnb_du_resource_configuration_responder::operator()(coro_context<async_task<void>>& ctx)
+{
+  CORO_BEGIN(ctx);
+
+  CORO_AWAIT_VALUE(du_resp, du_mng.request_gnb_du_resource_configuration(asn1_to_gnb_du_res_cfg(*msg)));
+
+  {
+    f1ap_message resp_msg;
+    if (du_resp.success) {
+      resp_msg.pdu.set_successful_outcome().load_info_obj(ASN1_F1AP_ID_GNB_DU_RES_CFG);
+      auto& ack           = resp_msg.pdu.successful_outcome().value.gnb_du_res_cfg_ack();
+      ack->transaction_id = msg->transaction_id;
+    } else {
+      resp_msg.pdu.set_unsuccessful_outcome().load_info_obj(ASN1_F1AP_ID_GNB_DU_RES_CFG);
+      auto& fail           = resp_msg.pdu.unsuccessful_outcome().value.gnb_du_res_cfg_fail();
+      fail->transaction_id = msg->transaction_id;
+      fail->cause =
+          du_resp.cause.has_value() ? cause_to_asn1(*du_resp.cause) : cause_to_asn1(f1ap_cause_transport_t::unspecified);
+    }
+    cu_notifier.on_new_message(resp_msg);
+  }
+
+  CORO_RETURN();
+}

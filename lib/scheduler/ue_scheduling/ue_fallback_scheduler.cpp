@@ -95,7 +95,7 @@ void ue_fallback_scheduler::run_slot(cell_resource_allocator& res_alloc)
   }
 
   // Although the scheduler can schedule on future slots (for DL), we run the scheduler only in DL enabled slots.
-  if (not cell_cfg.is_dl_enabled(sched_ref_slot)) {
+  if (not cell_cfg.is_dl_enabled(sched_ref_slot) or not cell_cfg.is_iab_dl_slot_available(sched_ref_slot)) {
     return;
   }
 
@@ -1087,7 +1087,9 @@ ue_fallback_scheduler::ul_srb_sched_outcome ue_fallback_scheduler::schedule_ul_u
   }
 
   // Fetch applicable PUSCH Time Domain resource index list.
-  auto pusch_td_res_index_list = cell_cfg.init_bwp.ul.td_mapper().common_pusch_td_res_indices(pdcch_slot.count());
+  auto common_indices = cell_cfg.init_bwp.ul.td_mapper().common_pusch_td_res_indices(pdcch_slot.count());
+  static_vector<uint8_t, pusch_constants::MAX_NOF_PUSCH_TD_RES_ALLOCS> pusch_td_res_index_list(
+      common_indices.begin(), common_indices.end());
 
   if (is_retx) {
     ocudu_sanity_check(h_ul_retx->get_grant_params().dci_cfg_type == dci_ul_rnti_config_type::c_rnti_f0_0,
@@ -1098,6 +1100,42 @@ ue_fallback_scheduler::ul_srb_sched_outcome ue_fallback_scheduler::schedule_ul_u
   if (ue_cell.get_active_ul_search_spaces(pdcch_slot, dci_ul_rnti_config_type::c_rnti_f0_0).empty()) {
     // No active UL SearchSpace found for this UE in this slot.
     return ul_srb_sched_outcome::next_ue;
+  }
+
+  if (cell_cfg.has_iab_hsna_config()) {
+    const auto&    all_common       = cell_cfg.init_bwp.ul.td_mapper().common_pusch_td_resources();
+    const unsigned nsymb_slot       = get_nsymb_per_slot(cell_cfg.params.ul_cfg_common.init_ul_bwp.generic_params.cp);
+    const bool     has_avail_common = std::any_of(
+        pusch_td_res_index_list.begin(),
+        pusch_td_res_index_list.end(),
+        [this, &res_alloc, &all_common, &ue_cell](uint8_t idx) {
+          const unsigned ul_delay = cell_cfg.ul_delay(all_common[idx].k2 + ue_cell.ntn_koffset());
+          if (ul_delay > res_alloc.max_ul_slot_alloc_delay) {
+            return false;
+          }
+          return cell_cfg.is_iab_ul_slot_available(res_alloc[ul_delay].slot);
+        });
+    if (not has_avail_common) {
+      for (uint8_t idx = 0, sz = static_cast<uint8_t>(all_common.size()); idx != sz; ++idx) {
+        if (std::find(pusch_td_res_index_list.begin(), pusch_td_res_index_list.end(), idx) !=
+            pusch_td_res_index_list.end()) {
+          continue;
+        }
+        const unsigned ul_delay = cell_cfg.ul_delay(all_common[idx].k2 + ue_cell.ntn_koffset());
+        if (ul_delay > res_alloc.max_ul_slot_alloc_delay) {
+          continue;
+        }
+        const slot_point candidate_slot = res_alloc[ul_delay].slot;
+        const unsigned   nof_ul_syms    = cell_cfg.get_nof_ul_symbol_per_slot(candidate_slot);
+        if (nof_ul_syms == 0 or
+            not ofdm_symbol_range{nsymb_slot - nof_ul_syms, nsymb_slot}.contains(all_common[idx].symbols)) {
+          continue;
+        }
+        if (cell_cfg.is_iab_ul_slot_available(candidate_slot)) {
+          pusch_td_res_index_list.push_back(idx);
+        }
+      }
+    }
   }
 
   for (uint8_t pusch_td_res_idx : pusch_td_res_index_list) {

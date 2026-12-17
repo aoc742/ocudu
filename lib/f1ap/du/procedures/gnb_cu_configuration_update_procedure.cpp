@@ -40,7 +40,15 @@ gnbcu_config_update_request gnb_cu_configuration_update_procedure::request_du_up
       auto& asn1_cell = item->cells_to_be_activ_list_item();
       auto  cgi       = cgi_from_asn1(asn1_cell.nr_cgi);
       if (cgi.has_value()) {
-        du_req.cells_to_activate.push_back({cgi.value()});
+        f1ap_cell_to_activate cell_act{cgi.value()};
+        if (asn1_cell.nr_pci_present) {
+          cell_act.pci = static_cast<pci_t>(asn1_cell.nr_pci);
+        }
+        if (asn1_cell.ie_exts_present and asn1_cell.ie_exts.iab_info_iab_donor_cu_present and
+            asn1_cell.ie_exts.iab_info_iab_donor_cu.iab_stc_info_present) {
+          cell_act.iab_stc_info = asn1_to_iab_stc_info(asn1_cell.ie_exts.iab_info_iab_donor_cu.iab_stc_info);
+        }
+        du_req.cells_to_activate.push_back(std::move(cell_act));
       }
     }
   }

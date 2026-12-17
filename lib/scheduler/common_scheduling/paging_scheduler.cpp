@@ -88,7 +88,8 @@ void paging_scheduler::run_slot(cell_resource_allocator& res_grid, uint32_t hype
   const auto                pdcch_slot = sl_tx_ext + nof_slots_ahead_sched;
 
   // Verify PDCCH slot is DL enabled.
-  if (not cell_cfg.is_dl_enabled(pdcch_slot.without_hyper_sfn())) {
+  if (not cell_cfg.is_dl_enabled(pdcch_slot.without_hyper_sfn()) or
+      not cell_cfg.is_iab_dl_slot_available(pdcch_slot.without_hyper_sfn())) {
     return;
   }
 
@@ -271,7 +272,7 @@ static bool has_space_for_pdsch(cell_resource_allocator&                        
   cell_slot_resource_allocator& paging_alloc = res_grid[pdsch_td_alloc_list[time_res_idx].k0];
 
   // Verify Paging slot is DL enabled.
-  if (not cell_cfg.is_dl_enabled(paging_alloc.slot)) {
+  if (not cell_cfg.is_dl_enabled(paging_alloc.slot) or not cell_cfg.is_iab_dl_slot_available(paging_alloc.slot)) {
     return false;
   }
 

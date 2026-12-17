@@ -99,4 +99,21 @@ private:
   f1ap_transaction                         transaction;
 };
 
+/// DU responder for CU-initiated GNBDUResourceConfiguration (proc 33, TS 38.473).
+class f1ap_du_gnb_du_resource_configuration_responder
+{
+public:
+  f1ap_du_gnb_du_resource_configuration_responder(const asn1::f1ap::gnb_du_res_cfg_s& msg_,
+                                                  f1ap_du_configurator&               du_mng_,
+                                                  f1ap_message_notifier&              cu_notif_);
+
+  void operator()(coro_context<async_task<void>>& ctx);
+
+private:
+  asn1::f1ap::gnb_du_res_cfg_s         msg;
+  f1ap_du_configurator&                du_mng;
+  f1ap_message_notifier&               cu_notifier;
+  f1ap_gnb_du_resource_config_response du_resp;
+};
+
 } // namespace ocudu::odu

@@ -10,9 +10,17 @@
 #include "lib/mac/mac_ul/mac_ul_ue_manager.h"
 #include "lib/mac/mac_ul/ul_bsr.h"
 #include "lib/mac/rnti_manager.h"
+#include "lib/mac/mac_sched/ocudu_scheduler_adapter.h"
+#include "lib/mac/rnti_manager.h"
 #include "mac_ctrl_test_dummies.h"
 #include "mac_test_helpers.h"
 #include "tests/test_doubles/mac/dummy_mac_metrics_notifier.h"
+#include "tests/test_doubles/scheduler/dummy_scheduler_ue_metric_notifier.h"
+#include "tests/test_doubles/scheduler/scheduler_config_helper.h"
+#include "ocudu/scheduler/config/scheduler_expert_config_factory.h"
+#include "ocudu/ran/pdsch/pdsch_constants.h"
+#include "ocudu/support/async/eager_async_task.h"
+#include "ocudu/support/executors/manual_task_worker.h"
 #include "ocudu/du/du_high/du_high_clock_controller.h"
 #include "ocudu/mac/iab_mac_ce.h"
 #include "ocudu/mac/mac_pdu_format.h"
@@ -512,4 +520,169 @@ TEST(iab_mac_elcid_test, mac_controller_forwards_bh_reconfig_and_ul_manager_trac
   EXPECT_EQ(u_ctx->bh_ul_bearers[65855U], &rx_notif);
   ASSERT_TRUE(ul_mng->remove_bh_bearers(ul_req.ue_index, std::array<ext_lcid_t, 1>{ext_lcid_t{65855}}));
   EXPECT_FALSE(u_ctx->bh_ul_bearers.contains(65855U));
+}
+
+#include "ocudu/ran/pdsch/pdsch_constants.h"
+
+TEST(iab_mac_elcid_test, dl_sch_pdu_assembler_encodes_provided_guard_symbols_ce_with_bh_sdu)
+{
+  du_rnti_table         rnti_table;
+  auto                  ue_mng = std::make_unique<mac_dl_ue_repository>(rnti_table);
+  auto                  harqs  = std::make_unique<cell_dl_harq_buffer_pool>(
+      MAX_NOF_PRBS, pdsch_constants::MAX_NOF_LAYERS_PER_CODEWORD, MAX_NOF_HARQS * 16U, 16U);
+  auto                  assembler = std::make_unique<dl_sch_pdu_assembler>(*ue_mng, *harqs);
+  dummy_sdu_tx_builder  bh_builder({0xaa, 0xbb, 0xcc, 0xdd});
+  mac_ue_create_request req = test_helpers::make_default_ue_creation_request();
+  req.ue_index              = to_du_ue_index(0);
+  req.bh_bearers.push_back(mac_bh_logical_channel_config{ext_lcid_t{320}, nullptr, &bh_builder});
+  rnti_table.add_ue(req.crnti, req.ue_index);
+  harqs->allocate_ue_buffers(req.ue_index, MAX_NOF_HARQS);
+  ue_mng->add_ue(mac_dl_ue_context{req});
+
+  guard_symbols_ce_payload gs{};
+  gs.serving_cell_id = 5;
+  gs.scs             = 1;
+  gs.nmb_gs          = {1, 2, 3, 4, 0, 1, 2, 3};
+
+  const lcid_dl_sch_t gs_lcid = lcid_dl_sch_t::from_elcid(elcid_dl_sch_t::PROVIDED_GUARD_SYMBOLS);
+  const unsigned      gs_total_len = get_mac_ce_subheader_size(gs_lcid) + gs_lcid.sizeof_ce();
+  const lcid_dl_sch_t bh_lcid = lcid_dl_sch_t::from_bh_lcid(ext_lcid_t{320});
+  const unsigned      bh_total_len = 4U + 4U; // 4-octet eLCID+L subheader + 4B payload
+
+  dl_msg_tb_info tb_info;
+  tb_info.lc_chs_to_sched.push_back(dl_msg_lc_info{gs_lcid, gs_total_len, gs});
+  tb_info.lc_chs_to_sched.push_back(dl_msg_lc_info{bh_lcid, bh_total_len});
+
+  const unsigned      tb_size = gs_total_len + bh_total_len + 4U;
+  auto                tb      = assembler->assemble_newtx_pdu(req.crnti, to_harq_id(0), 0, tb_info, tb_size);
+  span<const uint8_t> result  = tb.get_buffer();
+  ASSERT_EQ(result.size(), tb_size);
+  // First subPDU is Provided Guard Symbols CE (2-octet eLCID escape = 34).
+  EXPECT_EQ(result[0] & 0x3fU, 34U);
+  // Confirm BH SDU payload bytes appear in assembled PDU.
+  const std::array<uint8_t, 4> expected_bh{0xaa, 0xbb, 0xcc, 0xdd};
+  EXPECT_NE(std::search(result.begin(), result.end(), expected_bh.begin(), expected_bh.end()), result.end());
+}
+
+TEST(iab_mac_elcid_test, pre_bsr_notifier_triggers_on_child_sr_new_pusch_grant_and_nonzero_bsr)
+{
+  mac_expert_config       mac_cfg{};
+  scheduler_expert_config sched_cfg = config_helpers::make_default_scheduler_expert_config();
+  timer_manager           timers;
+  manual_task_worker      ctrl_worker{128};
+  test_helpers::dummy_ue_rlf_notifier rlf_notif;
+  rnti_manager                        rnti_mng;
+  dummy_scheduler_cell_metrics_notifier sched_cell_metrics;
+
+  struct pre_bsr_event {
+    uint8_t  lcg_id;
+    uint32_t bytes;
+    bool     ext;
+  };
+  std::vector<pre_bsr_event> events;
+
+  ocudu_mac_sched_config adapter_cfg{mac_cfg, ctrl_worker, timers, sched_cfg};
+  adapter_cfg.iab_pre_bsr_notifier = [&events](uint8_t lcg_id, uint32_t buffer_bytes, bool is_extended_lcg) {
+    events.push_back({lcg_id, buffer_bytes, is_extended_lcg});
+  };
+  ocudu_scheduler_adapter adapter(adapter_cfg, rnti_mng);
+
+  mac_cell_creation_request mac_cell_req = test_helpers::make_default_mac_cell_config();
+  mac_cell_req.sched_req                  = sched_config_helper::make_default_sched_cell_configuration_request();
+  mac_cell_req.sched_req.metrics.notifier = &sched_cell_metrics;
+  adapter.add_cell(mac_scheduler_cell_creation_request{mac_cell_req, &sched_cell_metrics});
+
+  const du_ue_index_t ue_idx = to_du_ue_index(0);
+  const rnti_t        crnti  = to_rnti(0x4601);
+  ASSERT_TRUE(rnti_mng.add_ue(crnti, ue_idx));
+  mac_ue_create_request ue_req = test_helpers::make_default_ue_creation_request();
+  ue_req.ue_index              = ue_idx;
+  ue_req.crnti                 = crnti;
+  ue_req.rlf_notifier          = &rlf_notif;
+  ue_req.initial_fallback      = false;
+  ue_req.sched_cfg             = sched_config_helper::create_default_sched_ue_creation_request(
+      mac_cell_req.sched_req.ran, {LCID_MIN_DRB}).cfg;
+  slot_point_extended sl{subcarrier_spacing::kHz15, 0};
+  unsigned            next_slot = 0;
+  auto create_task = adapter.handle_ue_creation_request(ue_req);
+  lazy_task_launcher<bool> create_launcher{create_task};
+  for (; next_slot < 20 && !create_launcher.ready(); ++next_slot) {
+    (void)adapter.slot_indication(sl + next_slot, to_du_cell_index(0));
+    ctrl_worker.run_pending_tasks();
+  }
+  ASSERT_TRUE(create_launcher.ready());
+  ASSERT_TRUE(create_launcher.result.value_or(false));
+  adapter.handle_ue_config_applied(ue_idx);
+
+  // Advance slot_indication to store a valid UCI expectation slot for SR decoding.
+  slot_point sr_slot;
+  for (unsigned end = next_slot + 80; next_slot < end; ++next_slot) {
+    const auto res = adapter.slot_indication(sl + next_slot, to_du_cell_index(0));
+    if (res.success()) {
+      for (const pucch_info& p : res.ul().pucchs()) {
+        if (p.crnti == crnti && p.uci_bits.sr_bits != sr_nof_bits::no_sr) {
+          sr_slot = (sl + next_slot).without_hyper_sfn();
+          break;
+        }
+      }
+      if (sr_slot.valid()) {
+        ++next_slot;
+        break;
+      }
+    }
+  }
+  ASSERT_TRUE(sr_slot.valid());
+  events.clear();
+
+  // 1) Child UE SR indication must fire Pre-BSR immediately before any UL BSR arrives.
+  mac_uci_indication_message uci_msg{};
+  uci_msg.sl_rx = sr_slot;
+  auto& uci_pdu = uci_msg.ucis.emplace_back();
+  uci_pdu.rnti  = crnti;
+  auto& f01     = uci_pdu.pdu.emplace<mac_uci_pdu::pucch_f0_or_f1_type>();
+  f01.sr_info.emplace().detected = true;
+  adapter.get_cell_control_info_handler(to_du_cell_index(0)).handle_uci(uci_msg);
+  ASSERT_EQ(events.size(), 1U);
+  EXPECT_GT(events[0].bytes, 0U);
+  EXPECT_FALSE(events[0].ext);
+
+  // Duplicate SR on exact same sl_rx does not double-fire.
+  adapter.get_cell_control_info_handler(to_du_cell_index(0)).handle_uci(uci_msg);
+  EXPECT_EQ(events.size(), 1U);
+
+  // 2) Short BSR with bs=0 must not fire, whereas bs>0 fires immediately.
+  mac_bsr_ce_info sbsr0{};
+  sbsr0.cell_index = to_du_cell_index(0);
+  sbsr0.ue_index   = ue_idx;
+  sbsr0.rnti       = crnti;
+  sbsr0.bsr_fmt    = bsr_format::SHORT_BSR;
+  sbsr0.lcg_reports.push_back(lcg_bsr_report{uint_to_lcg_id(2), 0});
+  adapter.handle_ul_bsr_indication(sbsr0);
+  EXPECT_EQ(events.size(), 1U);
+
+  // 3) Advance slots past the 10-slot dedup window so the scheduled child UL PUSCH grant triggers Pre-BSR cleanly.
+  events.clear();
+  for (unsigned i = 0; i < 20; ++i, ++next_slot) {
+    (void)adapter.slot_indication(sl + next_slot, to_du_cell_index(0));
+  }
+  mac_bsr_ce_info sbsr_nz{};
+  sbsr_nz.cell_index = to_du_cell_index(0);
+  sbsr_nz.ue_index   = ue_idx;
+  sbsr_nz.rnti       = crnti;
+  sbsr_nz.bsr_fmt    = bsr_format::SHORT_BSR;
+  sbsr_nz.lcg_reports.push_back(lcg_bsr_report{uint_to_lcg_id(2), 25U});
+  adapter.handle_ul_bsr_indication(sbsr_nz);
+  ASSERT_GE(events.size(), 1U);
+  const size_t after_bsr_count = events.size();
+
+  // Advancing slots to let the scheduler emit new-TX PUSCH grants (>10 slots past BSR/SR) triggers Pre-BSR on PUSCH grant.
+  bool saw_pusch = false;
+  for (unsigned i = 0; i < 30; ++i, ++next_slot) {
+    const auto res = adapter.slot_indication(sl + next_slot, to_du_cell_index(0));
+    if (res.success() && !res.ul().puschs().empty()) {
+      saw_pusch = true;
+    }
+  }
+  EXPECT_TRUE(saw_pusch);
+  EXPECT_GT(events.size(), after_bsr_count);
 }

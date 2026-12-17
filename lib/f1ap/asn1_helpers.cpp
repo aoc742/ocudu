@@ -2155,3 +2155,221 @@ ocudu::asn1_to_miab_f1_setup_outcome_notif(const asn1::f1ap::miabf1_setup_outcom
   }
   return out;
 }
+
+namespace {
+
+template <typename EnumT>
+EnumT hsna_res_to_asn1(f1ap_hsna_resource_type t)
+{
+  EnumT e;
+  switch (t) {
+    case f1ap_hsna_resource_type::hard:
+      e.value = EnumT::options::hard;
+      break;
+    case f1ap_hsna_resource_type::soft:
+      e.value = EnumT::options::soft;
+      break;
+    case f1ap_hsna_resource_type::not_available:
+      e.value = EnumT::options::notavailable;
+      break;
+  }
+  return e;
+}
+
+template <typename EnumT>
+f1ap_hsna_resource_type asn1_to_hsna_res(const EnumT& e)
+{
+  switch (e.value) {
+    case EnumT::options::soft:
+      return f1ap_hsna_resource_type::soft;
+    case EnumT::options::notavailable:
+      return f1ap_hsna_resource_type::not_available;
+    case EnumT::options::hard:
+    default:
+      return f1ap_hsna_resource_type::hard;
+  }
+}
+
+h_sn_a_tx_periodicity_opts::options hsna_period_to_asn1(f1ap_hsna_tx_periodicity p)
+{
+  switch (p) {
+    case f1ap_hsna_tx_periodicity::ms0p5:
+      return h_sn_a_tx_periodicity_opts::ms0p5;
+    case f1ap_hsna_tx_periodicity::ms0p625:
+      return h_sn_a_tx_periodicity_opts::ms0p625;
+    case f1ap_hsna_tx_periodicity::ms1:
+      return h_sn_a_tx_periodicity_opts::ms1;
+    case f1ap_hsna_tx_periodicity::ms1p25:
+      return h_sn_a_tx_periodicity_opts::ms1p25;
+    case f1ap_hsna_tx_periodicity::ms2:
+      return h_sn_a_tx_periodicity_opts::ms2;
+    case f1ap_hsna_tx_periodicity::ms2p5:
+      return h_sn_a_tx_periodicity_opts::ms2p5;
+    case f1ap_hsna_tx_periodicity::ms5:
+      return h_sn_a_tx_periodicity_opts::ms5;
+    case f1ap_hsna_tx_periodicity::ms10:
+      return h_sn_a_tx_periodicity_opts::ms10;
+    case f1ap_hsna_tx_periodicity::ms20:
+      return h_sn_a_tx_periodicity_opts::ms20;
+    case f1ap_hsna_tx_periodicity::ms40:
+      return h_sn_a_tx_periodicity_opts::ms40;
+    case f1ap_hsna_tx_periodicity::ms80:
+      return h_sn_a_tx_periodicity_opts::ms80;
+    case f1ap_hsna_tx_periodicity::ms160:
+      return h_sn_a_tx_periodicity_opts::ms160;
+  }
+  return h_sn_a_tx_periodicity_opts::ms10;
+}
+
+f1ap_hsna_tx_periodicity asn1_to_hsna_period(h_sn_a_tx_periodicity_opts::options p)
+{
+  switch (p) {
+    case h_sn_a_tx_periodicity_opts::ms0p5:
+      return f1ap_hsna_tx_periodicity::ms0p5;
+    case h_sn_a_tx_periodicity_opts::ms0p625:
+      return f1ap_hsna_tx_periodicity::ms0p625;
+    case h_sn_a_tx_periodicity_opts::ms1:
+      return f1ap_hsna_tx_periodicity::ms1;
+    case h_sn_a_tx_periodicity_opts::ms1p25:
+      return f1ap_hsna_tx_periodicity::ms1p25;
+    case h_sn_a_tx_periodicity_opts::ms2:
+      return f1ap_hsna_tx_periodicity::ms2;
+    case h_sn_a_tx_periodicity_opts::ms2p5:
+      return f1ap_hsna_tx_periodicity::ms2p5;
+    case h_sn_a_tx_periodicity_opts::ms5:
+      return f1ap_hsna_tx_periodicity::ms5;
+    case h_sn_a_tx_periodicity_opts::ms20:
+      return f1ap_hsna_tx_periodicity::ms20;
+    case h_sn_a_tx_periodicity_opts::ms40:
+      return f1ap_hsna_tx_periodicity::ms40;
+    case h_sn_a_tx_periodicity_opts::ms80:
+      return f1ap_hsna_tx_periodicity::ms80;
+    case h_sn_a_tx_periodicity_opts::ms160:
+      return f1ap_hsna_tx_periodicity::ms160;
+    case h_sn_a_tx_periodicity_opts::ms10:
+    default:
+      return f1ap_hsna_tx_periodicity::ms10;
+  }
+}
+
+} // namespace
+
+void ocudu::fill_asn1_gnb_du_res_cfg(asn1::f1ap::gnb_du_res_cfg_ies_container& out,
+                                     const f1ap_gnb_du_resource_config_request& in)
+{
+  if (not in.cells_to_be_updated_list.empty()) {
+    out.activ_cells_to_be_upd_list_present = true;
+    out.activ_cells_to_be_upd_list.resize(in.cells_to_be_updated_list.size());
+    for (unsigned i = 0; i != in.cells_to_be_updated_list.size(); ++i) {
+      const auto& src = in.cells_to_be_updated_list[i];
+      auto&       dst = out.activ_cells_to_be_upd_list[i];
+      dst.nr_cgi      = cgi_to_asn1(src.nr_cgi);
+      auto& tdd       = dst.iab_du_cell_res_cfg_mode_info.set_tdd().gnb_du_cell_resourc_cfg_tdd;
+      asn1::number_to_enum(tdd.subcarrier_spacing, src.subcarrier_spacing_khz);
+      tdd.hsn_a_tx_periodicity.value = hsna_period_to_asn1(src.hsna_tx_periodicity);
+      tdd.hs_nsa_slot_cfg_list.resize(src.hsna_slot_cfg_list.size());
+      for (unsigned j = 0; j != src.hsna_slot_cfg_list.size(); ++j) {
+        const auto& s_in  = src.hsna_slot_cfg_list[j];
+        auto&       s_out = tdd.hs_nsa_slot_cfg_list[j];
+        if (s_in.dl.has_value()) {
+          s_out.hsn_a_dl_present = true;
+          s_out.hsn_a_dl         = hsna_res_to_asn1<h_sn_a_dl_e>(*s_in.dl);
+        }
+        if (s_in.ul.has_value()) {
+          s_out.hsn_a_ul_present = true;
+          s_out.hsn_a_ul         = hsna_res_to_asn1<h_sn_a_ul_e>(*s_in.ul);
+        }
+        if (s_in.flexible.has_value()) {
+          s_out.hsn_a_flex_present = true;
+          s_out.hsn_a_flex         = hsna_res_to_asn1<h_sn_a_flex_e>(*s_in.flexible);
+        }
+      }
+    }
+  }
+}
+
+f1ap_gnb_du_resource_config_request
+ocudu::asn1_to_gnb_du_res_cfg(const asn1::f1ap::gnb_du_res_cfg_ies_container& in)
+{
+  f1ap_gnb_du_resource_config_request out;
+  if (in.activ_cells_to_be_upd_list_present) {
+    for (const auto& item : in.activ_cells_to_be_upd_list) {
+      f1ap_iab_du_cell_resource_cfg cell_cfg;
+      if (auto cgi = cgi_from_asn1(item.nr_cgi); cgi.has_value()) {
+        cell_cfg.nr_cgi = cgi.value();
+      }
+      if (item.iab_du_cell_res_cfg_mode_info.type() == iab_du_cell_res_cfg_mode_info_c::types_opts::tdd) {
+        const auto& tdd                 = item.iab_du_cell_res_cfg_mode_info.tdd().gnb_du_cell_resourc_cfg_tdd;
+        cell_cfg.subcarrier_spacing_khz = tdd.subcarrier_spacing.to_number();
+        cell_cfg.hsna_tx_periodicity    = asn1_to_hsna_period(tdd.hsn_a_tx_periodicity.value);
+        for (const auto& slot : tdd.hs_nsa_slot_cfg_list) {
+          f1ap_hsna_slot_cfg sc{};
+          if (slot.hsn_a_dl_present) {
+            sc.dl = asn1_to_hsna_res(slot.hsn_a_dl);
+          }
+          if (slot.hsn_a_ul_present) {
+            sc.ul = asn1_to_hsna_res(slot.hsn_a_ul);
+          }
+          if (slot.hsn_a_flex_present) {
+            sc.flexible = asn1_to_hsna_res(slot.hsn_a_flex);
+          }
+          cell_cfg.hsna_slot_cfg_list.push_back(sc);
+        }
+      }
+      out.cells_to_be_updated_list.push_back(std::move(cell_cfg));
+    }
+  }
+  return out;
+}
+
+asn1::f1ap::iab_stc_info_s ocudu::iab_stc_info_to_asn1(const f1ap_iab_stc_info& in)
+{
+  iab_stc_info_s out;
+  out.iab_stc_info_list.resize(in.items.size());
+  for (unsigned i = 0; i != in.items.size(); ++i) {
+    const auto& src            = in.items[i];
+    auto&       dst            = out.iab_stc_info_list[i];
+    dst.ssb_freq_info          = src.ssb_freq_info;
+    asn1::number_to_enum(dst.ssb_subcarrier_spacing, static_cast<uint8_t>(src.ssb_subcarrier_spacing_khz));
+    asn1::number_to_enum(dst.ssb_tx_periodicity, src.ssb_tx_periodicity_sf);
+    dst.ssb_tx_timing_offset   = src.ssb_tx_timing_offset;
+    if (src.ssb_tx_bitmap_len <= 4U) {
+      dst.ssb_tx_bitmap.set_short_bitmap().from_number(src.ssb_tx_bitmap);
+    } else if (src.ssb_tx_bitmap_len <= 8U) {
+      dst.ssb_tx_bitmap.set_medium_bitmap().from_number(src.ssb_tx_bitmap);
+    } else {
+      dst.ssb_tx_bitmap.set_long_bitmap().from_number(src.ssb_tx_bitmap);
+    }
+  }
+  return out;
+}
+
+f1ap_iab_stc_info ocudu::asn1_to_iab_stc_info(const asn1::f1ap::iab_stc_info_s& in)
+{
+  f1ap_iab_stc_info out;
+  for (const auto& item : in.iab_stc_info_list) {
+    f1ap_iab_stc_info_item dst{};
+    dst.ssb_freq_info              = item.ssb_freq_info;
+    dst.ssb_subcarrier_spacing_khz = item.ssb_subcarrier_spacing.to_number();
+    dst.ssb_tx_periodicity_sf      = item.ssb_tx_periodicity.to_number();
+    dst.ssb_tx_timing_offset       = item.ssb_tx_timing_offset;
+    switch (item.ssb_tx_bitmap.type().value) {
+      case ssb_tx_bitmap_c::types_opts::short_bitmap:
+        dst.ssb_tx_bitmap_len = 4;
+        dst.ssb_tx_bitmap     = item.ssb_tx_bitmap.short_bitmap().to_number();
+        break;
+      case ssb_tx_bitmap_c::types_opts::medium_bitmap:
+        dst.ssb_tx_bitmap_len = 8;
+        dst.ssb_tx_bitmap     = item.ssb_tx_bitmap.medium_bitmap().to_number();
+        break;
+      case ssb_tx_bitmap_c::types_opts::long_bitmap:
+        dst.ssb_tx_bitmap_len = 64;
+        dst.ssb_tx_bitmap     = item.ssb_tx_bitmap.long_bitmap().to_number();
+        break;
+      default:
+        break;
+    }
+    out.items.push_back(dst);
+  }
+  return out;
+}

@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "ocudu/f1ap/common/f1ap_iab_types.h"
 #include "ocudu/ran/cause/f1ap_cause.h"
 #include "ocudu/ran/nr_cgi.h"
 #include "ocudu/ran/pci.h"
@@ -14,9 +15,10 @@ namespace ocudu {
 
 /// Cell commanded by the CU to be activated via the F1AP interface.
 struct f1ap_cell_to_activate {
-  nr_cell_global_id_t        cgi;
-  std::optional<pci_t>       pci;
-  std::vector<plmn_identity> available_plmn_list;
+  nr_cell_global_id_t               cgi;
+  std::optional<pci_t>              pci;
+  std::vector<plmn_identity>        available_plmn_list;
+  std::optional<f1ap_iab_stc_info>  iab_stc_info;
 };
 
 /// Cell failed to be activated via the F1AP interface.

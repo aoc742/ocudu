@@ -427,11 +427,30 @@ static void fill_cu_cp_section(YAML::Node node, const cu_cp_unit_config& config)
 
   node["pws"]["max_warning_message_segment_size"] = config.pws_config.max_warning_message_segment_size;
 
-  node["iab"]["enabled"]                  = config.iab.enabled;
-  node["iab"]["mobile_iab_enabled"]       = config.iab.mobile_iab_enabled;
-  node["iab"]["iab_allow_unauth_open5gs"] = config.iab.iab_allow_unauth_open5gs;
-  node["iab"]["default_bap_address"]      = config.iab.default_bap_address;
-  node["iab"]["f1_ip_pool_prefix"]        = config.iab.f1_ip_pool_prefix;
+  node["iab"]["enabled"]                   = config.iab.enabled;
+  node["iab"]["mobile_iab_enabled"]        = config.iab.mobile_iab_enabled;
+  node["iab"]["iab_allow_unauth_open5gs"]  = config.iab.iab_allow_unauth_open5gs;
+  node["iab"]["default_bap_address"]       = config.iab.default_bap_address;
+  node["iab"]["f1_ip_pool_prefix"]         = config.iab.f1_ip_pool_prefix;
+  node["iab"]["tdd_hsna_enabled"]          = config.iab.tdd_hsna_enabled;
+  node["iab"]["ai_rnti"]                   = config.iab.ai_rnti;
+  node["iab"]["dci_2_5_payload_size_bits"] = static_cast<unsigned>(config.iab.dci_2_5_payload_size_bits);
+  node["iab"]["hsna_period_slots"]         = config.iab.hsna_period_slots;
+  if (!config.iab.hsna_hard_slots.empty()) {
+    for (uint32_t s : config.iab.hsna_hard_slots) {
+      node["iab"]["hsna_hard_slots"].push_back(s);
+    }
+  }
+  if (!config.iab.hsna_soft_slots.empty()) {
+    for (uint32_t s : config.iab.hsna_soft_slots) {
+      node["iab"]["hsna_soft_slots"].push_back(s);
+    }
+  }
+  if (!config.iab.hsna_na_slots.empty()) {
+    for (uint32_t s : config.iab.hsna_na_slots) {
+      node["iab"]["hsna_na_slots"].push_back(s);
+    }
+  }
 }
 
 static void fill_cu_cp_log_section(YAML::Node node, const cu_cp_unit_logger_config& config)

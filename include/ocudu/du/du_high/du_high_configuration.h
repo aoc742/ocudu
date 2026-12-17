@@ -60,6 +60,18 @@ struct du_iab_config {
   uint16_t    default_ul_path_id       = 0;
   uint16_t    default_ul_bh_rlc_ch     = 1;
   std::string shm_name;
+
+  // Rel-16/17/18 IAB TDD H/S/NA, DCI Format 2_5, Pre-BSR, Guard Symbols & mIAB TNL options.
+  bool     dci_2_5_enabled             = false;
+  uint16_t ai_rnti                     = 0xFFF0;
+  uint8_t  dci_2_5_payload_size_bits   = 16;
+  uint32_t dci_2_5_period_slots        = 10;
+  uint8_t  dci_2_5_active_ai_index     = 1;
+  bool     tdd_hsna_enforce            = true;
+  bool     enforce_strict_soft_dci_2_5 = false;
+  bool     pre_bsr_enabled             = true;
+  bool     guard_symbols_enabled       = true;
+  bool     controlled_f1c_migration    = true;
 };
 
 /// RAN-specific parameters of the DU-high.

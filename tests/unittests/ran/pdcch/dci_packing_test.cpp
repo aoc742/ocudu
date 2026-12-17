@@ -1634,3 +1634,55 @@ INSTANTIATE_TEST_SUITE_P(DciPacking,
                              ::testing::Values(resource_allocation::resource_allocation_type_0,
                                                resource_allocation::resource_allocation_type_1,
                                                resource_allocation::dynamic_switch)));
+
+TEST(Dci25AiRntiPackingTest, PacksGoldenBitVectorsAndPadsToPayloadSize)
+{
+  // Case 1: Single 4-bit AI index = 1 (0b0001) in 16-bit payload -> 0001 + 12 zeros.
+  {
+    dci_2_5_ai_rnti_configuration cfg{};
+    cfg.payload_size_bits   = 16;
+    cfg.ai_field_width_bits = 4;
+    cfg.ai_indices.push_back(1);
+
+    const dci_payload packed = dci_2_5_ai_rnti_pack(cfg);
+    ASSERT_EQ(packed.size(), 16U);
+    const std::array<uint8_t, 16> expected = {0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    for (unsigned i = 0; i != 16U; ++i) {
+      EXPECT_EQ(packed.test(i) ? 1U : 0U, expected[i]) << "bit " << i;
+    }
+  }
+
+  // Case 2: Multiple 2-bit AI indices = {2, 3, 1} in 12-bit payload -> 10 11 01 + 6 zeros.
+  {
+    dci_2_5_ai_rnti_configuration cfg{};
+    cfg.payload_size_bits   = 12;
+    cfg.ai_field_width_bits = 2;
+    cfg.ai_indices.push_back(2);
+    cfg.ai_indices.push_back(3);
+    cfg.ai_indices.push_back(1);
+
+    const dci_payload packed = dci_2_5_ai_rnti_pack(cfg);
+    ASSERT_EQ(packed.size(), 12U);
+    const std::array<uint8_t, 12> expected = {1, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0};
+    for (unsigned i = 0; i != 12U; ++i) {
+      EXPECT_EQ(packed.test(i) ? 1U : 0U, expected[i]) << "bit " << i;
+    }
+  }
+
+  // Case 3: Full 8-bit AI index = 0xA5 in 16-bit payload, truncating overflow entries cleanly.
+  {
+    dci_2_5_ai_rnti_configuration cfg{};
+    cfg.payload_size_bits   = 16;
+    cfg.ai_field_width_bits = 8;
+    cfg.ai_indices.push_back(0xA5);
+    cfg.ai_indices.push_back(0x3C);
+    cfg.ai_indices.push_back(0xFF); // Exceeds 16 bits, must be ignored cleanly.
+
+    const dci_payload packed = dci_2_5_ai_rnti_pack(cfg);
+    ASSERT_EQ(packed.size(), 16U);
+    const std::array<uint8_t, 16> expected = {1, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1, 1, 1, 1, 0, 0};
+    for (unsigned i = 0; i != 16U; ++i) {
+      EXPECT_EQ(packed.test(i) ? 1U : 0U, expected[i]) << "bit " << i;
+    }
+  }
+}

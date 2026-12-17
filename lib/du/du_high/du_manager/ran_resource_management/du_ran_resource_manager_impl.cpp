@@ -217,6 +217,17 @@ const cell_rrm_config& du_ran_resource_manager_impl::get_cell_rrm_config(du_cell
   return cell_rrm_cfgs[cell_index];
 }
 
+void du_ran_resource_manager_impl::update_iab_hsna_config(const sched_cell_iab_hsna_update& update)
+{
+  if (update.cell_index != INVALID_DU_CELL_INDEX) {
+    pucch_res_mng.update_iab_hsna_config(update.cell_index, update);
+    return;
+  }
+  for (unsigned cell_idx_uint = 0; cell_idx_uint != cell_cfg_list.size(); ++cell_idx_uint) {
+    pucch_res_mng.update_iab_hsna_config(to_du_cell_index(cell_idx_uint), update);
+  }
+}
+
 unsigned du_ran_resource_manager_impl::compute_max_nof_established_ue_ctxts(du_cell_index_t cell_index) const
 {
   const auto& cell = cell_cfg_list[cell_index];

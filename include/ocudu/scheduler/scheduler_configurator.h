@@ -19,6 +19,7 @@
 #include "ocudu/scheduler/config/ue_bwp_config.h"
 #include "ocudu/scheduler/rrm/cell_rrm_config.h"
 #include "ocudu/scheduler/rrm/ue_rrm_config.h"
+#include "ocudu/scheduler/scheduler_iab_handler.h"
 
 namespace ocudu {
 
@@ -57,6 +58,9 @@ struct sched_cell_configuration_request_message {
 
   /// Configuration of scheduler cell metrics.
   metrics_config metrics;
+
+  /// Optional initial IAB TDD H/S/NA and DCI 2_5 configuration.
+  std::optional<sched_cell_iab_hsna_update> iab_hsna_cfg;
 };
 
 /// \brief Update of the uplink timing advance at the reference location of an NTN cell.
@@ -72,6 +76,7 @@ struct sched_cell_ntn_ul_ta_update {
 /// Cell Reconfiguration Request.
 struct sched_cell_reconfiguration_request_message {
   std::optional<du_cell_slice_reconfig_request> slice_reconf_req;
+  std::optional<sched_cell_iab_hsna_update>     iab_hsna_update;
 };
 
 /// Parameters provided to the scheduler to configure the resource allocation of a specific UE.

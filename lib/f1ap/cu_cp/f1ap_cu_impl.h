@@ -95,6 +95,9 @@ public:
 
   void handle_miab_f1_setup_outcome_notification(const f1ap_miab_f1_setup_outcome_notification& msg) override;
 
+  async_task<f1ap_gnb_du_resource_config_response>
+  handle_gnb_du_resource_configuration(const f1ap_gnb_du_resource_config_request& request) override;
+
   // f1ap_warning_manager functions.
   async_task<f1ap_write_replace_warning_response>
   handle_write_replace_warning_request(const f1ap_write_replace_warning_request& request) override;

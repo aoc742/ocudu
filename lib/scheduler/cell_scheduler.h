@@ -80,6 +80,8 @@ public:
 
   void handle_slice_reconfiguration_request(const du_cell_slice_reconfig_request& slice_reconf_req);
 
+  void handle_iab_hsna_config_update(const sched_cell_iab_hsna_update& update);
+
   void handle_rach_indication(const rach_indication_message& msg) { ev_mng.handle_rach_indication(msg); }
 
   void handle_crc_indication(const ul_crc_indication& crc_ind);
@@ -99,6 +101,7 @@ public:
 
 private:
   void reset_resource_grid(slot_point sl_tx);
+  void schedule_iab_dci_2_5(slot_point sl_tx);
 
   /// Resource grid of this cell.
   cell_resource_allocator res_grid;

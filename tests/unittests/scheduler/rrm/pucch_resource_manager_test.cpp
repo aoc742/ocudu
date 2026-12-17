@@ -276,3 +276,48 @@ TEST_F(pucch_resource_manager_tester, repetition_disabled_until_capabilities_con
   ASSERT_FALSE(ue_cfg.rrm.pucch.rep_f1_3_4_enabled);
   ASSERT_FALSE(ue_cfg.rrm.pucch.rep_f0_2_enabled);
 }
+
+TEST_F(pucch_resource_manager_tester, iab_hsna_avoids_na_and_strict_soft_ul_slots_preferring_hard_ul_slots)
+{
+  cell_config_builder_params tdd_params = cell_config_builder_profiles::create(duplex_mode::TDD);
+  tdd_params.tdd_ul_dl_cfg_common = tdd_ul_dl_config_common{
+      subcarrier_spacing::kHz30,
+      tdd_ul_dl_pattern{10, 6, 6, 3, 4},
+      std::nullopt,
+  };
+  ran_cell_config iab_cell_params =
+      sched_config_helper::make_default_sched_cell_configuration_request(tdd_params).ran;
+  iab_cell_params.init_bwp.pucch.sr_period = sr_periodicity::sl_40;
+
+  const du_cell_index_t iab_cell_idx = to_du_cell_index(2);
+  const cell_rrm_config iab_cell_rrm = make_cell_rrm_config(iab_cell_params);
+  pucch_res_mng.add_cell(iab_cell_idx, iab_cell_params, iab_cell_rrm);
+
+  // Configure IAB H/S/NA: [0..9]=NA, [10,11,12,17,18]=Hard, [13,14,15,19]=Soft (strict DCI 2_5 not active yet).
+  sched_cell_iab_hsna_update hsna{};
+  hsna.cell_index                  = iab_cell_idx;
+  hsna.enabled                     = true;
+  hsna.enforce_strict_soft_dci_2_5 = true;
+  hsna.period_slots                = 20;
+  hsna.slots.resize(20);
+  for (unsigned s = 0; s < 20U; ++s) {
+    iab_hsna_resource_type t = iab_hsna_resource_type::not_available;
+    if (s == 10U or s == 11U or s == 12U or s == 17U or s == 18U) {
+      t = iab_hsna_resource_type::hard;
+    } else if (s == 13U or s == 14U or s == 15U or s == 19U) {
+      t = iab_hsna_resource_type::soft;
+    }
+    hsna.slots[s] = iab_hsna_slot_config{t, t, t};
+  }
+  pucch_res_mng.update_iab_hsna_config(iab_cell_idx, hsna);
+
+  ue_cell_config ue_cfg = ocudu::config_helpers::make_default_ue_cell_config(iab_cell_params, iab_cell_idx);
+  ASSERT_TRUE(pucch_res_mng.alloc_resources(ue_cfg));
+
+  const unsigned sr_mod = ue_cfg.rrm.pucch.sr_offset % 20U;
+  EXPECT_TRUE(sr_mod == 17U or sr_mod == 18U) << "Expected Hard UL SR slot 17 or 18, got " << sr_mod;
+  if (ue_cfg.rrm.csi.periodic_report.has_value()) {
+    const unsigned csi_mod = ue_cfg.rrm.csi.periodic_report->offset % 20U;
+    EXPECT_TRUE(csi_mod == 17U or csi_mod == 18U) << "Expected Hard UL CSI slot 17 or 18, got " << csi_mod;
+  }
+}

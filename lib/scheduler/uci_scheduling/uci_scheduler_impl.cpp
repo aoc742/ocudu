@@ -201,7 +201,7 @@ void uci_scheduler_impl::schedule_slot_ucis(cell_slot_resource_allocator& slot_a
     // The UE transmits no PUCCH in a slot that its own uplink timeline excludes, e.g. one covered by its measurement
     // gap (TS 38.321, Section 5.4.4 for the SR, TS 38.133, Section 9.1.2 for the interruption itself). In an NTN cell
     // the gap sits T_TA away from the downlink timing it is anchored to, so it can span tens of slots.
-    if (not ue_cc->is_ul_enabled(slot_alloc.slot)) {
+    if (not ue_cc->is_ul_enabled(slot_alloc.slot) or not cell_cfg.is_iab_ul_slot_available(slot_alloc.slot)) {
       logger.debug("cell={} c-rnti={}: Skipped UCI PUCCH for slot={}. Cause: slot is not UL enabled for this UE",
                    cell_cfg.cell_index,
                    uci_info.rnti,
@@ -270,7 +270,8 @@ void uci_scheduler_impl::schedule_updated_ues_ucis(cell_resource_allocator& res_
       for (const periodic_uci_info& uci_info : slot_ucis) {
         if (uci_info.rnti == rnti) {
           // Skip the slots that the UE uplink timeline excludes, see schedule_slot_ucis.
-          if (not ue_cc->is_ul_enabled(res_alloc[n].slot)) {
+          if (not ue_cc->is_ul_enabled(res_alloc[n].slot) or
+              not cell_cfg.is_iab_ul_slot_available(res_alloc[n].slot)) {
             continue;
           }
 

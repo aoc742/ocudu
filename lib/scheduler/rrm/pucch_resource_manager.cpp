@@ -27,6 +27,80 @@
 
 using namespace ocudu;
 
+enum class iab_ul_offset_tier : uint8_t { hard = 0, soft_available = 1, unavailable = 2 };
+
+static iab_ul_offset_tier eval_iab_hsna_ul_res(iab_hsna_resource_type           res,
+                                               const sched_cell_iab_hsna_update& cfg)
+{
+  switch (res) {
+    case iab_hsna_resource_type::hard:
+      return iab_ul_offset_tier::hard;
+    case iab_hsna_resource_type::not_available:
+      return iab_ul_offset_tier::unavailable;
+    case iab_hsna_resource_type::soft_ia:
+      if (cfg.dci_2_5_cfg.enabled and cfg.dci_2_5_cfg.active_ai_index == 0) {
+        return iab_ul_offset_tier::unavailable;
+      }
+      return iab_ul_offset_tier::soft_available;
+    case iab_hsna_resource_type::soft: {
+      if (not cfg.dci_2_5_cfg.enabled) {
+        return cfg.enforce_strict_soft_dci_2_5 ? iab_ul_offset_tier::unavailable : iab_ul_offset_tier::soft_available;
+      }
+      switch (cfg.dci_2_5_cfg.active_ai_index) {
+        case 0:
+        case 2:
+          // AI_idx=0 (all Soft->NA) or AI_idx=2 (DL IA / UL NA).
+          return iab_ul_offset_tier::unavailable;
+        case 1:
+        case 3:
+        default:
+          return iab_ul_offset_tier::soft_available;
+      }
+    }
+  }
+  return iab_ul_offset_tier::hard;
+}
+
+static iab_ul_offset_tier classify_iab_pucch_offset(const std::optional<sched_cell_iab_hsna_update>& hsna_cfg,
+                                                    const ran_cell_config&                           cell_params,
+                                                    unsigned                                         offset,
+                                                    unsigned                                         period_slots)
+{
+  if (not hsna_cfg.has_value() or not hsna_cfg->enabled or hsna_cfg->slots.empty()) {
+    return iab_ul_offset_tier::hard;
+  }
+
+  const unsigned hsna_period = static_cast<unsigned>(hsna_cfg->slots.size());
+  const unsigned horizon     = std::lcm(std::max(1U, period_slots), hsna_period);
+  iab_ul_offset_tier worst   = iab_ul_offset_tier::hard;
+
+  for (unsigned s = offset; s < horizon; s += std::max(1U, period_slots)) {
+    const iab_hsna_slot_config& slot_cfg = hsna_cfg->slots[s % hsna_period];
+    const bool has_ul_syms =
+        not cell_params.tdd_cfg.has_value() or
+        get_active_tdd_ul_symbols(
+            *cell_params.tdd_cfg, s, cell_params.ul_cfg_common.init_ul_bwp.generic_params.cp)
+                .length() > 0;
+    const bool has_dl_syms =
+        cell_params.tdd_cfg.has_value() and
+        get_active_tdd_dl_symbols(
+            *cell_params.tdd_cfg, s, cell_params.dl_cfg_common.init_dl_bwp.generic_params.cp)
+                .length() > 0;
+    if (not has_ul_syms and has_dl_syms) {
+      return iab_ul_offset_tier::unavailable;
+    }
+    const iab_hsna_resource_type res = has_ul_syms ? slot_cfg.ul : slot_cfg.flex;
+    const iab_ul_offset_tier     t   = eval_iab_hsna_ul_res(res, *hsna_cfg);
+    if (t == iab_ul_offset_tier::unavailable) {
+      return iab_ul_offset_tier::unavailable;
+    }
+    if (t == iab_ul_offset_tier::soft_available) {
+      worst = iab_ul_offset_tier::soft_available;
+    }
+  }
+  return worst;
+}
+
 /// Lists the slot offsets where a periodic PUCCH with the given symbols fits the UL symbols and does not overlap the
 /// SRS.
 static std::vector<unsigned>
@@ -115,6 +189,14 @@ void pucch_resource_manager::rem_cell(du_cell_index_t cell_idx)
   cells.erase(cell_idx);
 }
 
+void pucch_resource_manager::update_iab_hsna_config(du_cell_index_t cell_idx, const sched_cell_iab_hsna_update& update)
+{
+  if (not cells.contains(cell_idx)) {
+    return;
+  }
+  cells[cell_idx].iab_hsna_cfg = update;
+}
+
 bool pucch_resource_manager::alloc_resources(ue_cell_config& cell_cfg)
 {
   auto& serv_cell_cfg    = cell_cfg.serv_cell_cfg;
@@ -136,28 +218,46 @@ bool pucch_resource_manager::alloc_resources(ue_cell_config& cell_cfg)
 
   std::optional<periodic_pucch_config> sr_cfg;
   std::optional<periodic_pucch_config> csi_cfg;
-  for (auto sr_cfg_it = free_sr_configs.begin(); sr_cfg_it != free_sr_configs.end(); ++sr_cfg_it) {
-    // Skip this SR configuration if it exceeds the limit of PUCCH grants.
-    if (offset_exceeds_limit(cell_ctx, sr_cfg_it->offset, false)) {
-      continue;
-    }
+  // When IAB H/S/NA is active, prefer Hard UL SR slots first and fall back to Soft-IA UL slots only if none fit.
+  // Always reject NA and blocked Soft slots.
+  const bool hsna_active =
+      cell_ctx.iab_hsna_cfg.has_value() and cell_ctx.iab_hsna_cfg->enabled and not cell_ctx.iab_hsna_cfg->slots.empty();
+  for (unsigned pass = 0, nof_passes = hsna_active ? 2U : 1U; pass != nof_passes and not sr_cfg.has_value(); ++pass) {
+    const bool require_hard_sr = hsna_active and (pass == 0U);
+    for (auto sr_cfg_it = free_sr_configs.begin(); sr_cfg_it != free_sr_configs.end(); ++sr_cfg_it) {
+      // Skip this SR configuration if it exceeds the limit of PUCCH grants.
+      if (offset_exceeds_limit(cell_ctx, sr_cfg_it->offset, false)) {
+        continue;
+      }
 
-    if (not csi_report_nof_bits.has_value()) {
-      // No CSI report to allocate. Allocation successful.
-      sr_cfg = *sr_cfg_it;
-      free_sr_configs.erase(sr_cfg_it);
-      break;
-    }
+      if (hsna_active) {
+        const iab_ul_offset_tier sr_tier = classify_iab_pucch_offset(
+            cell_ctx.iab_hsna_cfg, cell_ctx.cell_params, sr_cfg_it->offset, cell_ctx.sr_period_slots);
+        if (sr_tier == iab_ul_offset_tier::unavailable) {
+          continue;
+        }
+        if (require_hard_sr and sr_tier != iab_ul_offset_tier::hard) {
+          continue;
+        }
+      }
 
-    auto optimal_res_it = get_compatible_csi_cfg(cell_ctx, *sr_cfg_it, free_csi_configs, *csi_report_nof_bits);
+      if (not csi_report_nof_bits.has_value()) {
+        // No CSI report to allocate. Allocation successful.
+        sr_cfg = *sr_cfg_it;
+        free_sr_configs.erase(sr_cfg_it);
+        break;
+      }
 
-    if (optimal_res_it != free_csi_configs.end()) {
-      // Allocation successful. Remove SR and CSI resources assigned to this UE from the lists of free resources.
-      sr_cfg = *sr_cfg_it;
-      free_sr_configs.erase(sr_cfg_it);
-      csi_cfg = *optimal_res_it;
-      free_csi_configs.erase(optimal_res_it);
-      break;
+      auto optimal_res_it = get_compatible_csi_cfg(cell_ctx, *sr_cfg_it, free_csi_configs, *csi_report_nof_bits);
+
+      if (optimal_res_it != free_csi_configs.end()) {
+        // Allocation successful. Remove SR and CSI resources assigned to this UE from the lists of free resources.
+        sr_cfg = *sr_cfg_it;
+        free_sr_configs.erase(sr_cfg_it);
+        csi_cfg = *optimal_res_it;
+        free_csi_configs.erase(optimal_res_it);
+        break;
+      }
     }
   }
 
@@ -265,7 +365,15 @@ pucch_resource_manager::get_compatible_csi_cfg(const cell_resource_context&     
   const pucch_resource& sr_res =
       cell_ctx.pucch_res->res.get(cell_ctx.pucch_res->res.get_sr(pucch_sr_resource_id(sr_cfg.res)).res_id);
   const unsigned max_pucch_payload = cell_ctx.cell_params.init_bwp.pucch.resources.max_payload_234();
+  const bool     hsna_active =
+      cell_ctx.iab_hsna_cfg.has_value() and cell_ctx.iab_hsna_cfg->enabled and not cell_ctx.iab_hsna_cfg->slots.empty();
   const auto     is_compatible     = [&](const periodic_pucch_config& csi_cfg) {
+    if (hsna_active and
+        classify_iab_pucch_offset(
+            cell_ctx.iab_hsna_cfg, cell_ctx.cell_params, csi_cfg.offset, cell_ctx.csi_period_slots) ==
+            iab_ul_offset_tier::unavailable) {
+      return false;
+    }
     // Ensure the max PUCCH grants limit is not exceeded.
     if (offset_exceeds_limit(cell_ctx, csi_cfg.offset, true)) {
       return false;
@@ -308,6 +416,14 @@ pucch_resource_manager::get_compatible_csi_cfg(const cell_resource_context&     
     if (csi_helper::are_sr_and_csi_pucchs_scheduled_together(
             cell_ctx.sr_period_slots, sr_cfg.offset, cell_ctx.csi_period_slots, candidate_csi_cfg.offset)) {
       weight += csi_rs_period;
+    }
+
+    // Prefer Hard UL slots over Soft-IA slots when IAB H/S/NA is configured.
+    if (hsna_active and
+        classify_iab_pucch_offset(
+            cell_ctx.iab_hsna_cfg, cell_ctx.cell_params, candidate_csi_cfg.offset, cell_ctx.csi_period_slots) !=
+            iab_ul_offset_tier::hard) {
+      weight += 4U * csi_rs_period;
     }
 
     return weight;
