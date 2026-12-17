@@ -457,6 +457,12 @@ static void fill_cu_cp_section(YAML::Node node, const cu_cp_unit_config& config)
   node["iab"]["ipsec_f1c_bind_addr"] = config.iab.ipsec_f1c_bind_addr;
   node["iab"]["ipsec_cu_up_addr"]    = config.iab.ipsec_cu_up_addr;
   node["iab"]["ipsec_spi_base"]      = config.iab.ipsec_spi_base;
+  node["iab"]["nrdc_enabled"]            = config.iab.nrdc_enabled;
+  for (uint8_t d : config.iab.scg_dscp_list) {
+    node["iab"]["scg_dscp_list"].push_back(static_cast<unsigned>(d));
+  }
+  node["iab"]["scg_default_bap_address"] = config.iab.scg_default_bap_address;
+  node["iab"]["scg_tnl_ip_prefix"]       = config.iab.scg_tnl_ip_prefix;
 }
 
 static void fill_cu_cp_log_section(YAML::Node node, const cu_cp_unit_logger_config& config)

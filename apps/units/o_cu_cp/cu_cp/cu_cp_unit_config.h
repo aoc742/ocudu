@@ -557,6 +557,10 @@ struct cu_cp_unit_iab_config {
   std::string           ipsec_f1c_bind_addr;
   std::string           ipsec_cu_up_addr    = "10.53.2.11";
   uint32_t              ipsec_spi_base      = 0x10000u;
+  bool                  nrdc_enabled            = false;
+  std::vector<uint8_t>  scg_dscp_list           = {46, 34, 26};
+  uint16_t              scg_default_bap_address = 0x00a;
+  std::string           scg_tnl_ip_prefix       = "10.53.4.";
 };
 
 /// CU-CP application unit configuration.

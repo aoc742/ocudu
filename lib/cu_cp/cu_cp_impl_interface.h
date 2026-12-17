@@ -20,6 +20,7 @@
 #include "ocudu/support/async/async_no_op_task.h"
 #include "ocudu/xnap/xnap_handover.h"
 #include "ocudu/xnap/xnap_iab_migration.h"
+#include "ocudu/xnap/xnap_snode.h"
 #include "ocudu/xnap/xnap_ue_context_retrieval.h"
 
 namespace ocudu::ocucp {
@@ -379,6 +380,12 @@ public:
   /// \brief Handle reception of IABOtherInformation-r16 from an IAB-MT (TS 38.331 section 5.7.11).
   virtual void handle_iab_other_info_received(cu_cp_ue_index_t ue_index, const struct rrc_iab_other_info& info) {}
 
+  /// \brief Handle reception of UL SCGFailureInformation from a UE / IAB-MT.
+  virtual void handle_scg_failure_info(cu_cp_ue_index_t ue_index, const struct rrc_scg_failure_info& info) {}
+
+  /// \brief Handle reception of UL MCGFailureInformation-r16 from a UE / IAB-MT.
+  virtual void handle_mcg_failure_info(cu_cp_ue_index_t ue_index, const struct rrc_mcg_failure_info& info) {}
+
   /// \brief Notifies CU-CP that RRC reestablishment context modification completed for an IAB-MT.
   virtual void on_iab_reestablishment_complete(cu_cp_ue_index_t ue_index) {}
 };
@@ -645,6 +652,44 @@ public:
     (void)request;
     return launch_no_op_task(xnap_iab_resource_coordination_response{});
   }
+
+  /// \brief Handle XnAP Proc 7 SNodeAdditionRequest (TS 38.423).
+  virtual async_task<xnap_snode_addition_response>
+  handle_xnap_snode_addition_request(const xnap_snode_addition_request& request,
+                                     xnc_peer_index_t                   xnc_index = xnc_peer_index_t::invalid)
+  {
+    (void)request;
+    (void)xnc_index;
+    return launch_no_op_task(xnap_snode_addition_response{});
+  }
+
+  /// \brief Handle XnAP Proc 8 SNodeReconfigurationComplete (TS 38.423).
+  virtual void handle_xnap_snode_reconfig_complete_received(const xnap_snode_reconfig_complete& msg) { (void)msg; }
+
+  /// \brief Handle XnAP Proc 9 SNodeModificationRequest (TS 38.423).
+  virtual async_task<xnap_snode_modification_response>
+  handle_xnap_snode_modification_request(const xnap_snode_modification_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(xnap_snode_modification_response{});
+  }
+
+  /// \brief Handle XnAP Proc 11 SNodeReleaseRequest (TS 38.423).
+  virtual async_task<xnap_snode_release_response>
+  handle_xnap_snode_release_request(const xnap_snode_release_request& request)
+  {
+    (void)request;
+    return launch_no_op_task(xnap_snode_release_response{});
+  }
+
+  /// \brief Handle XnAP Proc 15 RRCTransfer (TS 38.423).
+  virtual void handle_xnap_rrc_transfer_received(const xnap_rrc_transfer_msg& msg) { (void)msg; }
+
+  /// \brief Handle XnAP Proc 40 ScgFailureInformationReport (TS 38.423).
+  virtual void handle_xnap_scg_failure_info_report_received(const xnap_scg_failure_info_report& msg) { (void)msg; }
+
+  /// \brief Handle XnAP Proc 42 ScgFailureTransfer (TS 38.423).
+  virtual void handle_xnap_scg_failure_transfer_received(const xnap_scg_failure_transfer& msg) { (void)msg; }
 };
 
 class cu_cp_impl_interface : public cu_cp_e1ap_event_handler,

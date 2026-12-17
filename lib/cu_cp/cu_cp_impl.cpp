@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "cu_cp_impl.h"
+#include "../rrc/ue/rrc_asn1_helpers.h"
 #include "bounded_executor_dispatch.h"
 #include "du_processor/du_processor_impl.h"
 #include "du_processor/du_processor_repository.h"
@@ -48,6 +49,8 @@
 #include "routines/ue_transaction_info_release_routine.h"
 #include "routines/write_replace_warning_routine.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/asn1/rrc_nr/cell_group_config.h"
+#include "ocudu/asn1/rrc_nr/rrc_nr.h"
 #include "ocudu/cu_cp/cu_cp_ntn_ref_time_store.h"
 #include "ocudu/f1ap/cu_cp/f1ap_cu.h"
 #include "ocudu/nrppa/nrppa.h"
@@ -250,6 +253,7 @@ cu_cp_impl::cu_cp_impl(const cu_cp_configuration& config_, const cu_cp_dependenc
   if (cfg.iab.enabled) {
     iab_topo_mng =
         std::make_unique<iab_topology_manager>(cfg.iab.default_bap_address, cfg.iab.f1_ip_pool_prefix, logger);
+    iab_topo_mng->configure_nrdc(cfg.iab.nrdc_enabled, cfg.iab.scg_dscp_list);
   }
 
   nrppa_entity = create_nrppa(
@@ -1169,6 +1173,29 @@ async_task<void> cu_cp_impl::handle_ue_context_release(const cu_cp_ue_context_re
   auto* ue = ue_mng.find_ue(request.ue_index);
   if (ue == nullptr) {
     logger.warning("ue={}: Could not find UE", request.ue_index);
+    return launch_async([](coro_context<async_task<void>>& ctx) {
+      CORO_BEGIN(ctx);
+      CORO_RETURN();
+    });
+  }
+
+  // Suppress legacy RLF UE release when an NR-DC IAB-MT still has a surviving SCG leg;
+  // mark the failed MCG BH link inactive in topology manager so child IAB-DU F1 stays alive.
+  const auto& uectxt = ue->get_ue_context();
+  if (uectxt.is_iab_node and uectxt.nrdc_scg_active and
+      std::holds_alternative<ngap_cause_radio_network_t>(request.cause) and
+      std::get<ngap_cause_radio_network_t>(request.cause) == ngap_cause_radio_network_t::radio_conn_with_ue_lost) {
+    logger.info("ue={}: Suppressing legacy RLF UE release — NR-DC SCG leg remains active (preserving IAB-DU F1)",
+                request.ue_index);
+    if (iab_topo_mng != nullptr) {
+      if (auto bap_opt = iab_topo_mng->find_bap_by_ue_index(request.ue_index); bap_opt.has_value()) {
+        if (const auto* node = iab_topo_mng->find_node(*bap_opt);
+            node != nullptr and node->parent_bap_address.has_value()) {
+          iab_topo_mng->set_bh_link_active(*node->parent_bap_address, *bap_opt, false);
+          schedule_iab_route_update();
+        }
+      }
+    }
     return launch_async([](coro_context<async_task<void>>& ctx) {
       CORO_BEGIN(ctx);
       CORO_RETURN();
@@ -2353,6 +2380,37 @@ cu_cp_impl::handle_measurement_config_request(cu_cp_ue_index_t                  
 
 void cu_cp_impl::handle_measurement_report(cu_cp_ue_index_t ue_index, const rrc_meas_results& meas_results)
 {
+  // In NR-DC IAB mode, check if an integrated IAB-MT reported a neighbor cell belonging to a secondary DU or Xn peer.
+  if (cfg.iab.enabled and cfg.iab.nrdc_enabled and meas_results.meas_result_neigh_cells.has_value() and
+      not meas_results.meas_result_neigh_cells->meas_result_list_nr.empty()) {
+    if (cu_cp_ue* ue = ue_mng.find_du_ue(ue_index); ue != nullptr) {
+      const auto& uectxt = ue->get_ue_context();
+      if (uectxt.is_iab_node and uectxt.iab_stage1_configured and not uectxt.nrdc_scg_active and
+          not uectxt.nrdc_scg_in_progress) {
+        for (const auto& nr_res : meas_results.meas_result_neigh_cells->meas_result_list_nr) {
+          if (not nr_res.pci.has_value()) {
+            continue;
+          }
+          const pci_t neigh_pci = *nr_res.pci;
+          if (cu_cp_du_index_t neigh_du = du_db.find_du(neigh_pci);
+              neigh_du != cu_cp_du_index_t::invalid and neigh_du != ue->get_du_index()) {
+            if (auto cgi = du_db.get_du_processor(neigh_du).get_mobility_handler().get_cgi(neigh_pci);
+                cgi.has_value() and trigger_iab_nrdc_scg_addition(ue_index, *cgi)) {
+              return;
+            }
+          }
+          if (auto xnc_opt = xnap_db.find_xnap_index_by_served_pci(neigh_pci); xnc_opt.has_value()) {
+            expected<std::pair<unsigned, nr_cell_identity>> nbr = cell_meas_mng.find_neighbour_nci(neigh_pci);
+            nr_cell_global_id_t                             cgi{uectxt.plmn,
+                                    nbr.has_value() ? nbr->second : nr_cell_identity::min()};
+            if (trigger_iab_nrdc_scg_addition(ue_index, cgi, *xnc_opt)) {
+              return;
+            }
+          }
+        }
+      }
+    }
+  }
   cell_meas_mng.report_measurement(ue_index, meas_results);
 }
 
@@ -2461,6 +2519,59 @@ async_task<void> cu_cp_impl::handle_ue_removal_request(cu_cp_ue_index_t ue_index
     e1ap_removal_handler = &cu_up_db.find_cu_up_processor(cu_up_index)->get_e1ap_bearer_context_removal_handler();
   }
 
+  // Clean up any NR-DC SCG ip_scg XFRM tunnels and SN/intra-DU SCG contexts before UE removal
+  // regardless of whether du_proc is currently attached.
+  {
+    auto& uectxt = ue->get_ue_context();
+    if (not uectxt.nrdc_scg_tnl_ips.empty()) {
+      remove_iab_ipsec_tunnels(uectxt.nrdc_scg_tnl_ips);
+      uectxt.nrdc_scg_tnl_ips.clear();
+    }
+    if (uectxt.nrdc_sn_xnc_index.has_value() and uectxt.nrdc_mn_xnap_ue_id.has_value()) {
+      if (xnap_interface* sn_xnap = xnap_db.find_xnap(*uectxt.nrdc_sn_xnc_index); sn_xnap != nullptr) {
+        xnap_snode_release_request rel_req{};
+        rel_req.ue_index                 = ue_index;
+        rel_req.m_ng_ran_node_ue_xnap_id = *uectxt.nrdc_mn_xnap_ue_id;
+        rel_req.s_ng_ran_node_ue_xnap_id = uectxt.nrdc_sn_xnap_ue_id;
+        rel_req.cause                    = xnap_cause_radio_network_t::normal_release;
+        common_task_sched.schedule(launch_async([sn_xnap, rel_req = std::move(rel_req)](
+                                                    coro_context<async_task<void>>& ctx) mutable {
+          CORO_BEGIN(ctx);
+          CORO_AWAIT(sn_xnap->handle_snode_release_request(rel_req));
+          CORO_RETURN();
+        }));
+      }
+      uectxt.nrdc_sn_xnc_index.reset();
+    }
+    if (uectxt.nrdc_scg_du_ue_index.has_value() and *uectxt.nrdc_scg_du_ue_index != cu_cp_ue_index_t::invalid) {
+      cu_cp_ue_context_release_command scg_cmd{};
+      scg_cmd.ue_index             = *uectxt.nrdc_scg_du_ue_index;
+      scg_cmd.cause                = ngap_cause_radio_network_t::release_due_to_ngran_generated_reason;
+      scg_cmd.requires_rrc_message = false;
+      uectxt.nrdc_scg_du_ue_index.reset();
+      common_task_sched.schedule(launch_async([this, scg_cmd](coro_context<async_task<void>>& ctx) {
+        CORO_BEGIN(ctx);
+        if (ue_mng.find_du_ue(scg_cmd.ue_index) != nullptr) {
+          CORO_AWAIT(handle_ue_context_release_command(scg_cmd));
+        }
+        CORO_RETURN();
+      }));
+    }
+    uectxt.nrdc_scg_active = false;
+  }
+  if (iab_topo_mng != nullptr) {
+    if (auto bap = iab_topo_mng->find_bap_by_ue_index(ue_index); bap.has_value()) {
+      if (const auto* node = iab_topo_mng->find_node(*bap); node != nullptr) {
+        if (not node->scg_tnl_ipv4_addrs.empty()) {
+          remove_iab_ipsec_tunnels(node->scg_tnl_ipv4_addrs);
+        }
+        if (not node->du_index.has_value() and not node->tnl_ipv4_addrs.empty()) {
+          remove_iab_ipsec_tunnels(node->tnl_ipv4_addrs);
+        }
+      }
+    }
+  }
+
   rrc_ue_handler*                          rrc_ue_removal_handler  = nullptr;
   du_processor_ue_context_removal_handler* du_proc_removal_handler = nullptr;
   pdcp_ue_context_removal_handler*         pdcp_removal_handler    = nullptr;
@@ -2473,21 +2584,11 @@ async_task<void> cu_cp_impl::handle_ue_removal_request(cu_cp_ue_index_t ue_index
       pdcp_removal_handler    = &du_proc->get_pdcp_ue_removal_handler();
       f1ap_removal_handler    = &du_proc->get_f1ap_handler();
     } else if (iab_topo_mng != nullptr) {
-      if (auto bap = iab_topo_mng->find_bap_by_ue_index(ue_index); bap.has_value()) {
-        if (const auto* node = iab_topo_mng->find_node(*bap); node != nullptr and not node->du_index.has_value()) {
-          remove_iab_ipsec_tunnels(node->tnl_ipv4_addrs);
-        }
-      }
       if (iab_topo_mng->on_ue_removed(ue_index)) {
         schedule_iab_route_update();
       }
     }
   } else if (iab_topo_mng != nullptr) {
-    if (auto bap = iab_topo_mng->find_bap_by_ue_index(ue_index); bap.has_value()) {
-      if (const auto* node = iab_topo_mng->find_node(*bap); node != nullptr and not node->du_index.has_value()) {
-        remove_iab_ipsec_tunnels(node->tnl_ipv4_addrs);
-      }
-    }
     if (iab_topo_mng->on_ue_removed(ue_index)) {
       schedule_iab_route_update();
     }
@@ -3440,8 +3541,13 @@ void cu_cp_impl::schedule_iab_e1_up_tnl_update()
           if (node.role == iab_node_role::donor_du or not node.du_index.has_value()) {
             continue;
           }
-          const std::vector<uint32_t>& cur_ips =
+          std::vector<uint32_t> cur_ips =
               not node.f1u_tnl_ipv4_addrs.empty() ? node.f1u_tnl_ipv4_addrs : node.tnl_ipv4_addrs;
+          for (uint32_t scg_ip : node.scg_tnl_ipv4_addrs) {
+            if (std::find(cur_ips.begin(), cur_ips.end(), scg_ip) == cur_ips.end()) {
+              cur_ips.push_back(scg_ip);
+            }
+          }
           if (cur_ips.empty()) {
             continue;
           }
@@ -3907,4 +4013,772 @@ cu_cp_impl::handle_xnap_iab_transport_migration_modification_request(
     }
   }
   return launch_no_op_task(std::move(resp));
+}
+
+bool cu_cp_impl::trigger_iab_nrdc_scg_addition(cu_cp_ue_index_t                mt_ue_index,
+                                               nr_cell_global_id_t             target_pscell_cgi,
+                                               std::optional<xnc_peer_index_t> xnc_index)
+{
+  if (not cfg.iab.enabled or not cfg.iab.nrdc_enabled) {
+    return false;
+  }
+  cu_cp_ue* ue = ue_mng.find_du_ue(mt_ue_index);
+  if (ue == nullptr or ue->get_rrc_ue() == nullptr) {
+    return false;
+  }
+  if (ue->get_ue_context().nrdc_scg_active or ue->get_ue_context().nrdc_scg_in_progress) {
+    return false;
+  }
+
+  iab_nrdc_scg_params params{};
+  params.mt_ue_index           = mt_ue_index;
+  params.target_pscell_cgi     = target_pscell_cgi;
+  params.iab_cfg               = cfg.iab;
+  params.scg_donor_bap_address = cfg.iab.scg_default_bap_address;
+  if (iab_topo_mng != nullptr) {
+    params.mn_donor_bap_address = iab_topo_mng->donor_bap_address();
+    if (auto bap_opt = iab_topo_mng->find_bap_by_ue_index(mt_ue_index); bap_opt.has_value()) {
+      params.mt_bap_address = *bap_opt;
+    }
+  }
+
+  if (xnc_index.has_value()) {
+    params.sn_xnc_index = *xnc_index;
+  } else if (cu_cp_du_index_t local_du = du_db.find_du(target_pscell_cgi);
+             local_du != cu_cp_du_index_t::invalid and local_du != ue->get_du_index()) {
+    params.scg_du_index = local_du;
+    if (iab_topo_mng != nullptr) {
+      if (auto scg_bap = iab_topo_mng->find_bap_by_du_index(local_du); scg_bap.has_value()) {
+        params.scg_donor_bap_address = *scg_bap;
+      }
+    }
+  } else {
+    auto xnaps = xnap_db.get_xnaps();
+    if (not xnaps.empty()) {
+      params.sn_xnc_index = xnaps.begin()->first;
+    } else {
+      return false;
+    }
+  }
+
+  params.on_provision_scg_tnl = [this](const std::vector<uint32_t>& f1c_ips, const std::vector<uint32_t>& f1u_ips) {
+    return provision_iab_ipsec_and_notify_cu_up(f1c_ips, f1u_ips);
+  };
+  params.on_rollback_scg_tnl = [this](const std::vector<uint32_t>& f1c_ips) {
+    remove_iab_ipsec_tunnels(f1c_ips);
+  };
+  params.on_release_intra_scg_ue = [this](cu_cp_ue_index_t scg_ue_idx) {
+    cu_cp_ue_context_release_command cmd{};
+    cmd.ue_index             = scg_ue_idx;
+    cmd.cause                = ngap_cause_radio_network_t::release_due_to_ngran_generated_reason;
+    cmd.requires_rrc_message = false;
+    return launch_async([this, cmd](coro_context<async_task<void>>& ctx) {
+      CORO_BEGIN(ctx);
+      if (ue_mng.find_du_ue(cmd.ue_index) != nullptr) {
+        CORO_AWAIT(handle_ue_context_release_command(cmd));
+      }
+      CORO_RETURN();
+    });
+  };
+  params.on_routes_dirty = [this]() { schedule_iab_route_update(); };
+
+  return ue->get_task_sched().schedule_async_task(launch_async([this, params = std::move(params)](
+                                                                   coro_context<async_task<void>>& ctx) mutable {
+    CORO_BEGIN(ctx);
+    CORO_AWAIT(
+        launch_async<iab_nrdc_scg_routine>(std::move(params), ue_mng, du_db, xnap_db, iab_topo_mng.get(), logger));
+    CORO_RETURN();
+  }));
+}
+
+void cu_cp_impl::handle_scg_failure_info(cu_cp_ue_index_t ue_index, const rrc_scg_failure_info& info)
+{
+  cu_cp_ue* ue = ue_mng.find_du_ue(ue_index);
+  if (ue == nullptr) {
+    return;
+  }
+  auto& uectxt = ue->get_ue_context();
+  logger.info("ue={}: Handling UL SCGFailureInformation (fail_type='{}') — keeping MCG & IAB-DU F1 active",
+              ue_index,
+              info.fail_type);
+
+  uectxt.nrdc_scg_active = false;
+  if (iab_topo_mng != nullptr) {
+    if (auto bap_opt = iab_topo_mng->find_bap_by_ue_index(ue_index); bap_opt.has_value()) {
+      if (uectxt.nrdc_scg_parent_bap_addr != 0U) {
+        iab_topo_mng->set_bh_link_active(uectxt.nrdc_scg_parent_bap_addr, *bap_opt, false);
+      }
+      schedule_iab_route_update();
+    }
+  }
+
+  if (uectxt.nrdc_sn_xnc_index.has_value() and uectxt.nrdc_mn_xnap_ue_id.has_value() and
+      uectxt.nrdc_sn_xnap_ue_id.has_value()) {
+    if (xnap_interface* sn_xnap = xnap_db.find_xnap(*uectxt.nrdc_sn_xnc_index); sn_xnap != nullptr) {
+      xnap_scg_failure_transfer msg{};
+      msg.m_ng_ran_node_ue_xnap_id = *uectxt.nrdc_mn_xnap_ue_id;
+      msg.s_ng_ran_node_ue_xnap_id = *uectxt.nrdc_sn_xnap_ue_id;
+      sn_xnap->handle_scg_failure_transfer_required(msg);
+    }
+  }
+}
+
+void cu_cp_impl::handle_mcg_failure_info(cu_cp_ue_index_t ue_index, const rrc_mcg_failure_info& info)
+{
+  // SN path: when SN receives UL MCGFailureInformation-r16 over SRB3 for an SN SCG UE context,
+  // forward the failure container back to MN via XnAP Proc 15 RRCTransfer (sn_to_mn = true).
+  if (auto sn_map_it = sn_ue_idx_to_sn_xnap_id.find(ue_index); sn_map_it != sn_ue_idx_to_sn_xnap_id.end()) {
+    if (auto ctx_it = sn_scg_contexts.find(sn_map_it->second); ctx_it != sn_scg_contexts.end()) {
+      const auto& state = ctx_it->second;
+      if (xnap_interface* mn_xnap = xnap_db.find_xnap(state.mn_xnc_index); mn_xnap != nullptr) {
+        xnap_rrc_transfer_msg xfer{};
+        xfer.m_ng_ran_node_ue_xnap_id = state.mn_xnap_ue_id;
+        xfer.s_ng_ran_node_ue_xnap_id = state.sn_xnap_ue_id;
+        xfer.sn_to_mn                 = true;
+        xfer.rrc_container            = info.raw_failure_report.copy();
+        logger.info("SN ue={}: Forwarding UL SRB3 MCGFailureInformation-r16 to MN via XnAP Proc 15 RRCTransfer "
+                    "(mn_ue_id={} sn_ue_id={})",
+                    ue_index,
+                    state.mn_xnap_ue_id,
+                    state.sn_xnap_ue_id);
+        mn_xnap->handle_rrc_transfer_required(xfer);
+      }
+    }
+    return;
+  }
+
+  cu_cp_ue* ue = ue_mng.find_du_ue(ue_index);
+  if (ue == nullptr) {
+    return;
+  }
+  auto& uectxt = ue->get_ue_context();
+  logger.info(
+      "ue={}: Handling UL MCGFailureInformation-r16 (fail_type='{}') — rerouting to SCG & preserving IAB-DU F1",
+      ue_index,
+      info.fail_type);
+
+  if (iab_topo_mng != nullptr) {
+    if (auto bap_opt = iab_topo_mng->find_bap_by_ue_index(ue_index); bap_opt.has_value()) {
+      if (const auto* node = iab_topo_mng->find_node(*bap_opt);
+          node != nullptr and node->parent_bap_address.has_value()) {
+        iab_topo_mng->set_bh_link_active(*node->parent_bap_address, *bap_opt, false);
+      }
+      if (uectxt.nrdc_scg_parent_bap_addr != 0U) {
+        iab_topo_mng->set_bh_link_active(uectxt.nrdc_scg_parent_bap_addr, *bap_opt, true);
+      }
+      schedule_iab_route_update();
+    }
+  }
+}
+
+async_task<xnap_snode_addition_response>
+cu_cp_impl::handle_xnap_snode_addition_request(const xnap_snode_addition_request& request,
+                                               xnc_peer_index_t                   xnc_index)
+{
+  if (not cfg.iab.enabled) {
+    xnap_snode_addition_response rej{};
+    rej.success                  = false;
+    rej.m_ng_ran_node_ue_xnap_id = request.m_ng_ran_node_ue_xnap_id;
+    rej.cause                    = xnap_cause_radio_network_t::unspecified;
+    return launch_no_op_task(std::move(rej));
+  }
+
+  uint16_t    parsed_mt_bap       = 0x002U;
+  uint16_t    parsed_mn_donor_bap = 0x001U;
+  byte_buffer parsed_ue_caps;
+  if (not request.mn_to_sn_container.empty()) {
+    asn1::rrc_nr::rrc_recfg_s asn1_mn{};
+    asn1::cbit_ref            bref{request.mn_to_sn_container};
+    if (asn1::unpack(asn1_mn, bref) == asn1::OCUDUASN_SUCCESS and
+        asn1_mn.crit_exts.type().value == asn1::rrc_nr::rrc_recfg_s::crit_exts_c_::types_opts::rrc_recfg) {
+      const auto& ies = asn1_mn.crit_exts.rrc_recfg();
+      if (not ies.late_non_crit_ext.empty()) {
+        parsed_ue_caps = ies.late_non_crit_ext.copy();
+      }
+      if (ies.non_crit_ext_present and ies.non_crit_ext.non_crit_ext_present and
+          ies.non_crit_ext.non_crit_ext.non_crit_ext_present and
+          ies.non_crit_ext.non_crit_ext.non_crit_ext.non_crit_ext_present) {
+        const auto& v1610 = ies.non_crit_ext.non_crit_ext.non_crit_ext.non_crit_ext;
+        if (v1610.bap_cfg_r16_present and
+            v1610.bap_cfg_r16.type().value == asn1::setup_release_opts::setup) {
+          if (v1610.bap_cfg_r16.setup().bap_address_r16_present) {
+            parsed_mt_bap = static_cast<uint16_t>(v1610.bap_cfg_r16.setup().bap_address_r16.to_number());
+          }
+          if (v1610.bap_cfg_r16.setup().default_ul_bap_routing_id_r16_present) {
+            const uint16_t mn_bap = static_cast<uint16_t>(
+                v1610.bap_cfg_r16.setup().default_ul_bap_routing_id_r16.bap_address_r16.to_number());
+            if (mn_bap != 0U) {
+              parsed_mn_donor_bap = mn_bap;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return launch_async(
+      [this,
+       request,
+       xnc_index,
+       sn_ue_id       = next_sn_xnap_ue_id++,
+       du_idx         = cu_cp_du_index_t::invalid,
+       sn_ue_idx      = cu_cp_ue_index_t::invalid,
+       sp_cell_cgi    = nr_cell_global_id_t{},
+       donor_bap      = static_cast<uint16_t>(cfg.iab.scg_default_bap_address),
+       mn_donor_bap   = parsed_mn_donor_bap,
+       mt_bap         = parsed_mt_bap,
+       ue_caps        = std::move(parsed_ue_caps),
+       tnl_req        = f1ap_iab_tnl_address_request{},
+       tnl_resp       = f1ap_iab_tnl_address_response{},
+       bap_req         = f1ap_bap_mapping_configuration_request{},
+       bap_transit_req = f1ap_bap_mapping_configuration_request{},
+       bap_resp        = f1ap_bap_mapping_configuration_response{},
+       ue_setup_req   = f1ap_ue_context_setup_request{},
+       ue_setup_resp  = f1ap_ue_context_setup_response{},
+       scg_rrc_ctxt   = std::optional<rrc_ue_transfer_context>{},
+       target_du      = static_cast<du_processor*>(nullptr)](
+          coro_context<async_task<xnap_snode_addition_response>>& ctx) mutable {
+        CORO_BEGIN(ctx);
+
+        if (request.pcell_id.has_value()) {
+          du_idx = du_db.find_du(*request.pcell_id);
+        }
+        if (du_idx == cu_cp_du_index_t::invalid) {
+          const auto dus = du_db.get_du_processor_indexes();
+          if (not dus.empty()) {
+            du_idx = dus.front();
+          }
+        }
+        if (iab_topo_mng != nullptr) {
+          donor_bap = iab_topo_mng->find_bap_by_du_index(du_idx).value_or(iab_topo_mng->donor_bap_address());
+        }
+
+        target_du = du_db.find_du_processor(du_idx);
+        if (target_du == nullptr) {
+          xnap_snode_addition_response rej{};
+          rej.success                  = false;
+          rej.m_ng_ran_node_ue_xnap_id = request.m_ng_ran_node_ue_xnap_id;
+          rej.cause                    = xnap_cause_radio_network_t::unspecified;
+          CORO_EARLY_RETURN(rej);
+        }
+
+        // Resolve target SpCell CGI on the selected SN DU.
+        if (request.pcell_id.has_value() and target_du->has_cell(*request.pcell_id)) {
+          sp_cell_cgi = *request.pcell_id;
+        } else if (target_du->get_context() != nullptr and not target_du->get_context()->served_cells.empty()) {
+          sp_cell_cgi = target_du->get_context()->served_cells.front().cgi;
+        } else if (request.pcell_id.has_value()) {
+          sp_cell_cgi = *request.pcell_id;
+        }
+
+        // Allocate an SN CU-CP UE context for the SCG leg and initialize K_SN security.
+        sn_ue_idx = ue_mng.add_ue(du_idx);
+        if (sn_ue_idx == cu_cp_ue_index_t::invalid or ue_mng.ue_admission_limit_reached()) {
+          if (sn_ue_idx != cu_cp_ue_index_t::invalid) {
+            ue_mng.remove_ue(sn_ue_idx);
+          }
+          xnap_snode_addition_response rej{};
+          rej.success                  = false;
+          rej.m_ng_ran_node_ue_xnap_id = request.m_ng_ran_node_ue_xnap_id;
+          rej.cause                    = xnap_cause_misc_t::not_enough_user_plane_processing_res;
+          CORO_EARLY_RETURN(rej);
+        }
+
+        if (cu_cp_ue* sn_ue = ue_mng.find_ue(sn_ue_idx)) {
+          security::security_context sec_ctxt{};
+          sec_ctxt.k   = request.s_ng_ra_nnode_security_key;
+          sec_ctxt.ncc = 0;
+          for (uint16_t alg : request.supported_int_algos) {
+            if (alg < sec_ctxt.supported_int_algos.size()) {
+              sec_ctxt.supported_int_algos[alg] = true;
+            }
+          }
+          for (uint16_t alg : request.supported_enc_algos) {
+            if (alg < sec_ctxt.supported_enc_algos.size()) {
+              sec_ctxt.supported_enc_algos[alg] = true;
+            }
+          }
+          if (std::none_of(
+                  sec_ctxt.supported_int_algos.begin(), sec_ctxt.supported_int_algos.end(), [](bool v) { return v; })) {
+            sec_ctxt.supported_int_algos.fill(true);
+          }
+          if (std::none_of(
+                  sec_ctxt.supported_enc_algos.begin(), sec_ctxt.supported_enc_algos.end(), [](bool v) { return v; })) {
+            sec_ctxt.supported_enc_algos.fill(true);
+          }
+          (void)sn_ue->get_security_manager().init_handover_security_context(sec_ctxt);
+        }
+
+        tnl_req.ipv4_addresses_requested = f1ap_iab_tnl_addresses_requested{.all_traffic = 1};
+        CORO_AWAIT_VALUE(tnl_resp, target_du->get_f1ap_handler().handle_iab_tnl_address_allocation(tnl_req));
+
+        bap_req.bh_routing_info_added_list.push_back(f1ap_bh_routing_info_added_item{
+            .routing_id                     = f1ap_bap_routing_id{mt_bap, 1U},
+            .next_hop_bap_address           = mt_bap,
+            .non_f1_terminating_topology_ind = true,
+        });
+        bap_req.bap_hdr_rewriting_added_list.push_back(f1ap_bap_hdr_rewriting_added_item{
+            .ingress_routing_id              = {mt_bap, 0U},
+            .egress_routing_id               = {mt_bap, 1U},
+            .non_f1_terminating_topology_ind = true,
+        });
+        if (mn_donor_bap != 0U and mn_donor_bap != donor_bap) {
+          bap_req.bap_hdr_rewriting_added_list.push_back(f1ap_bap_hdr_rewriting_added_item{
+              .ingress_routing_id              = {mn_donor_bap, 0U},
+              .egress_routing_id               = {donor_bap, 0U},
+              .non_f1_terminating_topology_ind = true,
+          });
+          bap_req.bap_hdr_rewriting_added_list.push_back(f1ap_bap_hdr_rewriting_added_item{
+              .ingress_routing_id              = {mn_donor_bap, 1U},
+              .egress_routing_id               = {donor_bap, 1U},
+              .non_f1_terminating_topology_ind = true,
+          });
+        }
+        {
+          uint32_t transit_idx = 1U;
+          if (mn_donor_bap != 0U and mn_donor_bap != donor_bap) {
+            // Backup DL path (mt_bap, 0) -> inter_du_bap UDP to MN Donor-DU when SCG radio drops.
+            bap_req.bh_routing_info_added_list.push_back(f1ap_bh_routing_info_added_item{
+                .routing_id                     = f1ap_bap_routing_id{mt_bap, 0U},
+                .next_hop_bap_address           = mn_donor_bap,
+                .non_f1_terminating_topology_ind = true,
+            });
+            // UL paths to MN Donor-DU (mn_donor_bap, 0/1) forwarded over inter_du_bap UDP.
+            bap_req.bh_routing_info_added_list.push_back(f1ap_bh_routing_info_added_item{
+                .routing_id                     = f1ap_bap_routing_id{mn_donor_bap, 0U},
+                .next_hop_bap_address           = mn_donor_bap,
+                .non_f1_terminating_topology_ind = true,
+            });
+            bap_req.bh_routing_info_added_list.push_back(f1ap_bh_routing_info_added_item{
+                .routing_id                     = f1ap_bap_routing_id{mn_donor_bap, 1U},
+                .next_hop_bap_address           = mn_donor_bap,
+                .non_f1_terminating_topology_ind = true,
+            });
+            bap_transit_req.bap_layer_bh_rlc_map_to_add.push_back(f1ap_bap_layer_bh_rlc_ch_mapping_item{
+                .mapping_info_idx     = transit_idx++,
+                .prior_hop_bap_address = mn_donor_bap,
+                .ingress_bh_rlc_ch_id = uint16_t{1U},
+                .next_hop_bap_address = mt_bap,
+                .egress_bh_rlc_ch_id  = uint16_t{1U},
+            });
+            bap_transit_req.bap_layer_bh_rlc_map_to_add.push_back(f1ap_bap_layer_bh_rlc_ch_mapping_item{
+                .mapping_info_idx     = transit_idx++,
+                .prior_hop_bap_address = mt_bap,
+                .ingress_bh_rlc_ch_id = uint16_t{1U},
+                .next_hop_bap_address = mn_donor_bap,
+                .egress_bh_rlc_ch_id  = uint16_t{1U},
+            });
+            bap_transit_req.bap_layer_bh_rlc_map_to_add.push_back(f1ap_bap_layer_bh_rlc_ch_mapping_item{
+                .mapping_info_idx     = transit_idx++,
+                .next_hop_bap_address = mn_donor_bap,
+                .egress_bh_rlc_ch_id  = uint16_t{1U},
+            });
+          }
+          // Wildcard fallback transit mapping for DL traffic forwarded to mt_bap over SCG BH-RLC ch 1.
+          bap_transit_req.bap_layer_bh_rlc_map_to_add.push_back(f1ap_bap_layer_bh_rlc_ch_mapping_item{
+              .mapping_info_idx     = transit_idx++,
+              .next_hop_bap_address = mt_bap,
+              .egress_bh_rlc_ch_id  = uint16_t{1U},
+          });
+        }
+        if (tnl_resp.success) {
+          uint32_t map_idx = 1;
+          for (const auto& tnl : tnl_resp.allocated_tnl_addresses) {
+            f1ap_ip_to_layer2_traffic_mapping_item ip_map{};
+            ip_map.mapping_info_idx                        = map_idx++;
+            ip_map.dest_iab_tnl_address                    = tnl;
+            ip_map.bh_info.bap_routing_id                  = f1ap_bap_routing_id{mt_bap, 1U};
+            ip_map.bh_info.non_f1_terminating_topology_ind = true;
+            ip_map.bh_info.egress_bh_rlc_ch_list.push_back({mt_bap, 1U});
+            bap_req.ip_to_l2_traffic_map_to_add.push_back(std::move(ip_map));
+          }
+        }
+        target_du = du_db.find_du_processor(du_idx);
+        if (target_du != nullptr) {
+          CORO_AWAIT_VALUE(bap_resp, target_du->get_f1ap_handler().handle_bap_mapping_configuration(bap_req));
+        }
+        target_du = du_db.find_du_processor(du_idx);
+        if (target_du != nullptr and not bap_transit_req.bap_layer_bh_rlc_map_to_add.empty()) {
+          CORO_AWAIT_VALUE(bap_resp, target_du->get_f1ap_handler().handle_bap_mapping_configuration(bap_transit_req));
+        }
+
+        // Establish SN F1AP UE context on target DU to obtain real SpCellConfig/ReconfigWithSync/BWPs/RACH/SRB3/BH-RLC.
+        target_du = du_db.find_du_processor(du_idx);
+        if (target_du != nullptr) {
+          ue_setup_req                 = f1ap_ue_context_setup_request{};
+          ue_setup_req.ue_index        = sn_ue_idx;
+          ue_setup_req.sp_cell_id      = sp_cell_cgi;
+          ue_setup_req.serv_cell_idx   = 0;
+          ue_setup_req.cfg_bap_address = mt_bap;
+
+          {
+            f1ap_srb_to_setup srb3{};
+            srb3.srb_id = srb_id_t::srb3;
+            ue_setup_req.srbs_to_be_setup_list.push_back(srb3);
+
+            f1ap_bh_ch_to_setup bh_ch{};
+            bh_ch.bh_rlc_ch_id    = 1;
+            bh_ch.mode            = rlc_mode::am;
+            bh_ch.bap_ctrl_pdu_ch = true;
+            ue_setup_req.bh_chs_to_be_setup_list.push_back(bh_ch);
+          }
+
+          if (not ue_caps.empty()) {
+            ue_setup_req.cu_to_du_rrc_info.ue_cap_rat_container_list = ue_caps.copy();
+          }
+          {
+            asn1::rrc_nr::ho_prep_info_s ho_prep{};
+            auto&                        ho_ies = ho_prep.crit_exts.set_c1().set_ho_prep_info();
+            if (not ue_caps.empty()) {
+              asn1::cbit_ref cap_bref{ue_caps};
+              (void)asn1::unpack_dyn_seq_of(ho_ies.ue_cap_rat_list, cap_bref, 0, 8);
+            }
+            ue_setup_req.cu_to_du_rrc_info.ie_exts.emplace().ho_prep_info =
+                pack_into_pdu(ho_prep, "SN-SCG-HoPrepInfo");
+          }
+
+          scg_rrc_ctxt                       = rrc_ue_transfer_context{};
+          scg_rrc_ctxt->is_inter_cu_handover = true;
+          if (cu_cp_ue* sn_ue = ue_mng.find_ue(sn_ue_idx)) {
+            scg_rrc_ctxt->sec_context = sn_ue->get_security_manager().get_security_context();
+          }
+          scg_rrc_ctxt->srbs = {srb_id_t::srb1, srb_id_t::srb3};
+
+          CORO_AWAIT_VALUE(ue_setup_resp,
+                           target_du->get_f1ap_handler().handle_ue_context_setup_request(ue_setup_req, scg_rrc_ctxt));
+        }
+
+        if (not ue_setup_resp.success) {
+          logger.warning("SN rejecting SNodeAdditionRequest: DU UEContextSetupRequest failed (mn_ue_id={} du={})",
+                         request.m_ng_ran_node_ue_xnap_id,
+                         du_idx);
+          ue_mng.remove_ue(sn_ue_idx);
+          xnap_snode_addition_response rej{};
+          rej.success                  = false;
+          rej.m_ng_ran_node_ue_xnap_id = request.m_ng_ran_node_ue_xnap_id;
+          rej.cause                    = xnap_cause_radio_network_t::unspecified;
+          CORO_EARLY_RETURN(rej);
+        }
+
+        if (cu_cp_ue* sn_ue = ue_mng.find_du_ue(sn_ue_idx);
+            sn_ue != nullptr and sn_ue->get_rrc_ue() != nullptr and
+            not ue_setup_resp.du_to_cu_rrc_info.cell_group_cfg.empty()) {
+          sn_ue->get_rrc_ue()->update_cell_group_config(ue_setup_resp.du_to_cu_rrc_info.cell_group_cfg.copy());
+        }
+
+        xnap_snode_addition_response resp{};
+        resp.success                               = true;
+        resp.m_ng_ran_node_ue_xnap_id              = request.m_ng_ran_node_ue_xnap_id;
+        resp.s_ng_ran_node_ue_xnap_id              = sn_ue_id;
+        resp.available_fast_mcg_recovery_via_srb3  = request.requested_fast_mcg_recovery_via_srb3;
+
+        sn_scg_ue_state state{};
+        state.mn_xnap_ue_id    = request.m_ng_ran_node_ue_xnap_id;
+        state.sn_xnap_ue_id    = sn_ue_id;
+        state.mn_xnc_index     = xnc_index;
+        state.du_index         = du_idx;
+        state.du_ue_index      = sn_ue_idx;
+        state.mt_bap_address   = mt_bap;
+        state.donor_bap_addr   = donor_bap;
+        state.mn_donor_bap_addr = mn_donor_bap;
+
+        rrc_reconfiguration_procedure_request scg_req{};
+        asn1::rrc_nr::cell_group_cfg_s        cg{};
+        if (not ue_setup_resp.du_to_cu_rrc_info.cell_group_cfg.empty()) {
+          asn1::cbit_ref cg_bref{ue_setup_resp.du_to_cu_rrc_info.cell_group_cfg};
+          (void)asn1::unpack(cg, cg_bref);
+        }
+        cg.cell_group_id = 1;
+        // Strip DU's default MCG SRB1 RLC bearer (LCID 1); SCG carries SRB3 (LCID 3) + BH RLC channels.
+        for (auto it = cg.rlc_bearer_to_add_mod_list.begin(); it != cg.rlc_bearer_to_add_mod_list.end();) {
+          if (it->lc_ch_id == 1U) {
+            it = cg.rlc_bearer_to_add_mod_list.erase(it);
+          } else {
+            ++it;
+          }
+        }
+        if (not cg.bap_address_r16_present or not cg.bh_rlc_ch_to_add_mod_list_r16.is_present() or
+            cg.bh_rlc_ch_to_add_mod_list_r16->size() == 0) {
+          std::vector<rrc_bh_rlc_channel_cfg> bh_chs;
+          if (not cg.bh_rlc_ch_to_add_mod_list_r16.is_present() or
+              cg.bh_rlc_ch_to_add_mod_list_r16->size() == 0) {
+            rrc_bh_rlc_channel_cfg bh1{};
+            bh1.bh_rlc_channel_id = 1;
+            bh1.reestablish_rlc   = false;
+            bh_chs.push_back(bh1);
+          }
+          fill_asn1_cell_group_cfg_iab(
+              cg,
+              cg.bap_address_r16_present ? std::optional<uint16_t>{} : std::optional<uint16_t>{mt_bap},
+              bh_chs,
+              {},
+              {},
+              {});
+        }
+        cg.f1c_transfer_path_nrdc_r17_present            = true;
+        cg.f1c_transfer_path_nrdc_r17.value              = asn1::rrc_nr::cell_group_cfg_s::f1c_transfer_path_nrdc_r17_opts::both;
+        scg_req.non_crit_ext.emplace().master_cell_group = pack_into_pdu(cg, "CellGroupConfig-SN-SCG");
+
+        if (request.requested_fast_mcg_recovery_via_srb3) {
+          rrc_radio_bearer_config srb3_rbc{};
+          srb3_rbc.srb3_to_release_present = false;
+          rrc_srb_to_add_mod srb3_item{};
+          srb3_item.srb_id = srb_id_t::srb3;
+          srb3_rbc.srb_to_add_mod_list.emplace(srb_id_t::srb3, srb3_item);
+          if (cu_cp_ue* sn_ue = ue_mng.find_ue(sn_ue_idx)) {
+            const auto& algos = sn_ue->get_security_manager().get_security_context().sel_algos;
+            if (algos.algos_selected) {
+              rrc_security_config sc{};
+              sc.security_algorithm_cfg = rrc_security_algorithm_config{algos.cipher_algo, algos.integ_algo};
+              sc.key_to_use             = "secondary";
+              srb3_rbc.security_cfg     = std::move(sc);
+            }
+          }
+          scg_req.radio_bearer_cfg = std::move(srb3_rbc);
+        }
+
+        rrc_bap_config bap_cfg{};
+        bap_cfg.bap_address               = mt_bap;
+        bap_cfg.default_ul_bap_routing_id = rrc_bap_routing_id{donor_bap, 1U};
+        bap_cfg.default_ul_bh_rlc_channel = 1;
+        bap_cfg.flow_ctrl_feedback_type   = rrc_bap_config::flow_ctrl_feedback_type_t::per_bh_rlc_ch;
+        scg_req.bap_cfg_r16               = bap_cfg;
+
+        rrc_iab_ip_addr_cfg_list ip_list{};
+        // Reserve idx 1..2 for MCG (f1_c / f1_u); SCG IPs start at idx 3.
+        uint8_t idx = 3;
+        for (const auto& tnl : tnl_resp.allocated_tnl_addresses) {
+          if (tnl.type == f1ap_iab_tnl_address::addr_type::ipv4) {
+            state.allocated_ips.push_back(iab_topology_manager::ipv4_bytes_to_u32(tnl.ipv4_addr));
+            if (idx <= 32U) {
+              rrc_iab_ip_addr_cfg item{};
+              item.ip_address_idx       = idx++;
+              item.usage                = rrc_iab_ip_addr_cfg::ip_usage_t::f1_c;
+              item.donor_du_bap_address = donor_bap;
+              item.ipv4_address         = tnl.ipv4_addr;
+              ip_list.to_add_mod_list.push_back(item);
+            }
+          }
+        }
+        if (not ip_list.to_add_mod_list.empty()) {
+          scg_req.iab_ip_addr_cfg_list_r16 = std::move(ip_list);
+        }
+        asn1::rrc_nr::rrc_recfg_s asn1_recfg{};
+        fill_asn1_rrc_reconfiguration_msg(asn1_recfg, 0U, scg_req);
+        resp.sn_to_mn_container = pack_into_pdu(asn1_recfg, "SN-to-MN-NR-SCG-RRCReconfiguration");
+
+        for (const auto& psi : request.pdu_sessions_to_be_added) {
+          resp.admitted_pdu_session_ids.push_back(psi.pdu_session_id);
+        }
+
+        sn_scg_contexts.emplace(sn_ue_id, std::move(state));
+        sn_ue_idx_to_sn_xnap_id.emplace(sn_ue_idx, sn_ue_id);
+        logger.info("SN admitted SNodeAdditionRequest (mn_ue_id={} sn_ue_id={} sn_ue_idx={} mt_bap=0x{:03x} "
+                    "donor_bap=0x{:03x})",
+                    request.m_ng_ran_node_ue_xnap_id,
+                    sn_ue_id,
+                    sn_ue_idx,
+                    mt_bap,
+                    donor_bap);
+        CORO_RETURN(resp);
+      });
+}
+
+void cu_cp_impl::handle_xnap_snode_reconfig_complete_received(const xnap_snode_reconfig_complete& msg)
+{
+  auto it = sn_scg_contexts.find(msg.s_ng_ran_node_ue_xnap_id);
+  if (it != sn_scg_contexts.end()) {
+    it->second.reconfig_complete = msg.cfg_successfully_applied;
+    logger.info("SN received SNodeReconfigurationComplete (mn_ue_id={} sn_ue_id={} applied={} resp_bytes={})",
+                msg.m_ng_ran_node_ue_xnap_id,
+                msg.s_ng_ran_node_ue_xnap_id,
+                msg.cfg_successfully_applied,
+                msg.mn_to_sn_container.length());
+
+    if (msg.cfg_successfully_applied and it->second.du_ue_index != cu_cp_ue_index_t::invalid) {
+      du_processor* target_du = du_db.find_du_processor(it->second.du_index);
+      cu_cp_ue*     sn_ue     = ue_mng.find_ue(it->second.du_ue_index);
+      if (target_du != nullptr and sn_ue != nullptr) {
+        f1ap_ue_context_modification_request mod_req{};
+        mod_req.ue_index               = it->second.du_ue_index;
+        mod_req.rrc_recfg_complete_ind = f1ap_rrc_recfg_complete_ind::true_value;
+        sn_ue->get_task_sched().schedule_async_task(launch_async(
+            [target_du, mod_req = std::move(mod_req)](coro_context<async_task<void>>& ctx) mutable {
+              CORO_BEGIN(ctx);
+              CORO_AWAIT(target_du->get_f1ap_handler().handle_ue_context_modification_request(mod_req));
+              CORO_RETURN();
+            }));
+      }
+    }
+  }
+}
+
+async_task<void> cu_cp_impl::cleanup_sn_scg_state_async(sn_scg_ue_state state)
+{
+  return launch_async([this,
+                       state          = std::move(state),
+                       target_du      = static_cast<du_processor*>(nullptr),
+                       cmd            = cu_cp_ue_context_release_command{},
+                       bap_rem        = f1ap_bap_mapping_configuration_request{},
+                       bap_rem_resp   = f1ap_bap_mapping_configuration_response{},
+                       tnl_rem_req    = f1ap_iab_tnl_address_request{},
+                       tnl_rem_resp   = f1ap_iab_tnl_address_response{}](coro_context<async_task<void>>& ctx) mutable {
+    CORO_BEGIN(ctx);
+
+    if (state.du_ue_index != cu_cp_ue_index_t::invalid and ue_mng.find_du_ue(state.du_ue_index) != nullptr) {
+      cmd.ue_index             = state.du_ue_index;
+      cmd.cause                = ngap_cause_radio_network_t::release_due_to_ngran_generated_reason;
+      cmd.requires_rrc_message = false;
+      CORO_AWAIT(handle_ue_context_release_command(cmd));
+    }
+
+    target_du = du_db.find_du_processor(state.du_index);
+    if (target_du != nullptr) {
+      bap_rem.bh_routing_info_removed_list.push_back(f1ap_bap_routing_id{state.mt_bap_address, 1U});
+      bap_rem.bap_hdr_rewriting_removed_list.push_back(f1ap_bap_routing_id{state.mt_bap_address, 0U});
+      if (state.mn_donor_bap_addr != 0U and state.mn_donor_bap_addr != state.donor_bap_addr) {
+        bap_rem.bh_routing_info_removed_list.push_back(f1ap_bap_routing_id{state.mt_bap_address, 0U});
+        bap_rem.bh_routing_info_removed_list.push_back(f1ap_bap_routing_id{state.mn_donor_bap_addr, 0U});
+        bap_rem.bh_routing_info_removed_list.push_back(f1ap_bap_routing_id{state.mn_donor_bap_addr, 1U});
+        bap_rem.bap_hdr_rewriting_removed_list.push_back(f1ap_bap_routing_id{state.mn_donor_bap_addr, 0U});
+        bap_rem.bap_hdr_rewriting_removed_list.push_back(f1ap_bap_routing_id{state.mn_donor_bap_addr, 1U});
+      }
+      CORO_AWAIT_VALUE(bap_rem_resp, target_du->get_f1ap_handler().handle_bap_mapping_configuration(bap_rem));
+
+      target_du = du_db.find_du_processor(state.du_index);
+      if (target_du != nullptr and not state.allocated_ips.empty()) {
+        for (uint32_t ip_u32 : state.allocated_ips) {
+          f1ap_iab_tnl_address addr{};
+          addr.type      = f1ap_iab_tnl_address::addr_type::ipv4;
+          addr.ipv4_addr = iab_topology_manager::u32_to_ipv4_bytes(ip_u32);
+          tnl_rem_req.tnl_addresses_to_remove.push_back(addr);
+        }
+        CORO_AWAIT_VALUE(tnl_rem_resp, target_du->get_f1ap_handler().handle_iab_tnl_address_allocation(tnl_rem_req));
+      }
+    }
+
+    CORO_RETURN();
+  });
+}
+
+void cu_cp_impl::cleanup_sn_scg_du_resources(const sn_scg_ue_state& state)
+{
+  common_task_sched.schedule(cleanup_sn_scg_state_async(state));
+}
+
+async_task<xnap_snode_modification_response>
+cu_cp_impl::handle_xnap_snode_modification_request(const xnap_snode_modification_request& request)
+{
+  xnap_snode_modification_response resp{};
+  auto                             it = sn_scg_contexts.find(request.s_ng_ran_node_ue_xnap_id);
+  resp.m_ng_ran_node_ue_xnap_id       = request.m_ng_ran_node_ue_xnap_id;
+  resp.s_ng_ran_node_ue_xnap_id       = request.s_ng_ran_node_ue_xnap_id;
+  if (it == sn_scg_contexts.end()) {
+    resp.success = false;
+    resp.cause   = xnap_cause_radio_network_t::unknown_old_ng_ran_node_ue_xn_ap_id;
+    return launch_no_op_task(std::move(resp));
+  }
+
+  auto& state = it->second;
+  if (request.s_ng_ra_nnode_security_key.has_value() and state.du_ue_index != cu_cp_ue_index_t::invalid) {
+    if (cu_cp_ue* sn_ue = ue_mng.find_ue(state.du_ue_index)) {
+      security::security_context sec_ctxt = sn_ue->get_security_manager().get_security_context();
+      sec_ctxt.k                          = *request.s_ng_ra_nnode_security_key;
+      (void)sn_ue->get_security_manager().init_handover_security_context(sec_ctxt);
+    }
+  }
+  if (request.iab_authorization_status.has_value() and not *request.iab_authorization_status) {
+    sn_scg_ue_state dead_state = std::move(state);
+    if (dead_state.du_ue_index != cu_cp_ue_index_t::invalid) {
+      sn_ue_idx_to_sn_xnap_id.erase(dead_state.du_ue_index);
+    }
+    sn_scg_contexts.erase(it);
+    resp.success = true;
+    return launch_async([this, dead_state = std::move(dead_state), resp = std::move(resp)](
+                            coro_context<async_task<xnap_snode_modification_response>>& ctx) mutable {
+      CORO_BEGIN(ctx);
+      CORO_AWAIT(cleanup_sn_scg_state_async(std::move(dead_state)));
+      CORO_RETURN(std::move(resp));
+    });
+  }
+
+  resp.success = true;
+  return launch_no_op_task(std::move(resp));
+}
+
+async_task<xnap_snode_release_response>
+cu_cp_impl::handle_xnap_snode_release_request(const xnap_snode_release_request& request)
+{
+  xnap_snode_release_response resp{};
+  resp.m_ng_ran_node_ue_xnap_id = request.m_ng_ran_node_ue_xnap_id;
+  resp.s_ng_ran_node_ue_xnap_id = request.s_ng_ran_node_ue_xnap_id;
+  const uint64_t sn_id          = request.s_ng_ran_node_ue_xnap_id.value_or(0U);
+  auto           it             = sn_scg_contexts.find(sn_id);
+  if (it == sn_scg_contexts.end()) {
+    resp.success = false;
+    resp.cause   = xnap_cause_radio_network_t::unknown_old_ng_ran_node_ue_xn_ap_id;
+    return launch_no_op_task(std::move(resp));
+  }
+  sn_scg_ue_state state = std::move(it->second);
+  if (state.du_ue_index != cu_cp_ue_index_t::invalid) {
+    sn_ue_idx_to_sn_xnap_id.erase(state.du_ue_index);
+  }
+  sn_scg_contexts.erase(it);
+  resp.success = true;
+  logger.info("SN releasing S-Node SCG context + ip_scg + BAP routes (mn_ue_id={} sn_ue_id={} sn_ue_idx={})",
+              request.m_ng_ran_node_ue_xnap_id,
+              sn_id,
+              state.du_ue_index);
+
+  return launch_async([this, state = std::move(state), resp = std::move(resp)](
+                          coro_context<async_task<xnap_snode_release_response>>& ctx) mutable {
+    CORO_BEGIN(ctx);
+    CORO_AWAIT(cleanup_sn_scg_state_async(std::move(state)));
+    CORO_RETURN(std::move(resp));
+  });
+}
+
+void cu_cp_impl::handle_xnap_rrc_transfer_received(const xnap_rrc_transfer_msg& msg)
+{
+  logger.info("Received XnAP Proc 15 RRCTransfer (mn_ue_id={} sn_ue_id={} sn_to_mn={} len={})",
+              msg.m_ng_ran_node_ue_xnap_id,
+              msg.s_ng_ran_node_ue_xnap_id,
+              msg.sn_to_mn,
+              msg.rrc_container.length());
+  if (msg.sn_to_mn and not msg.rrc_container.empty()) {
+    const cu_cp_ue_index_t ue_idx = uint_to_ue_index(msg.m_ng_ran_node_ue_xnap_id);
+    if (ue_mng.find_du_ue(ue_idx) != nullptr) {
+      rrc_mcg_failure_info info{};
+      info.fail_type          = "bh-rlf-r16";
+      info.raw_failure_report = msg.rrc_container.copy();
+      handle_mcg_failure_info(ue_idx, info);
+    }
+  }
+}
+
+void cu_cp_impl::handle_xnap_scg_failure_info_report_received(const xnap_scg_failure_info_report& msg)
+{
+  const cu_cp_ue_index_t ue_idx = uint_to_ue_index(msg.m_ng_ran_node_ue_xnap_id);
+  if (ue_mng.find_du_ue(ue_idx) != nullptr) {
+    rrc_scg_failure_info info{};
+    info.fail_type          = "scg-failure-report";
+    info.raw_failure_report = msg.scg_fail_report_container.copy();
+    handle_scg_failure_info(ue_idx, info);
+  }
+}
+
+void cu_cp_impl::handle_xnap_scg_failure_transfer_received(const xnap_scg_failure_transfer& msg)
+{
+  logger.info("SN received XnAP Proc 42 ScgFailureTransfer (mn_ue_id={} sn_ue_id={})",
+              msg.m_ng_ran_node_ue_xnap_id,
+              msg.s_ng_ran_node_ue_xnap_id);
+  auto it = sn_scg_contexts.find(msg.s_ng_ran_node_ue_xnap_id);
+  if (it != sn_scg_contexts.end()) {
+    sn_scg_ue_state state = std::move(it->second);
+    if (state.du_ue_index != cu_cp_ue_index_t::invalid) {
+      sn_ue_idx_to_sn_xnap_id.erase(state.du_ue_index);
+    }
+    sn_scg_contexts.erase(it);
+    cleanup_sn_scg_du_resources(state);
+  }
 }

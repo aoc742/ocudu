@@ -50,6 +50,17 @@ struct cu_cp_ue_context {
   /// Retained XNAP UE IDs for inter-donor mIAB transport migration (TS 38.401 §8.16).
   std::optional<uint64_t>           miab_f1_term_xnap_id;
   std::optional<uint64_t>           miab_non_f1_term_xnap_id;
+  /// Rel-16/17/18 NR-DC dual-parent SCG state for IAB-MT.
+  bool                            nrdc_scg_active          = false;
+  bool                            nrdc_scg_in_progress     = false;
+  uint32_t                        nrdc_sk_counter          = 0;
+  std::optional<xnc_peer_index_t> nrdc_sn_xnc_index;
+  std::optional<uint64_t>         nrdc_mn_xnap_ue_id;
+  std::optional<uint64_t>         nrdc_sn_xnap_ue_id;
+  std::optional<cu_cp_du_index_t> nrdc_scg_du_index;
+  std::optional<cu_cp_ue_index_t> nrdc_scg_du_ue_index;
+  uint16_t                        nrdc_scg_parent_bap_addr = 0;
+  std::vector<uint32_t>           nrdc_scg_tnl_ips;
 };
 
 /// Holds the CU-CP UE handover context.

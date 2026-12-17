@@ -41,7 +41,8 @@ struct iab_du_route_diff {
   {
     return bap_map_req.bh_routing_info_added_list.empty() and bap_map_req.bh_routing_info_removed_list.empty() and
            bap_map_req.ip_to_l2_traffic_map_to_add.empty() and bap_map_req.ip_to_l2_traffic_map_to_rem.empty() and
-           bap_map_req.bap_layer_bh_rlc_map_to_add.empty() and bap_map_req.bap_layer_bh_rlc_map_to_rem.empty();
+           bap_map_req.bap_layer_bh_rlc_map_to_add.empty() and bap_map_req.bap_layer_bh_rlc_map_to_rem.empty() and
+           bap_map_req.bap_hdr_rewriting_added_list.empty() and bap_map_req.bap_hdr_rewriting_removed_list.empty();
   }
 };
 

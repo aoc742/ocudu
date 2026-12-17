@@ -919,6 +919,19 @@ static bool validate_cu_cp_iab_appconfig(const cu_cp_unit_iab_config& config)
     }
   }
 
+  if (config.nrdc_enabled) {
+    if (config.scg_default_bap_address < 1U || config.scg_default_bap_address > 1023U) {
+      fmt::print("Invalid cu_cp.iab.scg_default_bap_address={}. Expected value in [1..1023].\n",
+                 config.scg_default_bap_address);
+      return false;
+    }
+    if (config.scg_tnl_ip_prefix.empty() || config.scg_tnl_ip_prefix.back() != '.') {
+      fmt::print("Invalid cu_cp.iab.scg_tnl_ip_prefix='{}'. Expected dotted IPv4 prefix (e.g. 10.53.4.).\n",
+                 config.scg_tnl_ip_prefix);
+      return false;
+    }
+  }
+
   return true;
 }
 

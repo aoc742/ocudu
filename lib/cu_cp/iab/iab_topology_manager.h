@@ -33,8 +33,11 @@ struct iab_node_record {
   std::optional<cu_cp_ue_index_t> mt_ue_index;     // Set for child IAB-MT/mIAB-MT
   std::optional<uint16_t>         parent_bap_address;
   std::optional<cu_cp_du_index_t> parent_du_index;
+  std::optional<uint16_t>         scg_parent_bap_address;
+  std::optional<cu_cp_du_index_t> scg_parent_du_index;
   std::vector<uint32_t>           tnl_ipv4_addrs;     // Host uint32_t order
   std::vector<uint32_t>           f1u_tnl_ipv4_addrs; // Host uint32_t order
+  std::vector<uint32_t>           scg_tnl_ipv4_addrs; // Secondary SCG TNL IPv4 (10.53.4.y)
   bool                            bap_mapping_capable = false; // True when DU advertised bap_address in F1SetupRequest
   bool                            is_integrated       = false;
 };
@@ -47,8 +50,9 @@ struct iab_bh_link {
   cu_cp_ue_index_t      child_mt_ue_index = cu_cp_ue_index_t::invalid;
   uint16_t              default_bh_rlc_ch = 1;
   std::vector<uint16_t> active_bh_rlc_chs;
-  uint32_t              metric = 1; // hop cost >= 1
-  bool                  active = true;
+  uint32_t              metric      = 1; // hop cost >= 1
+  bool                  active      = true;
+  bool                  is_scg_link = false;
 };
 
 /// Result of binding an incoming child IAB-DU F1SetupRequest to an integrated child IAB-MT.
@@ -71,6 +75,7 @@ struct iab_node_routing_plan {
   std::vector<f1ap_ip_to_layer2_traffic_mapping_item> ip_to_l2_traffic_map;
   std::vector<f1ap_bap_layer_bh_rlc_ch_mapping_item>  bap_layer_bh_rlc_map;
   std::vector<f1ap_ul_bh_non_up_traffic_map_item>     ul_bh_non_up_traffic_map;
+  std::vector<f1ap_bap_hdr_rewriting_added_item>      bap_hdr_rewriting_list;
 };
 
 /// Immutable topology snapshot passed to iab_route_calculator.
@@ -78,6 +83,8 @@ struct iab_topology_snapshot {
   uint16_t                     donor_bap_address = 0x001;
   std::vector<iab_node_record> nodes;
   std::vector<iab_bh_link>     active_links;
+  bool                         nrdc_enabled = false;
+  std::vector<uint8_t>         scg_dscp_list;
 };
 
 /// Manages the CU-CP-wide multi-hop IAB/mIAB topology graph, global 10-bit BAP address pool,
@@ -143,6 +150,20 @@ public:
   /// Adds or updates an additional BH link (e.g. dual-parent / diamond topology). Returns true if topology changed.
   bool add_or_update_bh_link(const iab_bh_link& link);
 
+  /// Configures NR-DC dual-parent steering policy (DSCP list -> SCG path_id = 1).
+  void configure_nrdc(bool enabled, std::vector<uint8_t> dscp_list);
+
+  /// Registers or updates a simultaneous NR-DC SCG parent link for an integrated child IAB node.
+  bool register_iab_scg_link(uint16_t             child_bap_addr,
+                             uint16_t             scg_parent_bap_addr,
+                             cu_cp_du_index_t     scg_parent_du_idx,
+                             span<const uint32_t> scg_tnl_ips,
+                             uint16_t             default_bh_rlc_ch = 1,
+                             uint32_t             link_metric       = 2);
+
+  /// Clears or deactivates the NR-DC SCG parent link for a child IAB node.
+  bool clear_iab_scg_link(uint16_t child_bap_addr);
+
   /// Marks an existing BH link active or inactive (e.g. BH RLF / link-down rerouting). Returns true if changed.
   bool set_bh_link_active(uint16_t parent_bap_addr, uint16_t child_bap_addr, bool active);
 
@@ -195,6 +216,8 @@ private:
   uint16_t                donor_bap_addr = 0x001;
   std::string             f1_ip_pool_prefix;
   ocudulog::basic_logger& logger;
+  bool                    nrdc_enabled_cfg = false;
+  std::vector<uint8_t>    scg_dscp_cfg{46, 34, 26};
 
   uint16_t                                       next_bap_cursor = 2;
   std::map<uint16_t, iab_node_record>            nodes;

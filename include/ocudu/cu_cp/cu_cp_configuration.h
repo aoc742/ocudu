@@ -60,6 +60,12 @@ struct cu_cp_iab_config {
   std::string ipsec_cu_up_addr    = "10.53.2.11";
   uint32_t    ipsec_spi_base      = 0x10000u;
   bool        ipsec_dry_run       = false;
+
+  /// Rel-16/17/18 NR-DC dual-parent IAB-MT backhaul redundancy parameters.
+  bool                  nrdc_enabled            = false;
+  std::vector<uint8_t>  scg_dscp_list           = {46, 34, 26};
+  uint16_t              scg_default_bap_address = 0x00a;
+  std::string           scg_tnl_ip_prefix       = "10.53.4.";
 };
 
 /// Parameters of the CU-CP that will report to the 5G core.

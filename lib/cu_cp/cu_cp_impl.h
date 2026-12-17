@@ -20,6 +20,7 @@
 #include "metrics_handler/metrics_handler_impl.h"
 #include "ngap_repository.h"
 #include "routines/iab/iab_miab_migration_routine.h"
+#include "routines/iab/iab_nrdc_scg_routine.h"
 #include "routines/mobility/inter_cu_handover_target_routine.h"
 #include "ue_manager/ue_manager_impl.h"
 #include "xnap_repository.h"
@@ -108,6 +109,13 @@ public:
   void                                    handle_location_measurement_indication(cu_cp_ue_index_t ue_index) override;
   void handle_iab_other_info_received(cu_cp_ue_index_t ue_index, const rrc_iab_other_info& info) override;
   void on_iab_reestablishment_complete(cu_cp_ue_index_t ue_index) override;
+  void handle_scg_failure_info(cu_cp_ue_index_t ue_index, const rrc_scg_failure_info& info) override;
+  void handle_mcg_failure_info(cu_cp_ue_index_t ue_index, const rrc_mcg_failure_info& info) override;
+
+  /// \brief Triggers MN-initiated NR-DC dual-parent SCG addition for an integrated IAB-MT.
+  bool trigger_iab_nrdc_scg_addition(cu_cp_ue_index_t                mt_ue_index,
+                                     nr_cell_global_id_t             target_pscell_cgi,
+                                     std::optional<xnc_peer_index_t> xnc_index = std::nullopt);
 
   // cu_cp_ue_context_manipulation_handler.
   void             handle_handover_reconfiguration_sent(const cu_cp_intra_cu_handover_target_request& request) override;
@@ -189,6 +197,18 @@ public:
 
   async_task<xnap_iab_resource_coordination_response>
   handle_xnap_iab_resource_coordination_request(const xnap_iab_resource_coordination_request& request) override;
+
+  async_task<xnap_snode_addition_response>
+  handle_xnap_snode_addition_request(const xnap_snode_addition_request& request,
+                                     xnc_peer_index_t                   xnc_index = xnc_peer_index_t::invalid) override;
+  void handle_xnap_snode_reconfig_complete_received(const xnap_snode_reconfig_complete& msg) override;
+  async_task<xnap_snode_modification_response>
+  handle_xnap_snode_modification_request(const xnap_snode_modification_request& request) override;
+  async_task<xnap_snode_release_response>
+       handle_xnap_snode_release_request(const xnap_snode_release_request& request) override;
+  void handle_xnap_rrc_transfer_received(const xnap_rrc_transfer_msg& msg) override;
+  void handle_xnap_scg_failure_info_report_received(const xnap_scg_failure_info_report& msg) override;
+  void handle_xnap_scg_failure_transfer_received(const xnap_scg_failure_transfer& msg) override;
 
   // cu_cp_nrppa_handler.
   nrppa_cu_cp_ue_notifier* handle_new_nrppa_ue(cu_cp_ue_index_t ue_index) override;
@@ -422,6 +442,24 @@ private:
   std::vector<uint32_t>                               active_iab_f1c_ipsec_ips;
   bool                                                pending_iab_e1_sync        = false;
   std::unordered_map<uint16_t, std::vector<uint32_t>> iab_e1_synced_tnl_ips;
+
+  struct sn_scg_ue_state {
+    uint64_t                    mn_xnap_ue_id    = 0;
+    uint64_t                    sn_xnap_ue_id    = 0;
+    xnc_peer_index_t            mn_xnc_index     = xnc_peer_index_t::invalid;
+    cu_cp_du_index_t            du_index         = cu_cp_du_index_t::invalid;
+    cu_cp_ue_index_t            du_ue_index      = cu_cp_ue_index_t::invalid;
+    uint16_t                    mt_bap_address   = 0;
+    uint16_t                    donor_bap_addr   = 0x00a;
+    uint16_t                    mn_donor_bap_addr = 0x001;
+    std::vector<uint32_t>       allocated_ips;
+    bool                        reconfig_complete = false;
+  };
+  void cleanup_sn_scg_du_resources(const sn_scg_ue_state& state);
+  async_task<void> cleanup_sn_scg_state_async(sn_scg_ue_state state);
+  uint64_t                                      next_sn_xnap_ue_id = 1;
+  std::unordered_map<uint64_t, sn_scg_ue_state> sn_scg_contexts;
+  std::unordered_map<cu_cp_ue_index_t, uint64_t> sn_ue_idx_to_sn_xnap_id;
 
   // DU connections being managed by the CU-CP.
   du_processor_repository du_db;

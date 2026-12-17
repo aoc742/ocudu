@@ -61,6 +61,7 @@ set(SOURCES
         routines/ue_amf_context_release_request_routine.cpp
         routines/iab/iab_integration_routine.cpp
         routines/iab/iab_miab_migration_routine.cpp
+        routines/iab/iab_nrdc_scg_routine.cpp
         routines/iab/iab_route_update_routine.cpp
         routines/iab/iab_stage1_config_routine.cpp
         routines/mobility/mobility_helpers.cpp

@@ -400,8 +400,11 @@ du_setup_result du_processor_impl::handle_du_setup_request(const du_setup_reques
       }
     } else {
       const uint16_t default_donor_bap = iab_topo_mng->donor_bap_address();
+      const uint16_t scg_donor_bap     = static_cast<uint16_t>(cfg.iab.scg_default_bap_address & 0x3ffU);
       const bool     is_explicit_donor =
-          request.bap_address.has_value() and ((*request.bap_address & 0x3ffU) == default_donor_bap);
+          request.bap_address.has_value() and
+          (((*request.bap_address & 0x3ffU) == default_donor_bap) or
+           (cfg.iab.nrdc_enabled and scg_donor_bap != 0U and (*request.bap_address & 0x3ffU) == scg_donor_bap));
       const bool is_first_untagged_donor =
           not request.bap_address.has_value() and not iab_topo_mng->has_donor_du();
       if (is_explicit_donor or is_first_untagged_donor) {
@@ -844,7 +847,8 @@ du_processor_impl::handle_ue_rrc_context_creation_request(const ue_rrc_context_c
       .ue_index           = ue->get_ue_index(),
       .f1ap_srb0_notifier = &f1ap_rrc_ccch_adapters.at(ue->get_ue_index()),
       .f1ap_srb1_notifier = &f1ap_pdcp_dcch_adapters.at(ue->get_ue_index()).get_srb1_notifier(),
-      .f1ap_srb2_notifier = &f1ap_pdcp_dcch_adapters.at(ue->get_ue_index()).get_srb2_notifier()};
+      .f1ap_srb2_notifier = &f1ap_pdcp_dcch_adapters.at(ue->get_ue_index()).get_srb2_notifier(),
+      .f1ap_srb3_notifier = &f1ap_pdcp_dcch_adapters.at(ue->get_ue_index()).get_srb3_notifier()};
 }
 
 void du_processor_impl::handle_du_initiated_ue_context_release_request(const f1ap_ue_context_release_request& request)
@@ -859,14 +863,16 @@ void du_processor_impl::handle_du_initiated_ue_context_release_request(const f1a
 
   logger.debug("ue={}: Handling DU initiated UE context release request. Cause: {}", request.ue_index, request.cause);
 
-  // The DU requested a UE release, so we cancel all ongoing RRC transactions for the UE. This is a UE-specific
-  // abnormal failure.
+  // The DU requested a UE release, so we cancel all ongoing RRC transactions for the UE (unless an NR-DC IAB-MT
+  // still has an active SCG leg, in which case CU-CP preserves the UE and child IAB-DU F1).
   auto* rrc_ue = ue->get_rrc_ue();
   if (!rrc_ue) {
     logger.warning("ue={}: Dropping DU initiated UE context release request. RRC UE does not exist", request.ue_index);
     return;
   }
-  rrc_ue->cancel_all_transactions(protocol_transaction_failure::abnormal);
+  if (not (ue->get_ue_context().is_iab_node and ue->get_ue_context().nrdc_scg_active)) {
+    rrc_ue->cancel_all_transactions(protocol_transaction_failure::abnormal);
+  }
 
   // Schedule on UE task scheduler.
   ue->get_task_sched().schedule_async_task(

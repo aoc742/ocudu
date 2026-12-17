@@ -343,11 +343,17 @@ bool iab_topology_manager::register_donor_du(cu_cp_du_index_t     du_idx,
                                              bool                 bap_mapping_capable)
 {
   const uint16_t effective_bap = static_cast<uint16_t>(bap_addr & 0x3ffU);
-  const uint16_t final_bap     = (effective_bap != 0U) ? effective_bap : donor_bap_addr;
+  uint16_t       final_bap     = (effective_bap != 0U) ? effective_bap : donor_bap_addr;
   if (final_bap != donor_bap_addr) {
-    nodes.erase(donor_bap_addr);
-    committed_du_plans.erase(donor_bap_addr);
-    donor_bap_addr = final_bap;
+    auto existing_donor = nodes.find(donor_bap_addr);
+    const bool primary_occupied_by_other_du =
+        existing_donor != nodes.end() and existing_donor->second.du_index.has_value() and
+        *existing_donor->second.du_index != du_idx;
+    if (not primary_occupied_by_other_du) {
+      nodes.erase(donor_bap_addr);
+      committed_du_plans.erase(donor_bap_addr);
+      donor_bap_addr = final_bap;
+    }
   }
 
   iab_node_record& rec    = nodes[final_bap];
@@ -366,6 +372,19 @@ bool iab_topology_manager::register_donor_du(cu_cp_du_index_t     du_idx,
   }
   for (uint32_t ip : rec.tnl_ipv4_addrs) {
     allocated_ipv4_u32s.insert(ip);
+  }
+
+  // If a secondary Donor-DU joined an intra-donor topology, add a wired Donor-DU transit edge between them.
+  if (final_bap != donor_bap_addr and has_donor_du()) {
+    iab_bh_link transit_link;
+    transit_link.parent_bap_addr   = donor_bap_addr;
+    transit_link.child_bap_addr    = final_bap;
+    transit_link.parent_du_index   = nodes.at(donor_bap_addr).du_index.value_or(cu_cp_du_index_t::invalid);
+    transit_link.default_bh_rlc_ch = 1;
+    transit_link.active_bh_rlc_chs = {1};
+    transit_link.metric            = 1;
+    transit_link.active            = true;
+    add_or_update_bh_link(transit_link);
   }
 
   logger.info("Registered Donor-DU (du_index={} gnb_du_id={} bap=0x{:03x} bap_mapping_capable={})",
@@ -578,6 +597,100 @@ bool iab_topology_manager::add_or_update_bh_link(const iab_bh_link& link)
     added.active_bh_rlc_chs.push_back(added.default_bh_rlc_ch);
   }
   links.push_back(std::move(added));
+  return true;
+}
+
+void iab_topology_manager::configure_nrdc(bool enabled, std::vector<uint8_t> dscp_list)
+{
+  nrdc_enabled_cfg = enabled;
+  scg_dscp_cfg     = std::move(dscp_list);
+}
+
+bool iab_topology_manager::register_iab_scg_link(uint16_t             child_bap_addr,
+                                                 uint16_t             scg_parent_bap_addr,
+                                                 cu_cp_du_index_t     scg_parent_du_idx,
+                                                 span<const uint32_t> scg_tnl_ips,
+                                                 uint16_t             default_bh_rlc_ch,
+                                                 uint32_t             link_metric)
+{
+  const uint16_t clean_child  = static_cast<uint16_t>(child_bap_addr & 0x3ffU);
+  const uint16_t clean_parent = static_cast<uint16_t>(scg_parent_bap_addr & 0x3ffU);
+  if (clean_child == 0U or clean_parent == 0U or clean_child == clean_parent) {
+    return false;
+  }
+  auto it = nodes.find(clean_child);
+  if (it == nodes.end()) {
+    return false;
+  }
+  it->second.scg_parent_bap_address = clean_parent;
+  if (scg_parent_du_idx != cu_cp_du_index_t::invalid) {
+    it->second.scg_parent_du_index = scg_parent_du_idx;
+  }
+  for (uint32_t ip : scg_tnl_ips) {
+    if (std::find(it->second.scg_tnl_ipv4_addrs.begin(), it->second.scg_tnl_ipv4_addrs.end(), ip) ==
+        it->second.scg_tnl_ipv4_addrs.end()) {
+      it->second.scg_tnl_ipv4_addrs.push_back(ip);
+    }
+    allocated_ipv4_u32s.insert(ip);
+  }
+
+  // Ensure an external SCG Donor-DU exists in active_nodes for graph routing when inter-donor.
+  if (nodes.find(clean_parent) == nodes.end()) {
+    iab_node_record& ext_parent      = nodes[clean_parent];
+    ext_parent.bap_address           = clean_parent;
+    ext_parent.role                  = iab_node_role::donor_du;
+    ext_parent.is_integrated         = true;
+    ext_parent.bap_mapping_capable   = false;
+  }
+  if (clean_parent != donor_bap_addr) {
+    iab_bh_link transit;
+    transit.parent_bap_addr   = donor_bap_addr;
+    transit.child_bap_addr    = clean_parent;
+    transit.default_bh_rlc_ch = 1;
+    transit.active_bh_rlc_chs = {1};
+    transit.metric            = 1;
+    transit.active            = true;
+    add_or_update_bh_link(transit);
+  }
+
+  iab_bh_link scg_link;
+  scg_link.parent_bap_addr   = clean_parent;
+  scg_link.child_bap_addr    = clean_child;
+  scg_link.parent_du_index   = scg_parent_du_idx;
+  scg_link.default_bh_rlc_ch = default_bh_rlc_ch;
+  scg_link.active_bh_rlc_chs = {default_bh_rlc_ch};
+  scg_link.metric            = std::max<uint32_t>(2U, link_metric);
+  scg_link.active            = true;
+  scg_link.is_scg_link       = true;
+  add_or_update_bh_link(scg_link);
+
+  logger.info("Registered NR-DC SCG link child_bap=0x{:03x} -> scg_parent_bap=0x{:03x} (du={})",
+              clean_child,
+              clean_parent,
+              scg_parent_du_idx);
+  return true;
+}
+
+bool iab_topology_manager::clear_iab_scg_link(uint16_t child_bap_addr)
+{
+  const uint16_t clean_child = static_cast<uint16_t>(child_bap_addr & 0x3ffU);
+  auto           it          = nodes.find(clean_child);
+  if (it == nodes.end() or not it->second.scg_parent_bap_address.has_value()) {
+    return false;
+  }
+  const uint16_t scg_parent = *it->second.scg_parent_bap_address;
+  it->second.scg_parent_bap_address.reset();
+  it->second.scg_parent_du_index.reset();
+  for (uint32_t ip : it->second.scg_tnl_ipv4_addrs) {
+    allocated_ipv4_u32s.erase(ip);
+  }
+  it->second.scg_tnl_ipv4_addrs.clear();
+  for (auto& link : links) {
+    if (link.is_scg_link and link.parent_bap_addr == scg_parent and link.child_bap_addr == clean_child) {
+      link.active = false;
+    }
+  }
+  logger.info("Cleared NR-DC SCG link for child_bap=0x{:03x} (old scg_parent=0x{:03x})", clean_child, scg_parent);
   return true;
 }
 
@@ -857,6 +970,8 @@ iab_topology_snapshot iab_topology_manager::snapshot() const
 {
   iab_topology_snapshot snap;
   snap.donor_bap_address = donor_bap_addr;
+  snap.nrdc_enabled      = nrdc_enabled_cfg;
+  snap.scg_dscp_list     = scg_dscp_cfg;
   snap.nodes.reserve(nodes.size());
   for (const auto& [bap, rec] : nodes) {
     (void)bap;

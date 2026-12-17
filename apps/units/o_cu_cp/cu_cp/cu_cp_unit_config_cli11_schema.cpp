@@ -856,6 +856,16 @@ static void configure_cli11_iab_args(CLI::App& app, cu_cp_unit_iab_config& iab_p
       ->capture_default_str();
   add_option(app, "--ipsec_spi_base", iab_params.ipsec_spi_base, "Deterministic base SPI for IAB IPsec SAs")
       ->capture_default_str();
+  add_option(app, "--nrdc_enabled", iab_params.nrdc_enabled, "Enable NR-DC dual-parent IAB-MT backhaul redundancy")
+      ->capture_default_str();
+  add_option(app, "--scg_dscp_list", iab_params.scg_dscp_list, "DSCP values steered to the SCG backhaul path");
+  add_option(app,
+             "--scg_default_bap_address",
+             iab_params.scg_default_bap_address,
+             "Default 10-bit BAP address for Donor-DU 2 (SCG)")
+      ->capture_default_str();
+  add_option(app, "--scg_tnl_ip_prefix", iab_params.scg_tnl_ip_prefix, "IAB SCG secondary F1 TNL IPv4 prefix")
+      ->capture_default_str();
 }
 
 /// Configues the CLI11 CU-CP arguments.

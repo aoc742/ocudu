@@ -330,4 +330,42 @@ TEST(iab_ipsec_xfrm_test, remove_tunnel_pair_builds_delpolicy_and_delsa_frames_i
   EXPECT_EQ(ntohs(pol_in.sel.dport), 2152);
 }
 
+TEST(iab_ipsec_xfrm_test, nrdc_dual_ip_mcg_and_scg_tunnel_pairs_coexist_in_dry_run)
+{
+  iab_ipsec_xfrm_config cfg{};
+  cfg.enabled = true;
+  cfg.psk_hex = kTestPskHex;
+  cfg.dry_run = true;
+  iab_ipsec_xfrm_manager mgr(cfg);
+
+  // MCG F1-U + F1-C tunnels (ip_mcg = 10.53.3.10)
+  iab_ipsec_tunnel_spec mcg_f1c{};
+  mcg_f1c.local_ipv4_be  = ip_be("10.53.3.10");
+  mcg_f1c.remote_ipv4_be = ip_be("10.53.1.10");
+  mcg_f1c.iab_du_ipv4_be = ip_be("10.53.3.10");
+  mcg_f1c.is_f1u         = false;
+  mcg_f1c.local_is_donor = false;
+
+  // SCG F1-U + F1-C tunnels (ip_scg = 10.53.4.10)
+  iab_ipsec_tunnel_spec scg_f1c = mcg_f1c;
+  scg_f1c.local_ipv4_be         = ip_be("10.53.4.10");
+  scg_f1c.iab_du_ipv4_be        = ip_be("10.53.4.10");
+
+  iab_ipsec_tunnel_spec scg_f1u = scg_f1c;
+  scg_f1u.remote_ipv4_be        = ip_be("10.53.2.11");
+  scg_f1u.is_f1u                = true;
+
+  auto r_mcg_f1c = mgr.provision_tunnel_pair(mcg_f1c);
+  auto r_scg_f1c = mgr.provision_tunnel_pair(scg_f1c);
+  auto r_scg_f1u = mgr.provision_tunnel_pair(scg_f1u);
+  ASSERT_TRUE(r_mcg_f1c.has_value()) << r_mcg_f1c.error();
+  ASSERT_TRUE(r_scg_f1c.has_value()) << r_scg_f1c.error();
+  ASSERT_TRUE(r_scg_f1u.has_value()) << r_scg_f1u.error();
+
+  EXPECT_NE(r_mcg_f1c->outbound_spi, r_scg_f1c->outbound_spi);
+  EXPECT_NE(r_scg_f1c->outbound_spi, r_scg_f1u->outbound_spi);
+  EXPECT_NE(r_mcg_f1c->outbound_kdf.combined(), r_scg_f1c->outbound_kdf.combined());
+  EXPECT_EQ(r_scg_f1u->netlink_frames.size(), 4U);
+}
+
 } // namespace

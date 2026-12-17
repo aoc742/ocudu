@@ -208,6 +208,16 @@ bool bh_rlc_map_semantic_equal(const f1ap_bap_layer_bh_rlc_ch_mapping_item& a,
          a.next_hop_bap_address == b.next_hop_bap_address and a.egress_bh_rlc_ch_id == b.egress_bh_rlc_ch_id;
 }
 
+bool bap_hdr_rewrite_semantic_equal(const f1ap_bap_hdr_rewriting_added_item& a,
+                                    const f1ap_bap_hdr_rewriting_added_item& b)
+{
+  return a.ingress_routing_id.bap_address == b.ingress_routing_id.bap_address and
+         a.ingress_routing_id.bap_path_id == b.ingress_routing_id.bap_path_id and
+         a.egress_routing_id.bap_address == b.egress_routing_id.bap_address and
+         a.egress_routing_id.bap_path_id == b.egress_routing_id.bap_path_id and
+         a.non_f1_terminating_topology_ind == b.non_f1_terminating_topology_ind;
+}
+
 uint32_t allocate_next_map_idx(std::unordered_set<uint32_t>& used_idxs, uint32_t& cursor)
 {
   while (cursor == 0U or used_idxs.count(cursor) != 0U) {
@@ -466,8 +476,34 @@ iab_route_calculation_result iab_route_calculator::calculate(const iab_topology_
             child_ips.push_back(ip);
           }
         }
+        for (uint32_t ip : child_rec.scg_tnl_ipv4_addrs) {
+          if (std::find(child_ips.begin(), child_ips.end(), ip) == child_ips.end()) {
+            child_ips.push_back(ip);
+          }
+        }
+
+        // Check if a disjoint SCG alternate path (path_id = 1) exists for NR-DC DSCP steering.
+        const bool has_path1 = (dl_it->second.size() >= 2U and dl_it->second[1].path_id == 1U and
+                                dl_it->second[1].hops.size() >= 2U);
 
         for (uint32_t ip_u32 : child_ips) {
+          if (has_path1 and not snapshot.scg_dscp_list.empty() and
+              (snapshot.nrdc_enabled or child_rec.scg_parent_bap_address.has_value())) {
+            const uint16_t                  scg_first_hop = dl_it->second[1].hops[1];
+            const uint16_t                  scg_bh_ch     = lookup_edge_ch(adj, donor_bap, scg_first_hop);
+            f1ap_ip_to_layer2_traffic_mapping_item scg_ip_map;
+            scg_ip_map.dest_iab_tnl_address.type      = f1ap_iab_tnl_address::addr_type::ipv4;
+            scg_ip_map.dest_iab_tnl_address.ipv4_addr = iab_topology_manager::u32_to_ipv4_bytes(ip_u32);
+            scg_ip_map.dscp_list                      = snapshot.scg_dscp_list;
+            scg_ip_map.bh_info.bap_routing_id         = f1ap_bap_routing_id{child_bap, 1U};
+            scg_ip_map.bh_info.egress_bh_rlc_ch_list.push_back({scg_first_hop, scg_bh_ch});
+            if (std::none_of(donor_plan.ip_to_l2_traffic_map.begin(),
+                             donor_plan.ip_to_l2_traffic_map.end(),
+                             [&](const auto& e) { return ip_to_l2_semantic_equal(e, scg_ip_map); })) {
+              donor_plan.ip_to_l2_traffic_map.push_back(std::move(scg_ip_map));
+            }
+          }
+
           f1ap_ip_to_layer2_traffic_mapping_item ip_map;
           ip_map.dest_iab_tnl_address.type      = f1ap_iab_tnl_address::addr_type::ipv4;
           ip_map.dest_iab_tnl_address.ipv4_addr = iab_topology_manager::u32_to_ipv4_bytes(ip_u32);
@@ -485,7 +521,48 @@ iab_route_calculation_result iab_route_calculator::calculate(const iab_topology_
         }
       }
 
-      // Child -> Donor UL non-UP traffic map.
+      // Synthesize Rel-17 BAP header rewriting rules when a child IAB-MT has an NR-DC SCG parent.
+      if (child_rec.scg_parent_bap_address.has_value()) {
+        const uint16_t scg_parent_bap = *child_rec.scg_parent_bap_address;
+        const bool     inter_donor =
+            (child_rec.scg_parent_du_index.value_or(cu_cp_du_index_t::invalid) == cu_cp_du_index_t::invalid);
+        auto push_rewrite = [](iab_node_routing_plan& plan, const f1ap_bap_hdr_rewriting_added_item& rw) {
+          if (std::none_of(plan.bap_hdr_rewriting_list.begin(),
+                           plan.bap_hdr_rewriting_list.end(),
+                           [&](const auto& e) { return bap_hdr_rewrite_semantic_equal(e, rw); })) {
+            plan.bap_hdr_rewriting_list.push_back(rw);
+          }
+        };
+        push_rewrite(donor_plan,
+                     f1ap_bap_hdr_rewriting_added_item{.ingress_routing_id = {child_bap, 1U},
+                                                       .egress_routing_id  = {child_bap, 1U},
+                                                       .non_f1_terminating_topology_ind = inter_donor});
+        push_rewrite(donor_plan,
+                     f1ap_bap_hdr_rewriting_added_item{.ingress_routing_id = {scg_parent_bap, 0U},
+                                                       .egress_routing_id  = {donor_bap, 0U},
+                                                       .non_f1_terminating_topology_ind = inter_donor});
+        push_rewrite(donor_plan,
+                     f1ap_bap_hdr_rewriting_added_item{.ingress_routing_id = {scg_parent_bap, 1U},
+                                                       .egress_routing_id  = {donor_bap, 1U},
+                                                       .non_f1_terminating_topology_ind = inter_donor});
+        if (auto scg_it = result.node_plans.find(scg_parent_bap);
+            scg_it != result.node_plans.end() and scg_parent_bap != donor_bap) {
+          push_rewrite(scg_it->second,
+                       f1ap_bap_hdr_rewriting_added_item{.ingress_routing_id = {child_bap, 0U},
+                                                         .egress_routing_id  = {child_bap, 1U},
+                                                         .non_f1_terminating_topology_ind = inter_donor});
+          push_rewrite(scg_it->second,
+                       f1ap_bap_hdr_rewriting_added_item{.ingress_routing_id = {donor_bap, 0U},
+                                                         .egress_routing_id  = {scg_parent_bap, 0U},
+                                                         .non_f1_terminating_topology_ind = inter_donor});
+          push_rewrite(scg_it->second,
+                       f1ap_bap_hdr_rewriting_added_item{.ingress_routing_id = {donor_bap, 1U},
+                                                         .egress_routing_id  = {scg_parent_bap, 1U},
+                                                         .non_f1_terminating_topology_ind = inter_donor});
+        }
+      }
+
+      // Child -> Donor UL non-UP traffic map (primary MCG path_id = 0 + SCG path_id = 1 if active).
       if (auto ul_it = result.paths_by_pair.find({child_bap, donor_bap});
           ul_it != result.paths_by_pair.end() and not ul_it->second.empty() and ul_it->second.front().hops.size() >= 2U) {
         const uint16_t         next_hop   = ul_it->second.front().hops[1];
@@ -500,6 +577,20 @@ iab_route_calculation_result iab_route_calculator::calculate(const iab_topology_
           item.bh_info.bap_routing_id = f1ap_bap_routing_id{donor_bap, 0U};
           item.bh_info.egress_bh_rlc_ch_list.push_back({next_hop, bh_ch});
           child_plan.ul_bh_non_up_traffic_map.push_back(std::move(item));
+        }
+        if (child_rec.scg_parent_bap_address.has_value() and ul_it->second.size() >= 2U and
+            ul_it->second[1].hops.size() >= 2U) {
+          const uint16_t scg_next_hop = ul_it->second[1].hops[1];
+          const uint16_t scg_bh_ch    = lookup_edge_ch(adj, child_bap, scg_next_hop);
+          for (f1ap_non_up_traffic_type t : {f1ap_non_up_traffic_type::ue_associated,
+                                             f1ap_non_up_traffic_type::non_ue_associated,
+                                             f1ap_non_up_traffic_type::non_f1}) {
+            f1ap_ul_bh_non_up_traffic_map_item item;
+            item.non_up_traffic_type    = t;
+            item.bh_info.bap_routing_id = f1ap_bap_routing_id{donor_bap, 1U};
+            item.bh_info.egress_bh_rlc_ch_list.push_back({scg_next_hop, scg_bh_ch});
+            child_plan.ul_bh_non_up_traffic_map.push_back(std::move(item));
+          }
         }
       }
     }
@@ -602,6 +693,26 @@ iab_du_route_diff iab_route_calculator::compute_route_diff(const iab_node_routin
     }
   }
 
+  // 4. Diff Rel-17 BAP header rewriting rules (keyed by ingress_routing_id).
+  for (const auto& new_rw : np.bap_hdr_rewriting_list) {
+    auto it = std::find_if(cp.bap_hdr_rewriting_list.begin(), cp.bap_hdr_rewriting_list.end(), [&](const auto& old_rw) {
+      return old_rw.ingress_routing_id.bap_address == new_rw.ingress_routing_id.bap_address and
+             old_rw.ingress_routing_id.bap_path_id == new_rw.ingress_routing_id.bap_path_id;
+    });
+    if (it == cp.bap_hdr_rewriting_list.end() or not bap_hdr_rewrite_semantic_equal(*it, new_rw)) {
+      diff.bap_map_req.bap_hdr_rewriting_added_list.push_back(new_rw);
+    }
+  }
+  for (const auto& old_rw : cp.bap_hdr_rewriting_list) {
+    auto it = std::find_if(np.bap_hdr_rewriting_list.begin(), np.bap_hdr_rewriting_list.end(), [&](const auto& new_rw) {
+      return new_rw.ingress_routing_id.bap_address == old_rw.ingress_routing_id.bap_address and
+             new_rw.ingress_routing_id.bap_path_id == old_rw.ingress_routing_id.bap_path_id;
+    });
+    if (it == np.bap_hdr_rewriting_list.end()) {
+      diff.bap_map_req.bap_hdr_rewriting_removed_list.push_back(old_rw.ingress_routing_id);
+    }
+  }
+
   return diff;
 }
 
@@ -613,15 +724,19 @@ iab_route_calculator::split_bap_mapping_requests(const f1ap_bap_mapping_configur
       not req.ip_to_l2_traffic_map_to_add.empty() or not req.ip_to_l2_traffic_map_to_rem.empty();
   const bool has_bh_rlc =
       not req.bap_layer_bh_rlc_map_to_add.empty() or not req.bap_layer_bh_rlc_map_to_rem.empty();
+  const bool has_rewriting =
+      not req.bap_hdr_rewriting_added_list.empty() or not req.bap_hdr_rewriting_removed_list.empty();
 
   if (has_ip2l2 and has_bh_rlc) {
     f1ap_bap_mapping_configuration_request pdu1;
-    pdu1.bh_routing_info_added_list   = req.bh_routing_info_added_list;
-    pdu1.bh_routing_info_removed_list = req.bh_routing_info_removed_list;
-    pdu1.ip_to_l2_traffic_map_to_add  = req.ip_to_l2_traffic_map_to_add;
-    pdu1.ip_to_l2_traffic_map_to_rem  = req.ip_to_l2_traffic_map_to_rem;
-    pdu1.buffer_size_thresh           = req.buffer_size_thresh;
-    pdu1.rerouting_enable_ind         = req.rerouting_enable_ind;
+    pdu1.bh_routing_info_added_list     = req.bh_routing_info_added_list;
+    pdu1.bh_routing_info_removed_list   = req.bh_routing_info_removed_list;
+    pdu1.ip_to_l2_traffic_map_to_add    = req.ip_to_l2_traffic_map_to_add;
+    pdu1.ip_to_l2_traffic_map_to_rem    = req.ip_to_l2_traffic_map_to_rem;
+    pdu1.bap_hdr_rewriting_added_list   = req.bap_hdr_rewriting_added_list;
+    pdu1.bap_hdr_rewriting_removed_list = req.bap_hdr_rewriting_removed_list;
+    pdu1.buffer_size_thresh             = req.buffer_size_thresh;
+    pdu1.rerouting_enable_ind           = req.rerouting_enable_ind;
     pdus.push_back(std::move(pdu1));
 
     f1ap_bap_mapping_configuration_request pdu2;
@@ -632,7 +747,8 @@ iab_route_calculator::split_bap_mapping_requests(const f1ap_bap_mapping_configur
   }
 
   const bool has_routing = not req.bh_routing_info_added_list.empty() or not req.bh_routing_info_removed_list.empty();
-  if (has_routing or has_ip2l2 or has_bh_rlc or req.buffer_size_thresh.has_value() or req.rerouting_enable_ind) {
+  if (has_routing or has_ip2l2 or has_bh_rlc or has_rewriting or req.buffer_size_thresh.has_value() or
+      req.rerouting_enable_ind) {
     pdus.push_back(req);
   }
   return pdus;
