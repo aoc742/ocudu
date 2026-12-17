@@ -82,6 +82,7 @@ constexpr integrity_algorithm integrity_algorithm_from_number(unsigned int_algo)
 enum class fc_value {
   algorithm_key_derivation = 0x69, ///< Algorithm key derivation functions (Sec. A.8)
   k_ng_ran_star_derivation = 0x70, ///< KNG-RAN* derivation function for target gNB (Sec. A.11)
+  k_sn_derivation          = 0x79, ///< K_SN / S-KgNB derivation function for secondary node (Sec. A.16)
 };
 
 constexpr uint8_t to_number(fc_value fc)
@@ -332,6 +333,10 @@ void generate_k_up(sec_key&            k_up_enc,
 /// K_NG-RAN* derivation function for target gNB.
 /// Ref: TS 33.501 Sec. A.11.
 void generate_k_ng_ran_star(sec_key& k_star, const sec_key& k, const pci_t& target_pci_, uint32_t target_ssb_arfcn_);
+
+/// S-KgNB (K_SN) derivation function for secondary node in MR-DC.
+/// Ref: TS 33.501 Sec. A.16.
+void generate_k_sn(sec_key& k_sn, const sec_key& k_gnb, uint16_t sk_counter);
 
 /// Truncate 256-bit key to 128-bit key using the least significant bits.
 /// Ref: TS 33.501 Sec. A.8.

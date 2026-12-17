@@ -113,6 +113,7 @@ public:
   void add_srb0_rrc_notifier(cu_cp_ue_index_t ue_index, f1ap_ul_ccch_notifier* srb0_notifier);
   void add_srb1_rrc_notifier(cu_cp_ue_index_t ue_index, f1ap_ul_dcch_notifier* srb1_notifier);
   void add_srb2_rrc_notifier(cu_cp_ue_index_t ue_index, f1ap_ul_dcch_notifier* srb2_notifier);
+  void add_srb3_rrc_notifier(cu_cp_ue_index_t ue_index, f1ap_ul_dcch_notifier* srb3_notifier);
 
   size_t size() const { return ues.size(); }
 

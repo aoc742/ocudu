@@ -1929,6 +1929,36 @@ void ocudu::fill_asn1_bap_map_cfg_request(asn1::f1ap::bap_map_cfg_ies_container&
     out.re_routing_enable_ind_present = true;
     out.re_routing_enable_ind.value   = re_routing_enable_ind_opts::true_value;
   }
+  if (not in.bap_hdr_rewriting_added_list.empty()) {
+    out.bap_hdr_rewriting_added_list_present = true;
+    out.bap_hdr_rewriting_added_list.resize(in.bap_hdr_rewriting_added_list.size());
+    for (unsigned i = 0; i != in.bap_hdr_rewriting_added_list.size(); ++i) {
+      out.bap_hdr_rewriting_added_list[i].load_info_obj(ASN1_F1AP_ID_BAP_HDR_REWRITING_ADDED_LIST_ITEM);
+      auto& item = out.bap_hdr_rewriting_added_list[i].value().bap_hdr_rewriting_added_list_item();
+      item.ingress_bap_routing_id.bap_address.from_number(
+          in.bap_hdr_rewriting_added_list[i].ingress_routing_id.bap_address, 10);
+      item.ingress_bap_routing_id.bap_path_id.from_number(
+          in.bap_hdr_rewriting_added_list[i].ingress_routing_id.bap_path_id, 10);
+      item.egress_bap_routing_id.bap_address.from_number(
+          in.bap_hdr_rewriting_added_list[i].egress_routing_id.bap_address, 10);
+      item.egress_bap_routing_id.bap_path_id.from_number(
+          in.bap_hdr_rewriting_added_list[i].egress_routing_id.bap_path_id, 10);
+      if (in.bap_hdr_rewriting_added_list[i].non_f1_terminating_topology_ind) {
+        item.non_f1terminating_topology_ind_present = true;
+        item.non_f1terminating_topology_ind.value   = non_f1terminating_topology_ind_opts::true_value;
+      }
+    }
+  }
+  if (not in.bap_hdr_rewriting_removed_list.empty()) {
+    out.bap_hdr_rewriting_remd_list_present = true;
+    out.bap_hdr_rewriting_remd_list.resize(in.bap_hdr_rewriting_removed_list.size());
+    for (unsigned i = 0; i != in.bap_hdr_rewriting_removed_list.size(); ++i) {
+      out.bap_hdr_rewriting_remd_list[i].load_info_obj(ASN1_F1AP_ID_BAP_HDR_REWRITING_REMD_LIST_ITEM);
+      auto& item = out.bap_hdr_rewriting_remd_list[i].value().bap_hdr_rewriting_remd_list_item();
+      item.ingress_bap_routing_id.bap_address.from_number(in.bap_hdr_rewriting_removed_list[i].bap_address, 10);
+      item.ingress_bap_routing_id.bap_path_id.from_number(in.bap_hdr_rewriting_removed_list[i].bap_path_id, 10);
+    }
+  }
 }
 
 f1ap_bap_mapping_configuration_request
@@ -1991,6 +2021,29 @@ ocudu::asn1_to_bap_map_cfg_request(const asn1::f1ap::bap_map_cfg_ies_container& 
   }
   if (in.re_routing_enable_ind_present) {
     out.rerouting_enable_ind = (in.re_routing_enable_ind.value == re_routing_enable_ind_opts::true_value);
+  }
+  if (in.bap_hdr_rewriting_added_list_present) {
+    for (const auto& container : in.bap_hdr_rewriting_added_list) {
+      const auto&                       item = container.value().bap_hdr_rewriting_added_list_item();
+      f1ap_bap_hdr_rewriting_added_item entry;
+      entry.ingress_routing_id.bap_address = static_cast<uint16_t>(item.ingress_bap_routing_id.bap_address.to_number());
+      entry.ingress_routing_id.bap_path_id = static_cast<uint16_t>(item.ingress_bap_routing_id.bap_path_id.to_number());
+      entry.egress_routing_id.bap_address  = static_cast<uint16_t>(item.egress_bap_routing_id.bap_address.to_number());
+      entry.egress_routing_id.bap_path_id  = static_cast<uint16_t>(item.egress_bap_routing_id.bap_path_id.to_number());
+      if (item.non_f1terminating_topology_ind_present) {
+        entry.non_f1_terminating_topology_ind =
+            (item.non_f1terminating_topology_ind.value == non_f1terminating_topology_ind_opts::true_value);
+      }
+      out.bap_hdr_rewriting_added_list.push_back(entry);
+    }
+  }
+  if (in.bap_hdr_rewriting_remd_list_present) {
+    for (const auto& container : in.bap_hdr_rewriting_remd_list) {
+      const auto& item = container.value().bap_hdr_rewriting_remd_list_item();
+      out.bap_hdr_rewriting_removed_list.push_back(
+          {static_cast<uint16_t>(item.ingress_bap_routing_id.bap_address.to_number()),
+           static_cast<uint16_t>(item.ingress_bap_routing_id.bap_path_id.to_number())});
+    }
   }
   return out;
 }

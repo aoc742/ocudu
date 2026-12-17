@@ -37,8 +37,13 @@ void f1ap_du_ue_context_modification_procedure::operator()(coro_context<async_ta
   }
   CORO_AWAIT_VALUE(du_response, ue.du_handler.request_ue_context_update(du_request));
 
-  // Set that the UE has a pending RRC configuration.
-  ue.context.rrc_state = f1ap_ue_context::ue_rrc_state::config_pending;
+  if (du_response.result and du_request.rrc_recfg_complete_ind and not req->rrc_container_present) {
+    // RRC reconfiguration complete indicator confirmed config application (e.g., NR-DC SCG complete via MN).
+    ue.context.rrc_state = f1ap_ue_context::ue_rrc_state::config_applied;
+  } else {
+    // Set that the UE has a pending RRC configuration.
+    ue.context.rrc_state = f1ap_ue_context::ue_rrc_state::config_pending;
+  }
 
   // "If the UE CONTEXT MODIFICATION REQUEST message contains the RRC-Container IE, the gNB-DU shall send the
   // corresponding RRC message to the UE."

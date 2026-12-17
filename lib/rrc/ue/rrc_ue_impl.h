@@ -106,6 +106,7 @@ public:
   rrc_state                             get_rrc_state() const override;
   void                                  cancel_handover_reconfiguration_transaction(uint8_t transaction_id) override;
   void cancel_all_transactions(protocol_transaction_failure cause = protocol_transaction_failure::cancel) override;
+  byte_buffer                           get_last_scg_response() const override { return last_scg_response_.copy(); }
 
   // rrc_ue_context_handler
   rrc_ue_reestablishment_context_response get_context() override;
@@ -153,6 +154,8 @@ private:
   void handle_measurement_report(const asn1::rrc_nr::meas_report_s& msg);
   void handle_location_measurement_indication(const asn1::rrc_nr::location_meas_ind_s& msg);
   void handle_iab_other_info(const asn1::rrc_nr::iab_other_info_r16_s& msg);
+  void handle_scg_failure_info(const asn1::rrc_nr::scg_fail_info_s& msg);
+  void handle_mcg_failure_info(const asn1::rrc_nr::mcg_fail_info_r16_s& msg);
   void handle_rrc_transaction_complete(const asn1::rrc_nr::ul_dcch_msg_s& msg, uint8_t transaction_id_);
   /// Dispatches the UL-DCCH message class extension, which is where UEInformationResponse lives.
   void handle_ul_dcch_msg_class_ext(const asn1::rrc_nr::ul_dcch_msg_s& ul_dcch_msg, bool integrity_verified);
@@ -185,6 +188,7 @@ private:
   rrc_ue_cu_cp_ue_notifier&       cu_cp_ue_notifier;    // cu-cp ue notifier
   rrc_ue_event_notifier&          metrics_notifier;     // metrics notifier
   byte_buffer                     du_to_cu_container;   // initial RRC message from DU to CU
+  byte_buffer                     last_scg_response_;   // latest SCG-Response container from v1560-IEs
 
   // RRC procedures handling
   std::unique_ptr<rrc_ue_event_manager> event_mng;

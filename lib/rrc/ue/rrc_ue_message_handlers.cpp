@@ -293,10 +293,25 @@ void rrc_ue_impl::handle_pdu(const srb_id_t srb_id, byte_buffer rrc_pdu, bool in
       // P=+ AI=- CI=-
       handle_rrc_transaction_complete(ul_dcch_msg, ul_dcch_msg.msg.c1().ue_cap_info().rrc_transaction_id);
       break;
-    case ul_dcch_msg_type_c::c1_c_::types_opts::rrc_recfg_complete:
+    case ul_dcch_msg_type_c::c1_c_::types_opts::rrc_recfg_complete: {
       // P=+ AI=- CI=- (Info: Unprotected in response to RRCConnectionReconfiguration prior to security activation.)
-      handle_rrc_transaction_complete(ul_dcch_msg, ul_dcch_msg.msg.c1().rrc_recfg_complete().rrc_transaction_id);
+      const auto& recfg_comp = ul_dcch_msg.msg.c1().rrc_recfg_complete();
+      last_scg_response_.clear();
+      if (recfg_comp.crit_exts.type().value ==
+          rrc_recfg_complete_s::crit_exts_c_::types_opts::rrc_recfg_complete) {
+        const auto& ies = recfg_comp.crit_exts.rrc_recfg_complete();
+        if (ies.non_crit_ext_present && ies.non_crit_ext.non_crit_ext_present) {
+          const auto& v1560 = ies.non_crit_ext.non_crit_ext;
+          if (v1560.scg_resp_present &&
+              v1560.scg_resp.type().value ==
+                  rrc_recfg_complete_v1560_ies_s::scg_resp_c_::types_opts::nr_scg_resp) {
+            last_scg_response_ = v1560.scg_resp.nr_scg_resp().copy();
+          }
+        }
+      }
+      handle_rrc_transaction_complete(ul_dcch_msg, recfg_comp.rrc_transaction_id);
       break;
+    }
     case ul_dcch_msg_type_c::c1_c_::types_opts::rrc_reest_complete:
       // P=- AI=- CI=-
       if (!integrity_verified) {
@@ -329,6 +344,14 @@ void rrc_ue_impl::handle_pdu(const srb_id_t srb_id, byte_buffer rrc_pdu, bool in
       }
       handle_location_measurement_indication(ul_dcch_msg.msg.c1().location_meas_ind());
       break;
+    case ul_dcch_msg_type_c::c1_c_::types_opts::scg_fail_info:
+      // P=- AI=- CI=- (TS 38.331 section 5.7.3)
+      if (!integrity_verified) {
+        handle_illegal_pdu_integrity(ul_dcch_msg.msg.c1().type().to_string(), integrity_verified);
+        return;
+      }
+      handle_scg_failure_info(ul_dcch_msg.msg.c1().scg_fail_info());
+      break;
     default:
       logger.log_error("Unsupported DCCH UL message type");
       break;
@@ -359,6 +382,14 @@ void rrc_ue_impl::handle_ul_dcch_msg_class_ext(const asn1::rrc_nr::ul_dcch_msg_s
         return;
       }
       handle_iab_other_info(c2.iab_other_info_r16());
+      break;
+    case ul_dcch_msg_type_c::msg_class_ext_c_::c2_c_::types_opts::mcg_fail_info_r16:
+      // P=- AI=- CI=- (TS 38.331 section 5.7.3b)
+      if (!integrity_verified) {
+        handle_illegal_pdu_integrity(c2.type().to_string(), integrity_verified);
+        return;
+      }
+      handle_mcg_failure_info(c2.mcg_fail_info_r16());
       break;
     default:
       logger.log_error("Unsupported DCCH UL message type");
@@ -516,6 +547,56 @@ void rrc_ue_impl::handle_iab_other_info(const asn1::rrc_nr::iab_other_info_r16_s
 
   context.iab_other_info = info;
   cu_cp_notifier.on_iab_other_info_received(info);
+}
+
+void rrc_ue_impl::handle_scg_failure_info(const asn1::rrc_nr::scg_fail_info_s& msg)
+{
+  if (msg.crit_exts.type().value !=
+      asn1::rrc_nr::scg_fail_info_s::crit_exts_c_::types_opts::scg_fail_info) {
+    logger.log_warning("Ignoring SCGFailureInformation. Cause: Unsupported critical extension");
+    return;
+  }
+
+  rrc_scg_failure_info info;
+  const auto&          ies = msg.crit_exts.scg_fail_info();
+  info.raw_failure_report  = pack_into_pdu(msg, "SCGFailureInformation");
+  if (ies.fail_report_scg_present) {
+    const auto& rep = ies.fail_report_scg;
+    if (rep.fail_type_v1610_present) {
+      info.fail_type = rep.fail_type_v1610.to_string();
+    } else {
+      info.fail_type = rep.fail_type.to_string();
+    }
+    if (!rep.meas_result_scg_fail.empty()) {
+      info.meas_result_scg = rep.meas_result_scg_fail.copy();
+    }
+  }
+  logger.log_info("Received SCGFailureInformation fail_type=\"{}\" (preserving UE context / F1)", info.fail_type);
+  cu_cp_notifier.on_scg_failure_info_received(info);
+}
+
+void rrc_ue_impl::handle_mcg_failure_info(const asn1::rrc_nr::mcg_fail_info_r16_s& msg)
+{
+  if (msg.crit_exts.type().value !=
+      asn1::rrc_nr::mcg_fail_info_r16_s::crit_exts_c_::types_opts::mcg_fail_info_r16) {
+    logger.log_warning("Ignoring MCGFailureInformation-r16. Cause: Unsupported critical extension");
+    return;
+  }
+
+  rrc_mcg_failure_info info;
+  const auto&          ies = msg.crit_exts.mcg_fail_info_r16();
+  info.raw_failure_report  = pack_into_pdu(msg, "MCGFailureInformation-r16");
+  if (ies.fail_report_mcg_r16_present) {
+    const auto& rep = ies.fail_report_mcg_r16;
+    if (rep.fail_type_r16_present) {
+      info.fail_type = rep.fail_type_r16.to_string();
+    }
+    if (!rep.meas_result_scg_r16.empty()) {
+      info.meas_result_freq_list_mcg = rep.meas_result_scg_r16.copy();
+    }
+  }
+  logger.log_info("Received MCGFailureInformation-r16 fail_type=\"{}\" (preserving UE context / F1)", info.fail_type);
+  cu_cp_notifier.on_mcg_failure_info_received(info);
 }
 
 void rrc_ue_impl::handle_illegal_pdu_integrity(const char* msg, bool integrity_verified)

@@ -200,6 +200,20 @@ void ocudu::security::generate_k_ng_ran_star(sec_key&       k_star,
   generic_kdf(k_star, k, fc_value::k_ng_ran_star_derivation, target_pci, target_ssb_arfcn);
 }
 
+void ocudu::security::generate_k_sn(sec_key& k_sn, const sec_key& k_gnb, uint16_t sk_counter)
+{
+  // TS 33.501 Sec. A.16: S = FC || P0 || L0 (5 bytes, no P1).
+  // FC = 0x79, P0 = sk-Counter (16-bit big-endian), L0 = 0x0002.
+  const std::array<uint8_t, 5> s = {
+      to_number(fc_value::k_sn_derivation),
+      static_cast<uint8_t>((sk_counter >> 8U) & 0xffU),
+      static_cast<uint8_t>(sk_counter & 0xffU),
+      0x00U,
+      0x02U,
+  };
+  sha256(k_gnb.data(), k_gnb.size(), s.data(), s.size(), k_sn.data(), 0);
+}
+
 void ocudu::security::generic_kdf(sec_key&                   key_out,
                                   const sec_key&             key_in,
                                   const fc_value             fc,

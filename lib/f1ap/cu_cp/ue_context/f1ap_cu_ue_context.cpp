@@ -279,3 +279,17 @@ void f1ap_ue_context_list::add_srb2_rrc_notifier(cu_cp_ue_index_t ue_index, f1ap
 
   ues.at(ue_index_to_ue_f1ap_id.at(ue_index)).get_ul_bearer_manager().activate_srb2(*srb2_notifier);
 }
+
+void f1ap_ue_context_list::add_srb3_rrc_notifier(cu_cp_ue_index_t ue_index, f1ap_ul_dcch_notifier* srb3_notifier)
+{
+  ocudu_assert(ue_index != cu_cp_ue_index_t::invalid, "Invalid ue_index={}", ue_index);
+  ocudu_assert(ue_index_to_ue_f1ap_id.find(ue_index) != ue_index_to_ue_f1ap_id.end(),
+               "ue={}: gNB-CU-UE-F1AP-ID not found",
+               ue_index);
+  ocudu_assert(ues.find(ue_index_to_ue_f1ap_id.at(ue_index)) != ues.end(),
+               "cu_ue={}: F1AP UE context not found",
+               fmt::underlying(ue_index_to_ue_f1ap_id.at(ue_index)));
+  ocudu_assert(srb3_notifier, "Invalid SRB3 notifier");
+
+  ues.at(ue_index_to_ue_f1ap_id.at(ue_index)).get_ul_bearer_manager().activate_srb3(*srb3_notifier);
+}

@@ -144,6 +144,9 @@ bool ue_context_setup_procedure::create_ue_rrc_context(const f1ap_ue_context_set
     ue_ctxt_list.add_srb0_rrc_notifier(outcome->ue_index, outcome->f1ap_srb0_notifier);
     ue_ctxt_list.add_srb1_rrc_notifier(outcome->ue_index, outcome->f1ap_srb1_notifier);
     ue_ctxt_list.add_srb2_rrc_notifier(outcome->ue_index, outcome->f1ap_srb2_notifier);
+    if (outcome->f1ap_srb3_notifier != nullptr) {
+      ue_ctxt_list.add_srb3_rrc_notifier(outcome->ue_index, outcome->f1ap_srb3_notifier);
+    }
 
     logger.debug("ue={} Added RRC UE notifier", outcome->ue_index);
   }

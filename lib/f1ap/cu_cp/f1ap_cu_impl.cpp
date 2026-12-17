@@ -492,6 +492,9 @@ void f1ap_cu_impl::handle_initial_ul_rrc_message(const asn1::f1ap::init_ul_rrc_m
   ue_ctxt_list.add_srb0_rrc_notifier(resp->ue_index, resp->f1ap_srb0_notifier);
   ue_ctxt_list.add_srb1_rrc_notifier(resp->ue_index, resp->f1ap_srb1_notifier);
   ue_ctxt_list.add_srb2_rrc_notifier(resp->ue_index, resp->f1ap_srb2_notifier);
+  if (resp->f1ap_srb3_notifier != nullptr) {
+    ue_ctxt_list.add_srb3_rrc_notifier(resp->ue_index, resp->f1ap_srb3_notifier);
+  }
 
   ue_ctxt.logger.log_info("Added UE context");
 

@@ -98,6 +98,7 @@ struct ue_rrc_context_creation_response {
   f1ap_ul_ccch_notifier* f1ap_srb0_notifier = nullptr;
   f1ap_ul_dcch_notifier* f1ap_srb1_notifier = nullptr;
   f1ap_ul_dcch_notifier* f1ap_srb2_notifier = nullptr;
+  f1ap_ul_dcch_notifier* f1ap_srb3_notifier = nullptr;
 };
 
 using ue_rrc_context_creation_outcome = expected<ue_rrc_context_creation_response>;

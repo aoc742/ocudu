@@ -74,11 +74,11 @@ void rrc_ue_impl::create_srb(const srb_creation_message& msg)
     return;
   }
 
-  if (msg.srb_id <= srb_id_t::srb2) {
+  if (msg.srb_id <= srb_id_t::srb3) {
     rrc_ue_pdcp_notifier& notifier                     = context.pdcp_manager.create_srb(msg.srb_id);
     context.pdcp_notifiers[srb_id_to_uint(msg.srb_id)] = &notifier;
 
-    if (msg.srb_id == srb_id_t::srb2 || msg.enable_security) {
+    if (msg.srb_id >= srb_id_t::srb2 || msg.enable_security) {
       security::sec_128_as_config sec_cfg = security::truncate_config(cu_cp_ue_notifier.get_rrc_as_config());
       notifier.enable_tx_security(security::integrity_enabled::on, security::ciphering_enabled::on, sec_cfg);
       notifier.enable_rx_security(security::integrity_enabled::on, security::ciphering_enabled::on, sec_cfg);

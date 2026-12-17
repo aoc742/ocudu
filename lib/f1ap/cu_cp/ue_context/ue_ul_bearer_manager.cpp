@@ -57,3 +57,8 @@ void ue_ul_bearer_manager::activate_srb2(f1ap_ul_dcch_notifier& f1ap_srb2_notifi
 {
   f1c_ul_bearers.emplace(srb_id_to_uint(srb_id_t::srb2), std::make_unique<f1c_other_cu_bearer>(f1ap_srb2_notifier));
 }
+
+void ue_ul_bearer_manager::activate_srb3(f1ap_ul_dcch_notifier& f1ap_srb3_notifier)
+{
+  f1c_ul_bearers.emplace(srb_id_to_uint(srb_id_t::srb3), std::make_unique<f1c_other_cu_bearer>(f1ap_srb3_notifier));
+}

@@ -49,6 +49,9 @@ public:
   /// Activate SRB2.
   void activate_srb2(f1ap_ul_dcch_notifier& f1ap_srb2_notifier);
 
+  /// Activate SRB3 (NR-DC SCG direct SRB).
+  void activate_srb3(f1ap_ul_dcch_notifier& f1ap_srb3_notifier);
+
   /// Is SRB active.
   bool is_srb_active(srb_id_t srb_id)
   {

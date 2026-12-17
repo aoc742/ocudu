@@ -118,6 +118,13 @@ struct f1ap_transport_up_layer_address_info {
   std::vector<transport_layer_address> gtp_tnl_addresses;
 };
 
+/// Rel-17 BAP-Header-Rewriting-Added-List item (TS 38.473 section 9.3.1.132).
+struct f1ap_bap_hdr_rewriting_added_item {
+  f1ap_bap_routing_id ingress_routing_id;
+  f1ap_bap_routing_id egress_routing_id;
+  bool                non_f1_terminating_topology_ind = false;
+};
+
 /// F1AP BAP Mapping Configuration Request (proc 32, TS 38.473 section 9.2.11.1).
 struct f1ap_bap_mapping_configuration_request {
   std::vector<f1ap_bh_routing_info_added_item>           bh_routing_info_added_list;
@@ -126,6 +133,8 @@ struct f1ap_bap_mapping_configuration_request {
   std::vector<uint32_t>                                  ip_to_l2_traffic_map_to_rem;
   std::vector<f1ap_bap_layer_bh_rlc_ch_mapping_item>     bap_layer_bh_rlc_map_to_add;
   std::vector<uint32_t>                                  bap_layer_bh_rlc_map_to_rem;
+  std::vector<f1ap_bap_hdr_rewriting_added_item>         bap_hdr_rewriting_added_list;
+  std::vector<f1ap_bap_routing_id>                       bap_hdr_rewriting_removed_list;
   std::optional<uint32_t>                                buffer_size_thresh;
   bool                                                   rerouting_enable_ind = false;
 };

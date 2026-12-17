@@ -290,7 +290,34 @@ void ocudu::ocucp::fill_asn1_rrc_reconfiguration_msg(asn1::rrc_nr::rrc_recfg_s& 
       }
     }
 
-    // TODO: add further extensions
+    // v1560 (MR-DC SCG / SRB3 / sk-Counter)
+    if (non_crit_ext.v1560_ies.has_value()) {
+      asn1_reconfig_ies.non_crit_ext.non_crit_ext_present              = true;
+      asn1_reconfig_ies.non_crit_ext.non_crit_ext.non_crit_ext_present = true;
+      auto& v1560 = asn1_reconfig_ies.non_crit_ext.non_crit_ext.non_crit_ext;
+      const auto& in_v1560 = *non_crit_ext.v1560_ies;
+
+      if (in_v1560.mrdc_secondary_cell_group_cfg.has_value()) {
+        v1560.mrdc_secondary_cell_group_cfg_present = true;
+        const auto& mrdc_in                         = *in_v1560.mrdc_secondary_cell_group_cfg;
+        if (mrdc_in.action == rrc_mrdc_secondary_cell_group_cfg::action_t::release) {
+          v1560.mrdc_secondary_cell_group_cfg.set_release();
+        } else {
+          auto& setup = v1560.mrdc_secondary_cell_group_cfg.set_setup();
+          setup.mrdc_release_and_add_present = mrdc_in.release_and_add;
+          setup.mrdc_secondary_cell_group.set_nr_scg() = mrdc_in.nr_scg.copy();
+        }
+      }
+
+      if (!in_v1560.radio_bearer_cfg2.empty()) {
+        v1560.radio_bearer_cfg2 = in_v1560.radio_bearer_cfg2.copy();
+      }
+
+      if (in_v1560.sk_counter.has_value()) {
+        v1560.sk_counter_present = true;
+        v1560.sk_counter         = *in_v1560.sk_counter;
+      }
+    }
   }
 
   // CHO cancellation: condRecfgToRemList-r16.

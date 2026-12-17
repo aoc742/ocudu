@@ -217,6 +217,31 @@ struct rrc_iab_other_info {
   std::optional<std::array<uint8_t, 8>>  reported_ipv6_prefix;
 };
 
+struct rrc_mrdc_secondary_cell_group_cfg {
+  enum class action_t { setup, release };
+  action_t    action          = action_t::setup;
+  bool        release_and_add = false;
+  byte_buffer nr_scg; // Packed NR RRCReconfiguration for SCG
+};
+
+struct rrc_recfg_v1560_ies {
+  std::optional<rrc_mrdc_secondary_cell_group_cfg> mrdc_secondary_cell_group_cfg;
+  byte_buffer                                      radio_bearer_cfg2;
+  std::optional<uint32_t>                          sk_counter;
+};
+
+struct rrc_scg_failure_info {
+  std::string fail_type;
+  byte_buffer meas_result_scg;
+  byte_buffer raw_failure_report;
+};
+
+struct rrc_mcg_failure_info {
+  std::string fail_type;
+  byte_buffer meas_result_freq_list_mcg;
+  byte_buffer raw_failure_report;
+};
+
 struct rrc_recfg_v1530_ies {
   bool                              full_cfg_present = false;
   byte_buffer                       master_cell_group;
@@ -225,9 +250,7 @@ struct rrc_recfg_v1530_ies {
   byte_buffer                       ded_sib1_delivery;
   byte_buffer                       ded_sys_info_delivery;
   std::optional<rrc_other_cfg>      other_cfg;
-
-  // TODO: Add rrc_recfg_v1540_ies_s
-  // std::optional<rrc_recfg_v1540_ies> non_crit_ext;
+  std::optional<rrc_recfg_v1560_ies> v1560_ies;
 };
 
 using cond_recfg_id_t = ocudu::bounded_integer<uint8_t, 1, 8>;

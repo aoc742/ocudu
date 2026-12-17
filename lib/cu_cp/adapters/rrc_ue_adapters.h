@@ -286,6 +286,18 @@ public:
     cu_cp_rrc_ue_handler->handle_iab_other_info_received(ue_index, info);
   }
 
+  void on_scg_failure_info_received(const rrc_scg_failure_info& info) override
+  {
+    ocudu_assert(cu_cp_rrc_ue_handler != nullptr, "CU-CP handler must not be nullptr");
+    cu_cp_rrc_ue_handler->handle_scg_failure_info(ue_index, info);
+  }
+
+  void on_mcg_failure_info_received(const rrc_mcg_failure_info& info) override
+  {
+    ocudu_assert(cu_cp_rrc_ue_handler != nullptr, "CU-CP handler must not be nullptr");
+    cu_cp_rrc_ue_handler->handle_mcg_failure_info(ue_index, info);
+  }
+
   std::optional<rrc_meas_cfg>
   on_measurement_config_request(nr_cell_identity                   nci,
                                 const std::optional<rrc_meas_cfg>& current_meas_config = std::nullopt,

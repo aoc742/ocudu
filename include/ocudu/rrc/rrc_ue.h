@@ -423,6 +423,9 @@ public:
   /// \brief Cancel all ongoing transactions.
   /// \param[in] cause Reason recorded for the cancellation. Defaults to \c cancel when no input is given.
   virtual void cancel_all_transactions(protocol_transaction_failure cause = protocol_transaction_failure::cancel) = 0;
+
+  /// \brief Get the latest NR SCG response container received in RRCReconfigurationComplete-v1560-IEs.
+  virtual byte_buffer get_last_scg_response() const { return {}; }
 };
 
 class rrc_ue_cu_cp_ue_notifier
@@ -625,6 +628,12 @@ public:
 
   /// \brief Notify the CU-CP about reception of IABOtherInformation-r16 (TS 38.331 section 5.7.11).
   virtual void on_iab_other_info_received(const rrc_iab_other_info& info) {}
+
+  /// \brief Notify the CU-CP about reception of UL SCGFailureInformation (TS 38.331 section 5.7.3).
+  virtual void on_scg_failure_info_received(const rrc_scg_failure_info& info) {}
+
+  /// \brief Notify the CU-CP about reception of UL MCGFailureInformation-r16 (TS 38.331 section 5.7.3b).
+  virtual void on_mcg_failure_info_received(const rrc_mcg_failure_info& info) {}
 };
 
 /// Interface to notify about measurements

@@ -32,7 +32,7 @@ private:
   srb_pdcp_ue_context* pdcp_ctx = nullptr;
 };
 
-/// Collection of per-SRB F1AP to PDCP UL adapters for SRB1 and SRB2.
+/// Collection of per-SRB F1AP to PDCP UL adapters for SRB1, SRB2 and SRB3.
 class f1ap_pdcp_ul_dcch_adapter_collection
 {
 public:
@@ -40,14 +40,17 @@ public:
   {
     srb1_adapter.connect_pdcp(srb_id_t::srb1, pdcp_ctx);
     srb2_adapter.connect_pdcp(srb_id_t::srb2, pdcp_ctx);
+    srb3_adapter.connect_pdcp(srb_id_t::srb3, pdcp_ctx);
   }
 
   f1ap_ul_dcch_notifier& get_srb1_notifier() { return srb1_adapter; }
   f1ap_ul_dcch_notifier& get_srb2_notifier() { return srb2_adapter; }
+  f1ap_ul_dcch_notifier& get_srb3_notifier() { return srb3_adapter; }
 
 private:
   f1ap_pdcp_ul_dcch_adapter srb1_adapter;
   f1ap_pdcp_ul_dcch_adapter srb2_adapter;
+  f1ap_pdcp_ul_dcch_adapter srb3_adapter;
 };
 
 } // namespace ocudu::ocucp
