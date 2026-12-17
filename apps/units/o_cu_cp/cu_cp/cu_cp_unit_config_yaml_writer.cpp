@@ -451,6 +451,12 @@ static void fill_cu_cp_section(YAML::Node node, const cu_cp_unit_config& config)
       node["iab"]["hsna_na_slots"].push_back(s);
     }
   }
+  node["iab"]["ipsec_enabled"]       = config.iab.ipsec_enabled;
+  node["iab"]["ipsec_backend"]       = config.iab.ipsec_backend;
+  node["iab"]["ipsec_psk_hex"]       = config.iab.ipsec_psk_hex;
+  node["iab"]["ipsec_f1c_bind_addr"] = config.iab.ipsec_f1c_bind_addr;
+  node["iab"]["ipsec_cu_up_addr"]    = config.iab.ipsec_cu_up_addr;
+  node["iab"]["ipsec_spi_base"]      = config.iab.ipsec_spi_base;
 }
 
 static void fill_cu_cp_log_section(YAML::Node node, const cu_cp_unit_logger_config& config)

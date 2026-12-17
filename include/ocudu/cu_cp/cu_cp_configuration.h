@@ -51,6 +51,15 @@ struct cu_cp_iab_config {
   std::vector<uint32_t> hsna_hard_slots;
   std::vector<uint32_t> hsna_soft_slots;
   std::vector<uint32_t> hsna_na_slots;
+
+  /// Rel-18 NDS/IP (TS 33.401 / TS 33.501) F1-C / F1-U IPsec transport hardening parameters.
+  bool        ipsec_enabled       = false;
+  std::string ipsec_backend       = "xfrm";
+  std::string ipsec_psk_hex;
+  std::string ipsec_f1c_bind_addr;
+  std::string ipsec_cu_up_addr    = "10.53.2.11";
+  uint32_t    ipsec_spi_base      = 0x10000u;
+  bool        ipsec_dry_run       = false;
 };
 
 /// Parameters of the CU-CP that will report to the 5G core.

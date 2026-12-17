@@ -364,6 +364,9 @@ private:
 
   void schedule_iab_route_update();
   void schedule_iab_e1_up_tnl_update();
+  bool provision_iab_ipsec_and_notify_cu_up(const std::vector<uint32_t>& f1c_ips,
+                                            const std::vector<uint32_t>& f1u_ips);
+  void remove_iab_ipsec_tunnels(const std::vector<uint32_t>& f1c_ips);
 
   cu_cp_configuration cfg;
 
@@ -416,6 +419,7 @@ private:
   fifo_async_task_scheduler                           iab_e1_task_sched{32};
   bool                                                iab_route_update_in_flight = false;
   bool                                                iab_route_update_pending   = false;
+  std::vector<uint32_t>                               active_iab_f1c_ipsec_ips;
   bool                                                pending_iab_e1_sync        = false;
   std::unordered_map<uint16_t, std::vector<uint32_t>> iab_e1_synced_tnl_ips;
 

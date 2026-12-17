@@ -14,6 +14,7 @@
 #include "ocudu/ran/nr_cell_identity.h"
 #include "ocudu/support/cli11_utils.h"
 #include "ocudu/support/config_parsers.h"
+#include <arpa/inet.h>
 #include <algorithm>
 #include <istream>
 #include <map>
@@ -836,6 +837,25 @@ static void configure_cli11_iab_args(CLI::App& app, cu_cp_unit_iab_config& iab_p
   add_option(app, "--hsna_hard_slots", iab_params.hsna_hard_slots, "Slot indices marked Hard in H/S/NA pattern");
   add_option(app, "--hsna_soft_slots", iab_params.hsna_soft_slots, "Slot indices marked Soft in H/S/NA pattern");
   add_option(app, "--hsna_na_slots", iab_params.hsna_na_slots, "Slot indices marked Not-Available in H/S/NA pattern");
+  add_option(app, "--ipsec_enabled", iab_params.ipsec_enabled, "Enable Rel-18 NDS/IP F1-C/F1-U IPsec protection")
+      ->capture_default_str();
+  add_option(app, "--ipsec_backend", iab_params.ipsec_backend, "IAB IPsec backend (xfrm or strongswan)")
+      ->capture_default_str()
+      ->check(CLI::IsMember({"xfrm", "strongswan"}));
+  add_option(app, "--ipsec_psk_hex", iab_params.ipsec_psk_hex, "64-hex-character (32-byte) IAB IPsec PSK")
+      ->capture_default_str();
+  add_option(app,
+             "--ipsec_f1c_bind_addr",
+             iab_params.ipsec_f1c_bind_addr,
+             "Local non-loopback IPv4 bind address for F1-C IPsec ESP tunnels")
+      ->capture_default_str();
+  add_option(app,
+             "--ipsec_cu_up_addr",
+             iab_params.ipsec_cu_up_addr,
+             "CU-UP F1-U IPsec endpoint IPv4 address signaled via E1AP Proc 28 IABPSKNotification")
+      ->capture_default_str();
+  add_option(app, "--ipsec_spi_base", iab_params.ipsec_spi_base, "Deterministic base SPI for IAB IPsec SAs")
+      ->capture_default_str();
 }
 
 /// Configues the CLI11 CU-CP arguments.
@@ -1213,6 +1233,23 @@ void ocudu::configure_cli11_with_cu_cp_unit_config_schema(CLI::App& app, cu_cp_u
 void ocudu::autoderive_cu_cp_parameters_after_parsing(const CLI::App& app, cu_cp_unit_config& unit_cfg)
 {
   auto cu_cp_app = app.get_subcommand_ptr("cu_cp");
+  if (unit_cfg.iab.ipsec_f1c_bind_addr.empty() && cu_cp_app != nullptr) {
+    if (auto f1ap_app = cu_cp_app->get_subcommand_ptr("f1ap"); f1ap_app != nullptr) {
+      if (const auto* bind_opt = f1ap_app->get_option_no_throw("--bind_addrs");
+          bind_opt != nullptr && !bind_opt->empty()) {
+        for (const std::string& cand : bind_opt->results()) {
+          struct in_addr v4{};
+          if (::inet_pton(AF_INET, cand.c_str(), &v4) == 1) {
+            const uint32_t h = ntohl(v4.s_addr);
+            if (h != 0u && ((h >> 24u) & 0xFFu) != 127u) {
+              unit_cfg.iab.ipsec_f1c_bind_addr = cand;
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
   for (auto& cell : unit_cfg.mobility_config.cells) {
     // Set gNB ID bit length of the neighbor cell to be equal to the current unit gNB ID bit length, if not explicitly
     // set.

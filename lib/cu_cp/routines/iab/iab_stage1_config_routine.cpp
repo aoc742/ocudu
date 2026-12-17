@@ -57,7 +57,11 @@ iab_stage1_config_routine::iab_stage1_config_routine(cu_cp_ue_index_t           
                                                      f1ap_ue_context_manager&           f1ap_ue_ctxt_mng_,
                                                      ue_manager&                        ue_mng_,
                                                      ocudulog::basic_logger&            logger_,
-                                                     cu_cp_iab_config                   iab_cfg_) :
+                                                     cu_cp_iab_config                   iab_cfg_,
+                                                     std::function<bool(const std::vector<uint32_t>&, const std::vector<uint32_t>&)>
+                                                                                        on_ipsec_provision_,
+                                                     std::function<void(const std::vector<uint32_t>&)>
+                                                                                        on_ipsec_remove_) :
   ue_index(ue_index_),
   is_mobile_iab(is_mobile_iab_),
   other_info(std::move(other_info_)),
@@ -68,7 +72,9 @@ iab_stage1_config_routine::iab_stage1_config_routine(cu_cp_ue_index_t           
   f1ap_ue_ctxt_mng(f1ap_ue_ctxt_mng_),
   ue_mng(ue_mng_),
   logger(logger_),
-  iab_cfg(std::move(iab_cfg_))
+  iab_cfg(std::move(iab_cfg_)),
+  on_ipsec_provision(std::move(on_ipsec_provision_)),
+  on_ipsec_remove(std::move(on_ipsec_remove_))
 {
 }
 
@@ -141,6 +147,9 @@ f1ap_ue_context_modification_request iab_stage1_config_routine::build_ue_ctxt_mo
 
 rrc_reconfiguration_procedure_request iab_stage1_config_routine::build_rrc_reconfig_request()
 {
+  assigned_f1c_ips.clear();
+  assigned_f1u_ips.clear();
+
   rrc_reconfiguration_procedure_request req;
   if (not ue_ctxt_mod_resp.du_to_cu_rrc_info.cell_group_cfg.empty()) {
     req.non_crit_ext.emplace().master_cell_group = ue_ctxt_mod_resp.du_to_cu_rrc_info.cell_group_cfg.copy();
@@ -166,6 +175,18 @@ rrc_reconfiguration_procedure_request iab_stage1_config_routine::build_rrc_recon
       item.donor_du_bap_address = donor_bap_address;
       if (tnl.type == f1ap_iab_tnl_address::addr_type::ipv4) {
         item.ipv4_address = tnl.ipv4_addr;
+        const uint32_t ip_u32 = (static_cast<uint32_t>(tnl.ipv4_addr[0]) << 24U) |
+                                (static_cast<uint32_t>(tnl.ipv4_addr[1]) << 16U) |
+                                (static_cast<uint32_t>(tnl.ipv4_addr[2]) << 8U) |
+                                static_cast<uint32_t>(tnl.ipv4_addr[3]);
+        if (not tnl.usage.has_value()) {
+          assigned_f1c_ips.push_back(ip_u32);
+          assigned_f1u_ips.push_back(ip_u32);
+        } else if (tnl.usage == f1ap_iab_tnl_address_usage::f1_u) {
+          assigned_f1u_ips.push_back(ip_u32);
+        } else if (tnl.usage == f1ap_iab_tnl_address_usage::f1_c) {
+          assigned_f1c_ips.push_back(ip_u32);
+        }
       } else if (tnl.type == f1ap_iab_tnl_address::addr_type::ipv6) {
         item.ipv6_address = tnl.ipv6_addr;
       } else if (tnl.type == f1ap_iab_tnl_address::addr_type::ipv6_prefix) {
@@ -179,6 +200,12 @@ rrc_reconfiguration_procedure_request iab_stage1_config_routine::build_rrc_recon
     fallback.ipv4_address         = make_fallback_stage1_ipv4(f1_ip_pool_prefix, ue_index);
     fallback.usage                = rrc_iab_ip_addr_cfg::ip_usage_t::f1_c;
     fallback.donor_du_bap_address = donor_bap_address;
+    {
+      const auto&    b      = *fallback.ipv4_address;
+      const uint32_t ip_u32 = (static_cast<uint32_t>(b[0]) << 24U) | (static_cast<uint32_t>(b[1]) << 16U) |
+                              (static_cast<uint32_t>(b[2]) << 8U) | static_cast<uint32_t>(b[3]);
+      assigned_f1c_ips.push_back(ip_u32);
+    }
     ip_list.to_add_mod_list.push_back(fallback);
   }
   req.iab_ip_addr_cfg_list_r16 = std::move(ip_list);
@@ -274,12 +301,20 @@ void iab_stage1_config_routine::operator()(coro_context<async_task<bool>>& ctx)
     target_rrc_ue = ue->get_rrc_ue();
   }
   rrc_req = build_rrc_reconfig_request();
+  if (on_ipsec_provision && not on_ipsec_provision(assigned_f1c_ips, assigned_f1u_ips)) {
+    logger.warning("ue={}: \"{}\" Aborting Stage-1 configuration — IAB IPsec provisioning failed", ue_index, name());
+    CORO_EARLY_RETURN(false);
+  }
   logger.info("ue={}: Sending Stage-1 IAB RRCReconfiguration (mobile_iab={} bap_addr=0x{:03x} donor_bap=0x{:03x})",
               ue_index,
               is_mobile_iab,
               bap_address,
               donor_bap_address);
   CORO_AWAIT_VALUE(rrc_ok, target_rrc_ue->handle_rrc_reconfiguration_request(rrc_req));
+
+  if (not rrc_ok && on_ipsec_remove && not assigned_f1c_ips.empty()) {
+    on_ipsec_remove(assigned_f1c_ips);
+  }
 
   CORO_RETURN(rrc_ok);
 }

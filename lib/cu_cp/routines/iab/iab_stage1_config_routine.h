@@ -10,8 +10,10 @@
 #include "ocudu/f1ap/cu_cp/f1ap_cu.h"
 #include "ocudu/rrc/rrc_types.h"
 #include "ocudu/support/async/async_task.h"
+#include <functional>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace ocudu::ocucp {
 
@@ -32,7 +34,11 @@ public:
                             f1ap_ue_context_manager&          f1ap_ue_ctxt_mng_,
                             ue_manager&                       ue_mng_,
                             ocudulog::basic_logger&           logger_,
-                            cu_cp_iab_config                  iab_cfg_ = {});
+                            cu_cp_iab_config                  iab_cfg_ = {},
+                            std::function<bool(const std::vector<uint32_t>&, const std::vector<uint32_t>&)>
+                                                                       on_ipsec_provision_ = {},
+                            std::function<void(const std::vector<uint32_t>&)>
+                                                                       on_ipsec_remove_    = {});
 
   void operator()(coro_context<async_task<bool>>& ctx);
 
@@ -54,6 +60,8 @@ private:
   ue_manager&                        ue_mng;
   ocudulog::basic_logger&            logger;
   cu_cp_iab_config                   iab_cfg;
+  std::function<bool(const std::vector<uint32_t>&, const std::vector<uint32_t>&)> on_ipsec_provision;
+  std::function<void(const std::vector<uint32_t>&)>                               on_ipsec_remove;
 
   f1ap_iab_tnl_address_request          tnl_req;
   f1ap_iab_tnl_address_response         tnl_resp;
@@ -62,6 +70,8 @@ private:
   rrc_reconfiguration_procedure_request rrc_req;
   rrc_ue_interface*                     target_rrc_ue = nullptr;
   bool                                  rrc_ok        = false;
+  std::vector<uint32_t>                 assigned_f1c_ips;
+  std::vector<uint32_t>                 assigned_f1u_ips;
 };
 
 } // namespace ocudu::ocucp

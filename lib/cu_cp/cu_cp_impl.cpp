@@ -59,10 +59,12 @@
 #include "ocudu/ran/cu_cp_location_reporting_types.h"
 #include "ocudu/ran/plmn_identity.h"
 #include "ocudu/ran/time/radio_frame.h"
+#include "ocudu/security/iab_ipsec_xfrm.h"
 #include "ocudu/support/async/async_no_op_task.h"
 #include "ocudu/support/async/coroutine.h"
 #include "ocudu/support/synchronization/sync_event.h"
 #include "ocudu/xnap/xnap.h"
+#include <arpa/inet.h>
 #include <chrono>
 #include <dlfcn.h>
 #include <future>
@@ -1995,6 +1997,12 @@ void cu_cp_impl::handle_xnap_ue_context_release_received(cu_cp_ue_index_t ue_ind
     params.on_arm_tnl_migration = [this](cu_cp_du_index_t du_idx) {
       controller.du_connection_handler().arm_du_tnl_migration(du_idx);
     };
+    params.on_ipsec_provision = [this](const std::vector<uint32_t>& f1c_ips, const std::vector<uint32_t>& f1u_ips) {
+      return provision_iab_ipsec_and_notify_cu_up(f1c_ips, f1u_ips);
+    };
+    params.on_ipsec_remove = [this](const std::vector<uint32_t>& f1c_ips) {
+      remove_iab_ipsec_tunnels(f1c_ips);
+    };
     common_task_sched.schedule(launch_async<iab_miab_migration_routine>(std::move(params),
                                                                         ue_mng,
                                                                         du_db,
@@ -2464,11 +2472,25 @@ async_task<void> cu_cp_impl::handle_ue_removal_request(cu_cp_ue_index_t ue_index
       du_proc_removal_handler = &du_proc->get_du_processor_ue_removal_handler();
       pdcp_removal_handler    = &du_proc->get_pdcp_ue_removal_handler();
       f1ap_removal_handler    = &du_proc->get_f1ap_handler();
-    } else if (iab_topo_mng != nullptr and iab_topo_mng->on_ue_removed(ue_index)) {
+    } else if (iab_topo_mng != nullptr) {
+      if (auto bap = iab_topo_mng->find_bap_by_ue_index(ue_index); bap.has_value()) {
+        if (const auto* node = iab_topo_mng->find_node(*bap); node != nullptr and not node->du_index.has_value()) {
+          remove_iab_ipsec_tunnels(node->tnl_ipv4_addrs);
+        }
+      }
+      if (iab_topo_mng->on_ue_removed(ue_index)) {
+        schedule_iab_route_update();
+      }
+    }
+  } else if (iab_topo_mng != nullptr) {
+    if (auto bap = iab_topo_mng->find_bap_by_ue_index(ue_index); bap.has_value()) {
+      if (const auto* node = iab_topo_mng->find_node(*bap); node != nullptr and not node->du_index.has_value()) {
+        remove_iab_ipsec_tunnels(node->tnl_ipv4_addrs);
+      }
+    }
+    if (iab_topo_mng->on_ue_removed(ue_index)) {
       schedule_iab_route_update();
     }
-  } else if (iab_topo_mng != nullptr and iab_topo_mng->on_ue_removed(ue_index)) {
-    schedule_iab_route_update();
   }
 
   ngap_interface*                  ngap                 = ngap_db.find_ngap(ue->get_ue_context().amf_index);
@@ -3055,6 +3077,11 @@ void cu_cp_impl::handle_e_cid_measurement_failure_indication(const e_cid_measure
 void cu_cp_impl::handle_du_added(cu_cp_du_index_t du_index)
 {
   auto& du_impl = static_cast<du_processor_impl&>(du_db.get_du_processor(du_index));
+  du_impl.attach_iab_ipsec_provisioner(
+      [this](const std::vector<uint32_t>& f1c_ips, const std::vector<uint32_t>& f1u_ips) {
+        return provision_iab_ipsec_and_notify_cu_up(f1c_ips, f1u_ips);
+      },
+      [this](const std::vector<uint32_t>& f1c_ips) { remove_iab_ipsec_tunnels(f1c_ips); });
   if (iab_topo_mng != nullptr) {
     du_impl.attach_iab_topology_manager(
         iab_topo_mng.get(),
@@ -3162,8 +3189,18 @@ void cu_cp_impl::register_iab_stage1_handler(cu_cp_du_index_t du_index, cu_cp_ia
 
 void cu_cp_impl::handle_du_removed(cu_cp_du_index_t du_index)
 {
-  if (iab_topo_mng != nullptr and iab_topo_mng->on_du_removed(du_index)) {
-    schedule_iab_route_update();
+  if (iab_topo_mng != nullptr) {
+    if (auto bap = iab_topo_mng->find_bap_by_du_index(du_index); bap.has_value()) {
+      if (const auto* node = iab_topo_mng->find_node(*bap); node != nullptr) {
+        remove_iab_ipsec_tunnels(node->tnl_ipv4_addrs);
+      }
+    }
+    if (iab_topo_mng->on_du_removed(du_index)) {
+      schedule_iab_route_update();
+    }
+  } else if (not active_iab_f1c_ipsec_ips.empty() and du_db.get_du_processor_indexes().size() <= 1U) {
+    auto stale_ips = std::move(active_iab_f1c_ipsec_ips);
+    remove_iab_ipsec_tunnels(stale_ips);
   }
 
   iab_stage1_handlers.erase(du_index);
@@ -3238,6 +3275,144 @@ void cu_cp_impl::schedule_iab_route_update()
       })) {
     iab_route_update_in_flight = false;
     logger.warning("Failed to defer IAB route update routine");
+  }
+}
+
+bool cu_cp_impl::provision_iab_ipsec_and_notify_cu_up(const std::vector<uint32_t>& f1c_ips,
+                                                      const std::vector<uint32_t>& f1u_ips)
+{
+  if (not cfg.iab.ipsec_enabled) {
+    return true;
+  }
+  if (stopped.load(std::memory_order_acquire)) {
+    return false;
+  }
+
+  auto psk_res = security::parse_iab_psk_hex(cfg.iab.ipsec_psk_hex);
+  if (not psk_res.has_value()) {
+    logger.warning("Cannot provision IAB IPsec: {}", psk_res.error());
+    return false;
+  }
+  const auto& psk_raw = psk_res.value();
+
+  std::vector<uint32_t> provisioned_f1c_ips;
+  if (not f1c_ips.empty()) {
+    auto local_f1c_res = security::parse_ipv4_be(cfg.iab.ipsec_f1c_bind_addr);
+    if (not local_f1c_res.has_value() or not security::is_valid_iab_ipsec_ipv4_be(*local_f1c_res)) {
+      logger.warning("F1-C XFRM provisioning failed: invalid or loopback ipsec_f1c_bind_addr='{}'",
+                     cfg.iab.ipsec_f1c_bind_addr);
+      return false;
+    }
+
+    security::iab_ipsec_xfrm_config xfrm_cfg{};
+    xfrm_cfg.enabled  = true;
+    xfrm_cfg.backend  = (cfg.iab.ipsec_backend == "strongswan") ? security::iab_ipsec_backend::strongswan
+                                                                : security::iab_ipsec_backend::xfrm;
+    xfrm_cfg.psk_hex  = cfg.iab.ipsec_psk_hex;
+    xfrm_cfg.spi_base = cfg.iab.ipsec_spi_base;
+    xfrm_cfg.dry_run  = cfg.iab.ipsec_dry_run;
+    security::iab_ipsec_xfrm_manager xfrm_mgr(xfrm_cfg);
+
+    for (uint32_t f1c_u32 : f1c_ips) {
+      security::iab_ipsec_tunnel_spec spec{};
+      spec.local_ipv4_be  = *local_f1c_res;
+      spec.remote_ipv4_be = htonl(f1c_u32);
+      spec.iab_du_ipv4_be = htonl(f1c_u32);
+      spec.is_f1u         = false;
+      spec.local_is_donor = true;
+      auto prov_res       = xfrm_mgr.provision_tunnel_pair(spec);
+      if (not prov_res.has_value()) {
+        logger.warning("IAB F1-C IPsec SA/SPD provisioning failed for {}: {}",
+                       security::format_ipv4_be(spec.remote_ipv4_be),
+                       prov_res.error());
+        remove_iab_ipsec_tunnels(provisioned_f1c_ips);
+        return false;
+      }
+      provisioned_f1c_ips.push_back(f1c_u32);
+      if (std::find(active_iab_f1c_ipsec_ips.begin(), active_iab_f1c_ipsec_ips.end(), f1c_u32) ==
+          active_iab_f1c_ipsec_ips.end()) {
+        active_iab_f1c_ipsec_ips.push_back(f1c_u32);
+      }
+    }
+  }
+
+  const std::vector<uint32_t>& eff_f1u = not f1u_ips.empty() ? f1u_ips : f1c_ips;
+  if (eff_f1u.empty()) {
+    return true;
+  }
+
+  if (not security::is_valid_iab_ipsec_ipv4(cfg.iab.ipsec_cu_up_addr)) {
+    logger.warning("Cannot dispatch E1AP Proc 28 IABPSKNotification: invalid or loopback ipsec_cu_up_addr='{}'",
+                   cfg.iab.ipsec_cu_up_addr);
+    remove_iab_ipsec_tunnels(provisioned_f1c_ips);
+    return false;
+  }
+
+  auto psk_buf_res = byte_buffer::create(span<const uint8_t>(psk_raw.data(), psk_raw.size()));
+  if (not psk_buf_res.has_value()) {
+    logger.warning("Failed to allocate byte_buffer for IABPSKNotification PSK");
+    remove_iab_ipsec_tunnels(provisioned_f1c_ips);
+    return false;
+  }
+
+  e1ap_iab_psk_notification notif{};
+  for (uint32_t du_u32 : eff_f1u) {
+    e1ap_iab_donor_cu_up_psk_info_item item{};
+    item.iab_donor_cu_up_psk        = psk_buf_res.value().copy();
+    item.iab_donor_cu_up_ip_address = transport_layer_address::create_from_string(cfg.iab.ipsec_cu_up_addr);
+    item.iab_du_ip_address          = iab_topology_manager::u32_to_tla(du_u32);
+    notif.psk_info_list.push_back(std::move(item));
+  }
+
+  for (uint32_t cu_up_idx = 0U; cu_up_idx < cfg.admission.max_nof_cu_ups; ++cu_up_idx) {
+    if (cu_up_processor* cu_up_proc = cu_up_db.find_cu_up_processor(uint_to_cu_cp_cu_up_index(cu_up_idx));
+        cu_up_proc != nullptr) {
+      cu_up_proc->get_e1ap_handler().handle_iab_psk_notification(notif);
+      logger.info("cu_up={}: Dispatched E1AP Proc 28 IABPSKNotification ({} entries)",
+                  cu_up_idx,
+                  notif.psk_info_list.size());
+    }
+  }
+  return true;
+}
+
+void cu_cp_impl::remove_iab_ipsec_tunnels(const std::vector<uint32_t>& f1c_ips)
+{
+  if (not cfg.iab.ipsec_enabled or f1c_ips.empty()) {
+    return;
+  }
+  auto psk_res       = security::parse_iab_psk_hex(cfg.iab.ipsec_psk_hex);
+  auto local_f1c_res = security::parse_ipv4_be(cfg.iab.ipsec_f1c_bind_addr);
+  if (not psk_res.has_value() or not local_f1c_res.has_value() or
+      not security::is_valid_iab_ipsec_ipv4_be(*local_f1c_res)) {
+    return;
+  }
+
+  security::iab_ipsec_xfrm_config xfrm_cfg{};
+  xfrm_cfg.enabled  = true;
+  xfrm_cfg.backend  = (cfg.iab.ipsec_backend == "strongswan") ? security::iab_ipsec_backend::strongswan
+                                                              : security::iab_ipsec_backend::xfrm;
+  xfrm_cfg.psk_hex  = cfg.iab.ipsec_psk_hex;
+  xfrm_cfg.spi_base = cfg.iab.ipsec_spi_base;
+  xfrm_cfg.dry_run  = cfg.iab.ipsec_dry_run;
+  security::iab_ipsec_xfrm_manager xfrm_mgr(xfrm_cfg);
+
+  for (uint32_t f1c_u32 : f1c_ips) {
+    security::iab_ipsec_tunnel_spec spec{};
+    spec.local_ipv4_be  = *local_f1c_res;
+    spec.remote_ipv4_be = htonl(f1c_u32);
+    spec.iab_du_ipv4_be = htonl(f1c_u32);
+    spec.is_f1u         = false;
+    spec.local_is_donor = true;
+    auto rm_res         = xfrm_mgr.remove_tunnel_pair(spec);
+    if (not rm_res.has_value()) {
+      logger.warning("IAB F1-C IPsec teardown warning for {}: {}",
+                     security::format_ipv4_be(spec.remote_ipv4_be),
+                     rm_res.error());
+    }
+    active_iab_f1c_ipsec_ips.erase(
+        std::remove(active_iab_f1c_ipsec_ips.begin(), active_iab_f1c_ipsec_ips.end(), f1c_u32),
+        active_iab_f1c_ipsec_ips.end());
   }
 }
 
@@ -3671,6 +3846,7 @@ cu_cp_impl::handle_xnap_iab_transport_migration_management_request(
           }
           rrc_req.iab_ip_addr_cfg_list_r16 = std::move(ip_list);
           rrc_req.meas_cfg                 = rrc_ue->generate_meas_config(std::nullopt);
+          // Non-F1-terminating Target Donor-CU 2 does not terminate F1-C/F1-U or trigger local IPsec/E1AP Proc 28.
         } else {
           rrc_ue = nullptr;
         }

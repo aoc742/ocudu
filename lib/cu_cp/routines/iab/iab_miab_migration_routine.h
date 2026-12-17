@@ -39,6 +39,8 @@ struct miab_migration_params {
   std::optional<transport_layer_address> donor_f1c_addr;
   uint32_t                        max_nof_cu_ups                      = 8;
   std::function<void(cu_cp_du_index_t)> on_arm_tnl_migration;
+  std::function<bool(const std::vector<uint32_t>&, const std::vector<uint32_t>&)> on_ipsec_provision;
+  std::function<void(const std::vector<uint32_t>&)>                               on_ipsec_remove;
 };
 
 /// Orchestrates TS 38.401 §8.16 inter-donor mIAB migration on F1-terminating Donor-CU 1

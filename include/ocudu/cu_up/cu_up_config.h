@@ -118,6 +118,12 @@ struct cu_up_config {
   std::vector<std::string> plmns;
   /// CU-UP statistics report period in seconds.
   std::chrono::seconds statistics_report_period;
+  /// Rel-18 NDS/IP F1-U IPsec transport hardening parameters (disabled by default).
+  bool        ipsec_enabled = false;
+  std::string ipsec_backend = "xfrm";
+  uint32_t    ipsec_spi_base = 0x10000u;
+  std::string ipsec_f1u_bind_addr;
+  bool        ipsec_dry_run = false;
 };
 
 /// CU-UP dependencies.

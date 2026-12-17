@@ -153,6 +153,11 @@ struct cu_up_unit_config {
   std::vector<std::string> plmn_list;
   /// Test mode.
   cu_up_unit_test_mode_config test_mode_cfg;
+  /// Rel-18 NDS/IP F1-U IPsec transport hardening (disabled by default).
+  bool        ipsec_enabled = false;
+  std::string ipsec_backend = "xfrm";
+  uint32_t    ipsec_spi_base = 0x10000u;
+  std::string ipsec_f1u_bind_addr;
 };
 
 } // namespace ocudu

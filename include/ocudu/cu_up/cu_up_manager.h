@@ -46,6 +46,10 @@ public:
   virtual async_task<e1ap_iab_up_tnl_address_update_response>
   handle_iab_up_tnl_address_update(const e1ap_iab_up_tnl_address_update_request& msg) = 0;
 
+  /// \brief Handle IABPSKNotification (proc 28, Class 2).
+  /// \param[in] msg The IAB PSK notification from CU-CP carrying F1-U PSK & endpoints.
+  virtual void handle_iab_psk_notification(const e1ap_iab_psk_notification& msg) { (void)msg; }
+
   /// \brief Handles the loss of the E1 connection, or a failed initial E1 setup, by retrying the E1 setup.
   /// \param[in] e1_index E1 interface whose connection was lost.
   /// \param[in] setup_fail_cause Cause of the E1 Setup Failure, if the CU-CP rejected the E1 setup.
@@ -85,6 +89,12 @@ public:
   virtual async_task<void> stop()             = 0;
   virtual async_task<void> enable_test_mode() = 0;
   virtual size_t           get_nof_ues()      = 0;
+
+  virtual uint64_t           get_ipsec_provisioned_count() const { return 0; }
+  virtual uint64_t           get_ipsec_rejected_count() const { return 0; }
+  virtual std::string        get_last_ipsec_local_ip() const { return {}; }
+  virtual uint32_t           get_last_ipsec_out_spi() const { return 0; }
+  virtual uint32_t           get_last_ipsec_in_spi() const { return 0; }
 };
 
 } // namespace ocudu::ocuup

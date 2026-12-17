@@ -192,6 +192,19 @@ static void configure_cli11_cu_up_args(CLI::App& app, cu_up_unit_config& cu_up_p
       ->pattern("^[0-9]{5,6}$")
       ->min_length(5)
       ->max_length(6);
+
+  add_option(app, "--ipsec_enabled", cu_up_params.ipsec_enabled, "Enable Rel-18 NDS/IP F1-U IPsec protection")
+      ->capture_default_str();
+  add_option(app, "--ipsec_backend", cu_up_params.ipsec_backend, "IAB IPsec backend (xfrm or strongswan)")
+      ->capture_default_str()
+      ->check(CLI::IsMember({"xfrm", "strongswan"}));
+  add_option(app, "--ipsec_spi_base", cu_up_params.ipsec_spi_base, "Deterministic base SPI for IAB F1-U IPsec SAs")
+      ->capture_default_str();
+  add_option(app,
+             "--ipsec_f1u_bind_addr",
+             cu_up_params.ipsec_f1u_bind_addr,
+             "Local non-loopback IPv4 bind address for F1-U IPsec ESP tunnels")
+      ->capture_default_str();
 }
 
 static void configure_cli11_log_args(CLI::App& app, cu_up_unit_logger_config& log_params)

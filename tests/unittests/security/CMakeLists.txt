@@ -24,3 +24,7 @@ gtest_discover_tests(ciphering_engine_test)
 add_executable(k_gnb_star_gen_helper k_gnb_star_gen_helper.cpp)
 target_include_directories(k_gnb_star_gen_helper PRIVATE ${CMAKE_SOURCE_DIR})
 target_link_libraries(k_gnb_star_gen_helper ocudu_security ocudu_support ocudulog)
+
+add_executable(iab_ipsec_xfrm_test iab_ipsec_xfrm_test.cpp)
+target_link_libraries(iab_ipsec_xfrm_test ocudu_security ocudu_support ocudulog gtest gtest_main)
+gtest_discover_tests(iab_ipsec_xfrm_test)

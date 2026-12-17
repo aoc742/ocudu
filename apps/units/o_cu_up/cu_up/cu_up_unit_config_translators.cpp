@@ -82,6 +82,10 @@ ocuup::cu_up_config ocudu::generate_cu_up_config(const cu_up_unit_config& config
                              : std::chrono::milliseconds{0}},
       .plmns                    = config.plmn_list,
       .statistics_report_period = std::chrono::duration_cast<std::chrono::seconds>(config.metrics.cu_up_report_period),
+      .ipsec_enabled            = config.ipsec_enabled,
+      .ipsec_backend            = config.ipsec_backend,
+      .ipsec_spi_base           = config.ipsec_spi_base,
+      .ipsec_f1u_bind_addr      = config.ipsec_f1u_bind_addr,
   };
 }
 

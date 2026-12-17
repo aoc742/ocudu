@@ -219,6 +219,12 @@ void iab_miab_migration_routine::operator()(coro_context<async_task<void>>& ctx)
   if (iab_topo_mng != nullptr and params.miab_bap_address != 0 and not new_f1c_ips.empty()) {
     iab_topo_mng->update_node_tnl_ips(params.miab_bap_address, new_f1c_ips, new_f1u_ips);
   }
+  if (params.on_ipsec_provision and (not new_f1c_ips.empty() or not new_f1u_ips.empty())) {
+    if (not params.on_ipsec_provision(new_f1c_ips, new_f1u_ips)) {
+      logger.warning("ue={}: Aborting {} — new TNL IAB IPsec provisioning failed", params.old_mt_ue_index, name());
+      CORO_EARLY_RETURN();
+    }
+  }
 
   if (not new_f1u_ips.empty()) {
     {
@@ -273,6 +279,17 @@ void iab_miab_migration_routine::operator()(coro_context<async_task<void>>& ctx)
     mod_req.mobile_iab_authorization_status = true;
     CORO_AWAIT_VALUE(mod_resp, xnap->handle_iab_transport_migration_modification(mod_req));
     logger.info("IABTransportMigrationModification completed (success={})", mod_resp.success);
+    if (not mod_resp.success) {
+      if (params.on_ipsec_remove and not new_f1c_ips.empty()) {
+        params.on_ipsec_remove(new_f1c_ips);
+      }
+      CORO_EARLY_RETURN();
+    }
+  }
+
+  // Tear down stale old Donor-DU 1 F1-C XFRM tunnels after migration completes.
+  if (params.on_ipsec_remove and not params.old_f1c_ips.empty()) {
+    params.on_ipsec_remove(params.old_f1c_ips);
   }
 
   if (on_routes_dirty) {

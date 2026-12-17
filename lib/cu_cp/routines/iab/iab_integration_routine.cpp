@@ -61,7 +61,11 @@ iab_integration_routine::iab_integration_routine(cu_cp_ue_index_t               
                                                  iab_topology_manager*              topo_mng_,
                                                  std::function<void()>              on_integration_complete_,
                                                  ocudulog::basic_logger&            logger_,
-                                                 cu_cp_iab_config                   iab_cfg_) :
+                                                 cu_cp_iab_config                   iab_cfg_,
+                                                 std::function<bool(const std::vector<uint32_t>&, const std::vector<uint32_t>&)>
+                                                                                    on_ipsec_provision_,
+                                                 std::function<void(const std::vector<uint32_t>&)>
+                                                                                    on_ipsec_remove_) :
   ue_index(ue_index_),
   parent_du_index(parent_du_index_),
   is_mobile_iab(is_mobile_iab_),
@@ -76,7 +80,9 @@ iab_integration_routine::iab_integration_routine(cu_cp_ue_index_t               
   topo_mng(topo_mng_),
   on_integration_complete(std::move(on_integration_complete_)),
   logger(logger_),
-  iab_cfg(std::move(iab_cfg_))
+  iab_cfg(std::move(iab_cfg_)),
+  on_ipsec_provision(std::move(on_ipsec_provision_)),
+  on_ipsec_remove(std::move(on_ipsec_remove_))
 {
 }
 
@@ -184,7 +190,7 @@ std::optional<rrc_reconfiguration_procedure_request> iab_integration_routine::bu
           assigned_f1u_ips.push_back(ip_u32);
         } else if (tnl.usage == f1ap_iab_tnl_address_usage::f1_u) {
           assigned_f1u_ips.push_back(ip_u32);
-        } else {
+        } else if (tnl.usage == f1ap_iab_tnl_address_usage::f1_c) {
           assigned_f1c_ips.push_back(ip_u32);
         }
       } else if (tnl.type == f1ap_iab_tnl_address::addr_type::ipv6) {
@@ -327,6 +333,10 @@ void iab_integration_routine::operator()(coro_context<async_task<bool>>& ctx)
     }
     rrc_req = std::move(*maybe_rrc);
   }
+  if (on_ipsec_provision && not on_ipsec_provision(assigned_f1c_ips, assigned_f1u_ips)) {
+    logger.warning("ue={}: \"{}\" Aborting integration — IAB IPsec provisioning failed", ue_index, name());
+    CORO_EARLY_RETURN(false);
+  }
   logger.info("ue={}: Sending IAB RRCReconfiguration (mobile_iab={} bap_addr=0x{:03x} parent_bap=0x{:03x} donor_bap=0x{:03x})",
               ue_index,
               is_mobile_iab,
@@ -350,6 +360,8 @@ void iab_integration_routine::operator()(coro_context<async_task<bool>>& ctx)
     if (on_integration_complete) {
       on_integration_complete();
     }
+  } else if (on_ipsec_remove && not assigned_f1c_ips.empty()) {
+    on_ipsec_remove(assigned_f1c_ips);
   }
 
   CORO_RETURN(rrc_ok);

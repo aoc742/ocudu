@@ -85,8 +85,10 @@ public:
                                              bool                              is_mobile_iab,
                                              std::optional<rrc_iab_other_info> other_info) override;
 
-  using donor_f1ap_if_lookup_fn  = std::function<f1ap_interface_management_handler*()>;
+  using donor_f1ap_if_lookup_fn = std::function<f1ap_interface_management_handler*()>;
   using tnl_migration_handler_t = std::function<std::optional<du_setup_result::accepted>(const du_setup_request&)>;
+  using ipsec_provision_fn_t    = std::function<bool(const std::vector<uint32_t>&, const std::vector<uint32_t>&)>;
+  using ipsec_remove_fn_t       = std::function<void(const std::vector<uint32_t>&)>;
 
   /// Attaches the CU-CP-wide dynamic IAB topology manager and route-dirty notification callback.
   void attach_iab_topology_manager(iab_topology_manager*   topo_mng_,
@@ -96,6 +98,13 @@ public:
     iab_topo_mng        = topo_mng_;
     on_iab_routes_dirty = std::move(on_routes_dirty_);
     donor_f1ap_lookup   = std::move(donor_f1ap_lookup_);
+  }
+
+  /// Attaches the Phase 9 IAB IPsec F1-C XFRM + E1AP Proc 28 provisioning & rollback callbacks.
+  void attach_iab_ipsec_provisioner(ipsec_provision_fn_t fn, ipsec_remove_fn_t rem_fn = {})
+  {
+    on_iab_ipsec_provision = std::move(fn);
+    on_iab_ipsec_remove    = std::move(rem_fn);
   }
 
   /// Attaches the controlled F1-C TNL migration rebind handler invoked on incoming F1SetupRequest.
@@ -212,6 +221,8 @@ private:
   std::function<void()>   on_iab_routes_dirty;
   donor_f1ap_if_lookup_fn donor_f1ap_lookup;
   tnl_migration_handler_t tnl_migration_handler;
+  ipsec_provision_fn_t    on_iab_ipsec_provision;
+  ipsec_remove_fn_t       on_iab_ipsec_remove;
 
   /// Components.
   std::unique_ptr<f1ap_cu> f1ap;

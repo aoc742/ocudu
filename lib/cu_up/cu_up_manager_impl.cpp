@@ -8,6 +8,7 @@
 #include "routines/cu_up_bearer_context_modification_routine.h"
 #include "routines/cu_up_e1_connection_loss_routine.h"
 #include "routines/cu_up_test_mode_routines.h"
+#include "ocudu/security/iab_ipsec_xfrm.h"
 #include "ocudu/support/async/async_no_op_task.h"
 #include "ocudu/support/async/execute_on_blocking.h"
 #include <arpa/inet.h>
@@ -57,6 +58,11 @@ cu_up_manager_impl::cu_up_manager_impl(const cu_up_manager_impl_config&       co
   qos(config.qos),
   ngu_cfg(config.ngu_cfg),
   test_mode_cfg(config.test_mode_cfg),
+  ipsec_enabled(config.ipsec_enabled),
+  ipsec_backend(config.ipsec_backend),
+  ipsec_spi_base(config.ipsec_spi_base),
+  ipsec_f1u_bind_addr(config.ipsec_f1u_bind_addr),
+  ipsec_dry_run(config.ipsec_dry_run),
   ngu_demux(dependencies.ngu_demux),
   exec_mapper(dependencies.exec_mapper),
   timers(dependencies.timers),
@@ -301,6 +307,85 @@ cu_up_manager_impl::handle_iab_up_tnl_address_update(const e1ap_iab_up_tnl_addre
                 resp.ul_up_tnl_address_to_update_list.size());
     CORO_RETURN(std::move(resp));
   });
+}
+
+void cu_up_manager_impl::handle_iab_psk_notification(const e1ap_iab_psk_notification& msg)
+{
+  if (!ipsec_enabled) {
+    return;
+  }
+
+  for (const auto& item : msg.psk_info_list) {
+    if (item.iab_donor_cu_up_psk.length() != 32) {
+      logger.warning("Rejecting E1AP IABPSKNotification entry: PSK length {} != 32 bytes",
+                     item.iab_donor_cu_up_psk.length());
+      ++ipsec_rejected_count;
+      continue;
+    }
+
+    static constexpr char hex_chars[] = "0123456789abcdef";
+    std::string           psk_hex;
+    psk_hex.reserve(64);
+    for (uint8_t b : item.iab_donor_cu_up_psk) {
+      psk_hex.push_back(hex_chars[(b >> 4) & 0x0Fu]);
+      psk_hex.push_back(hex_chars[b & 0x0Fu]);
+    }
+
+    const std::string local_ip =
+        !ipsec_f1u_bind_addr.empty() ? ipsec_f1u_bind_addr : item.iab_donor_cu_up_ip_address.to_string();
+    if (!security::is_valid_iab_ipsec_ipv4(local_ip)) {
+      logger.warning("Rejecting E1AP IABPSKNotification entry: invalid or loopback local F1-U IP '{}'", local_ip);
+      ++ipsec_rejected_count;
+      continue;
+    }
+
+    const std::string du_ip = item.iab_du_ip_address.to_string();
+    if (!security::is_valid_iab_ipsec_ipv4(du_ip)) {
+      logger.warning("Rejecting E1AP IABPSKNotification entry: invalid or loopback IAB-DU IP '{}'", du_ip);
+      ++ipsec_rejected_count;
+      continue;
+    }
+
+    auto local_be = security::parse_ipv4_be(local_ip);
+    auto du_be    = security::parse_ipv4_be(du_ip);
+    if (!local_be.has_value() || !du_be.has_value()) {
+      ++ipsec_rejected_count;
+      continue;
+    }
+
+    security::iab_ipsec_xfrm_config xcfg{};
+    xcfg.enabled  = true;
+    xcfg.backend  = (ipsec_backend == "strongswan") ? security::iab_ipsec_backend::strongswan
+                                                    : security::iab_ipsec_backend::xfrm;
+    xcfg.psk_hex  = std::move(psk_hex);
+    xcfg.spi_base = ipsec_spi_base;
+    xcfg.dry_run  = ipsec_dry_run;
+
+    security::iab_ipsec_xfrm_manager xfrm_mgr(xcfg);
+    security::iab_ipsec_tunnel_spec  spec{};
+    spec.local_ipv4_be  = *local_be;
+    spec.remote_ipv4_be = *du_be;
+    spec.iab_du_ipv4_be = *du_be;
+    spec.is_f1u         = true;
+    spec.local_is_donor = true;
+
+    auto prov = xfrm_mgr.provision_tunnel_pair(spec);
+    if (!prov.has_value()) {
+      ++ipsec_rejected_count;
+      logger.warning("IAB F1-U IPsec SA/SPD provisioning failed ({} <-> {}): {}", local_ip, du_ip, prov.error());
+      continue;
+    }
+
+    ++ipsec_provisioned_count;
+    last_ipsec_local_ip = local_ip;
+    last_ipsec_out_spi  = prov->outbound_spi;
+    last_ipsec_in_spi   = prov->inbound_spi;
+    logger.info("Provisioned F1-U IPsec tunnel for IAB-DU {}: local={} out_spi=0x{:x} in_spi=0x{:x}",
+                du_ip,
+                local_ip,
+                last_ipsec_out_spi,
+                last_ipsec_in_spi);
+  }
 }
 
 //

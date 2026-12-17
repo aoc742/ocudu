@@ -551,6 +551,12 @@ struct cu_cp_unit_iab_config {
   std::vector<uint32_t> hsna_hard_slots;
   std::vector<uint32_t> hsna_soft_slots;
   std::vector<uint32_t> hsna_na_slots;
+  bool                  ipsec_enabled       = false;
+  std::string           ipsec_backend       = "xfrm";
+  std::string           ipsec_psk_hex;
+  std::string           ipsec_f1c_bind_addr;
+  std::string           ipsec_cu_up_addr    = "10.53.2.11";
+  uint32_t              ipsec_spi_base      = 0x10000u;
 };
 
 /// CU-CP application unit configuration.

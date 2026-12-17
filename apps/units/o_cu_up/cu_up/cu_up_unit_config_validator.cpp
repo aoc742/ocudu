@@ -9,6 +9,7 @@
 #include "ocudu/adt/span.h"
 #include "ocudu/ran/plmn_identity.h"
 #include <algorithm>
+#include <arpa/inet.h>
 
 using namespace ocudu;
 
@@ -99,6 +100,25 @@ bool ocudu::validate_cu_up_unit_config(const cu_up_unit_config& config, bool tra
 
   if (!validate_ngu_sockets_appconfig(config.ngu_cfg.ngu_socket_cfg)) {
     return false;
+  }
+
+  if (config.ipsec_enabled) {
+    if (config.ipsec_backend != "xfrm" && config.ipsec_backend != "strongswan") {
+      fmt::println("Invalid cu_up.ipsec_backend='{}'. Expected 'xfrm' or 'strongswan'.", config.ipsec_backend);
+      return false;
+    }
+    struct in_addr v4{};
+    if (config.ipsec_f1u_bind_addr.empty() || ::inet_pton(AF_INET, config.ipsec_f1u_bind_addr.c_str(), &v4) != 1) {
+      fmt::println("Invalid cu_up.ipsec_f1u_bind_addr='{}': must be a valid non-zero non-loopback IPv4.",
+                   config.ipsec_f1u_bind_addr);
+      return false;
+    }
+    const uint32_t h = ntohl(v4.s_addr);
+    if (h == 0u || ((h >> 24u) & 0xFFu) == 127u) {
+      fmt::println("Invalid cu_up.ipsec_f1u_bind_addr='{}': loopback/wildcard IPv4 is disallowed.",
+                   config.ipsec_f1u_bind_addr);
+      return false;
+    }
   }
 
   return true;

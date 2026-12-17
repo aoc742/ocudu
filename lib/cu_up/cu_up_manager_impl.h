@@ -25,6 +25,11 @@ struct cu_up_manager_impl_config {
   std::map<five_qi_t, cu_up_qos_config> qos;
   ngu_interface_config                  ngu_cfg;
   cu_up_test_mode_config                test_mode_cfg;
+  bool                                  ipsec_enabled  = false;
+  std::string                           ipsec_backend  = "xfrm";
+  uint32_t                              ipsec_spi_base = 0x10000u;
+  std::string                           ipsec_f1u_bind_addr;
+  bool                                  ipsec_dry_run  = false;
 };
 
 /// CU-UP manager implementation dependencies.
@@ -80,6 +85,15 @@ public:
   handle_iab_up_tnl_address_update(const e1ap_iab_up_tnl_address_update_request& msg) override;
 
   // See interface for documentation.
+  void handle_iab_psk_notification(const e1ap_iab_psk_notification& msg) override;
+
+  uint64_t    get_ipsec_provisioned_count() const override { return ipsec_provisioned_count; }
+  uint64_t    get_ipsec_rejected_count() const override { return ipsec_rejected_count; }
+  std::string get_last_ipsec_local_ip() const override { return last_ipsec_local_ip; }
+  uint32_t    get_last_ipsec_out_spi() const override { return last_ipsec_out_spi; }
+  uint32_t    get_last_ipsec_in_spi() const override { return last_ipsec_in_spi; }
+
+  // See interface for documentation.
   [[nodiscard]] bool schedule_cu_up_async_task(async_task<void> task) override;
 
   // See interface for documentation.
@@ -131,6 +145,16 @@ private:
   const network_interface_config                      net_cfg;
   const ngu_interface_config                          ngu_cfg;
   const cu_up_test_mode_config                        test_mode_cfg;
+  bool                                                ipsec_enabled  = false;
+  std::string                                         ipsec_backend  = "xfrm";
+  uint32_t                                            ipsec_spi_base = 0x10000u;
+  std::string                                         ipsec_f1u_bind_addr;
+  bool                                                ipsec_dry_run  = false;
+  uint64_t                                            ipsec_provisioned_count = 0;
+  uint64_t                                            ipsec_rejected_count    = 0;
+  std::string                                         last_ipsec_local_ip;
+  uint32_t                                            last_ipsec_out_spi = 0;
+  uint32_t                                            last_ipsec_in_spi  = 0;
   gtpu_demux&                                         ngu_demux;
   cu_up_executor_mapper&                              exec_mapper;
   timer_manager&                                      timers;

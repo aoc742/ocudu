@@ -99,6 +99,15 @@ public:
     return cu_up_handler->handle_iab_up_tnl_address_update(msg);
   }
 
+  void on_iab_psk_notification_received(const e1ap_iab_psk_notification& msg) override
+  {
+    if (cu_up_handler == nullptr) {
+      logger.warning("Could not handle IABPSKNotification, no CU-UP handler present");
+      return;
+    }
+    cu_up_handler->handle_iab_psk_notification(msg);
+  }
+
   void on_connection_loss(cu_up_e1_index_t e1_index) override
   {
     if (cu_up_handler == nullptr) {

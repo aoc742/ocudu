@@ -42,7 +42,11 @@ public:
                           iab_topology_manager*              topo_mng_,
                           std::function<void()>              on_integration_complete_,
                           ocudulog::basic_logger&            logger_,
-                          cu_cp_iab_config                   iab_cfg_ = {});
+                          cu_cp_iab_config                   iab_cfg_ = {},
+                          std::function<bool(const std::vector<uint32_t>&, const std::vector<uint32_t>&)>
+                                                                     on_ipsec_provision_ = {},
+                          std::function<void(const std::vector<uint32_t>&)>
+                                                                     on_ipsec_remove_    = {});
 
   void operator()(coro_context<async_task<bool>>& ctx);
 
@@ -68,6 +72,8 @@ private:
   std::function<void()>              on_integration_complete;
   ocudulog::basic_logger&            logger;
   cu_cp_iab_config                   iab_cfg;
+  std::function<bool(const std::vector<uint32_t>&, const std::vector<uint32_t>&)> on_ipsec_provision;
+  std::function<void(const std::vector<uint32_t>&)>                               on_ipsec_remove;
 
   f1ap_iab_tnl_address_request          tnl_req;
   f1ap_iab_tnl_address_response         tnl_resp;

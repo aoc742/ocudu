@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: BSD-3-Clause-Open-MPI
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
+#include "lib/cu_cp/du_processor/du_configuration_manager.h"
+#include "lib/cu_cp/du_processor/du_processor_impl.h"
+#include "lib/cu_cp/iab/iab_topology_manager.h"
 #include "lib/e1ap/common/e1ap_asn1_helpers.h"
 #include "lib/f1ap/asn1_helpers.h"
 #include "tests/test_doubles/e1ap/e1ap_cu_cp_test_messages.h"
@@ -15,6 +18,7 @@
 #include "tests/unittests/cu_cp/test_doubles/mock_cu_up.h"
 #include "tests/unittests/cu_cp/test_doubles/mock_du.h"
 #include "tests/unittests/cu_cp/test_helpers.h"
+#include "tests/unittests/f1ap/common/test_helpers.h"
 #include "tests/unittests/ngap/ngap_test_messages.h"
 #include "ocudu/asn1/e1ap/common.h"
 #include "ocudu/asn1/e1ap/e1ap_pdu_contents.h"
@@ -70,7 +74,9 @@ enum class iab_test_meas_mode { periodic_only, event_a3, none };
 class cu_cp_iab_f1_e1_test_env
 {
 public:
-  explicit cu_cp_iab_f1_e1_test_env(iab_test_meas_mode meas_mode = iab_test_meas_mode::periodic_only) :
+  explicit cu_cp_iab_f1_e1_test_env(iab_test_meas_mode meas_mode       = iab_test_meas_mode::periodic_only,
+                                    bool               enable_ipsec    = false,
+                                    std::string        f1c_bind_override = "10.53.1.10") :
     timers(64),
     amf_stub(create_mock_amf())
   {
@@ -88,6 +94,15 @@ public:
     cu_cp_cfg.iab.iab_allow_unauth_open5gs = false;
     cu_cp_cfg.iab.default_bap_address      = 0x001;
     cu_cp_cfg.iab.f1_ip_pool_prefix        = "10.53.3.";
+    if (enable_ipsec) {
+      cu_cp_cfg.iab.ipsec_enabled       = true;
+      cu_cp_cfg.iab.ipsec_backend       = "xfrm";
+      cu_cp_cfg.iab.ipsec_psk_hex       = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+      cu_cp_cfg.iab.ipsec_f1c_bind_addr = std::move(f1c_bind_override);
+      cu_cp_cfg.iab.ipsec_cu_up_addr    = "10.53.2.11";
+      cu_cp_cfg.iab.ipsec_spi_base      = 0x10000u;
+      cu_cp_cfg.iab.ipsec_dry_run       = true;
+    }
 
     const supported_tracking_area default_ta{
         7, {{plmn_identity::test_value(), {s_nssai_t{slice_service_type{1}, slice_differentiator{}}}}}};
@@ -242,8 +257,9 @@ public:
                              bool                du_allocates_tnl,
                              uint16_t            expected_bap_addr,
                              uint32_t            expected_ipv4_u32,
-                             bool                expect_meas_cfg  = true,
-                             bool                expect_event_a3  = false)
+                             bool                expect_meas_cfg          = true,
+                             bool                expect_event_a3          = false,
+                             bool                expect_ipsec_e1_notif    = false)
   {
     // 1. RRC Setup + RRCSetupComplete with IAB / mobile-IAB indication.
     du_stub->push_ul_pdu(test_helpers::generate_init_ul_rrc_message_transfer(du_ue_id, crnti));
@@ -377,6 +393,19 @@ public:
     byte_buffer du_cell_group = generate_container_with_cell_group_config();
     du_stub->push_ul_pdu(test_helpers::generate_ue_context_modification_response(
         du_ue_id, cu_ue_id, crnti, {}, {}, du_cell_group.copy()));
+
+    if (expect_ipsec_e1_notif) {
+      // E1AP Proc 28 IABPSKNotification must be dispatched BEFORE RRCReconfiguration reaches the DU/MT.
+      e1ap_message e1_psk_msg;
+      ASSERT_TRUE(wait_e1ap_tx(e1_psk_msg));
+      ASSERT_EQ(e1_psk_msg.pdu.type().value, asn1::e1ap::e1ap_pdu_c::types_opts::init_msg);
+      ASSERT_EQ(e1_psk_msg.pdu.init_msg().proc_code, ASN1_E1AP_ID_I_ABPSK_NOTIF);
+      const auto& psk_notif = e1_psk_msg.pdu.init_msg().value.iabpsk_notif();
+      ASSERT_EQ(psk_notif->iab_donor_cu_up_psk_info.size(), 1U);
+      EXPECT_EQ(psk_notif->iab_donor_cu_up_psk_info[0].iab_donor_cu_up_psk.length(), 32U);
+      EXPECT_EQ(psk_notif->iab_donor_cu_up_psk_info[0].iab_donor_cu_up_ip_address.to_number(), ipv4_u32(10, 53, 2, 11));
+      EXPECT_EQ(psk_notif->iab_donor_cu_up_psk_info[0].iab_du_ip_address.to_number(), expected_ipv4_u32);
+    }
 
     // Step C: F1AP DLRRCMessageTransfer carrying RRCReconfiguration with bap-Config-r16,
     // iab-IP-AddressConfigurationList-r16, and verbatim DU masterCellGroup.
@@ -708,4 +737,209 @@ TEST(cu_cp_iab_f1_e1_test, stage1_iab_mt_rrc_reconfig_handles_unconfigured_meas_
                             ipv4_u32(10, 53, 3, 10),
                             /*expect_meas_cfg=*/false,
                             /*expect_event_a3=*/false);
+}
+
+TEST(cu_cp_iab_f1_e1_test, ipsec_enabled_dispatches_e1ap_proc28_iab_psk_notification_before_rrc_reconfiguration)
+{
+  cu_cp_iab_f1_e1_test_env env(iab_test_meas_mode::periodic_only, /*enable_ipsec=*/true);
+  env.start_with_ng_and_f1_and_e1(/*iab_supported=*/true, /*mobile_iab_supported=*/true);
+
+  env.run_iab_stage1_attach(int_to_gnb_du_ue_f1ap_id(10),
+                            to_rnti(0x4601),
+                            uint_to_amf_ue_id(100),
+                            /*is_mobile_iab=*/false,
+                            /*du_allocates_tnl=*/true,
+                            /*expected_bap_addr=*/2U,
+                            ipv4_u32(10, 53, 3, 10),
+                            /*expect_meas_cfg=*/true,
+                            /*expect_event_a3=*/false,
+                            /*expect_ipsec_e1_notif=*/true);
+}
+
+TEST(cu_cp_iab_f1_e1_test, ipsec_enabled_with_invalid_bind_addr_aborts_before_rrc_reconfiguration)
+{
+  cu_cp_iab_f1_e1_test_env env(iab_test_meas_mode::periodic_only, /*enable_ipsec=*/true, "127.0.0.1");
+  env.start_with_ng_and_f1_and_e1(/*iab_supported=*/true, /*mobile_iab_supported=*/true);
+
+  const gnb_du_ue_f1ap_id_t du_ue_id  = int_to_gnb_du_ue_f1ap_id(11);
+  const rnti_t              crnti     = to_rnti(0x4602);
+  const amf_ue_id_t         amf_ue_id = uint_to_amf_ue_id(101);
+
+  env.du_stub->push_ul_pdu(test_helpers::generate_init_ul_rrc_message_transfer(du_ue_id, crnti));
+  f1ap_message f1ap_pdu;
+  ASSERT_TRUE(env.wait_f1ap_tx(f1ap_pdu));
+  const gnb_cu_ue_f1ap_id_t cu_ue_id =
+      int_to_gnb_cu_ue_f1ap_id(f1ap_pdu.pdu.init_msg().value.dl_rrc_msg_transfer()->gnb_cu_ue_f1ap_id);
+
+  env.du_stub->push_rrc_ul_dcch_message(du_ue_id, srb_id_t::srb1, create_iab_rrc_setup_complete(false));
+  ngap_message ngap_pdu;
+  ASSERT_TRUE(env.wait_ngap_tx(ngap_pdu));
+  const ran_ue_id_t ran_ue_id = uint_to_ran_ue_id(ngap_pdu.pdu.init_msg().value.init_ue_msg()->ran_ue_ngap_id);
+
+  env.amf_stub->push_tx_pdu(generate_downlink_nas_transport_message(amf_ue_id, ran_ue_id));
+  ASSERT_TRUE(env.wait_f1ap_tx(f1ap_pdu));
+  env.du_stub->push_ul_pdu(test_helpers::generate_ul_rrc_message_transfer(
+      du_ue_id,
+      cu_ue_id,
+      srb_id_t::srb1,
+      make_byte_buffer("00013a0abf002b96882dac46355c4f34464ddaf7b43fde37ae8000000000").value()));
+  ASSERT_TRUE(env.wait_ngap_tx(ngap_pdu));
+
+  env.amf_stub->push_tx_pdu(generate_downlink_nas_transport_message(amf_ue_id, ran_ue_id));
+  ASSERT_TRUE(env.wait_f1ap_tx(f1ap_pdu));
+  env.du_stub->push_ul_pdu(test_helpers::generate_ul_rrc_message_transfer(
+      du_ue_id,
+      cu_ue_id,
+      srb_id_t::srb1,
+      make_byte_buffer("00023a1cbf0243241cb5003f002f3b80048290a1b283800000f8b880103f0020bc800680807888787f800008192a3b4"
+                       "c080080170170700c0080a980808000000000")
+          .value()));
+  ASSERT_TRUE(env.wait_ngap_tx(ngap_pdu));
+
+  ngap_message ics_req = generate_valid_initial_context_setup_request_message(amf_ue_id, ran_ue_id);
+  auto&        asn_ics = ics_req.pdu.init_msg().value.init_context_setup_request();
+  asn_ics->iab_authorized_present = true;
+  asn_ics->iab_authorized         = asn1::ngap::iab_authorized_opts::authorized;
+  env.amf_stub->push_tx_pdu(ics_req);
+
+  ASSERT_TRUE(env.wait_f1ap_tx(f1ap_pdu));
+  env.du_stub->push_ul_pdu(test_helpers::generate_ue_context_setup_response(cu_ue_id, du_ue_id));
+  env.du_stub->push_ul_pdu(test_helpers::generate_ul_rrc_message_transfer(
+      du_ue_id, cu_ue_id, srb_id_t::srb1, make_byte_buffer("00032a00fd5ec7ff").value()));
+
+  ASSERT_TRUE(env.wait_f1ap_tx(f1ap_pdu));
+  auto cap_info = test_helpers::create_ue_capability_info(2, false);
+  env.du_stub->push_ul_pdu(test_helpers::generate_ul_rrc_message_transfer(
+      du_ue_id, cu_ue_id, srb_id_t::srb1, generate_protected_ul_dcch_pdu(cap_info, 4)));
+
+  ASSERT_TRUE(env.wait_f1ap_tx(f1ap_pdu));
+  ASSERT_TRUE(env.wait_f1ap_tx(f1ap_pdu));
+  ASSERT_EQ(f1ap_pdu.pdu.type().value, asn1::f1ap::f1ap_pdu_c::types_opts::init_msg);
+  ASSERT_EQ(f1ap_pdu.pdu.init_msg().value.type().value,
+            asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::iab_tnl_address_request);
+
+  f1ap_message tnl_resp_msg;
+  tnl_resp_msg.pdu.set_successful_outcome().load_info_obj(ASN1_F1AP_ID_IAB_TNL_ADDRESS_ALLOC);
+  auto& asn_resp           = tnl_resp_msg.pdu.successful_outcome().value.iab_tnl_address_resp();
+  asn_resp->transaction_id = f1ap_pdu.pdu.init_msg().value.iab_tnl_address_request()->transaction_id;
+  f1ap_iab_tnl_address_response resp_data{};
+  resp_data.success = true;
+  {
+    f1ap_iab_tnl_address addr;
+    addr.type      = f1ap_iab_tnl_address::addr_type::ipv4;
+    addr.ipv4_addr = {10, 53, 3, 10};
+    addr.usage     = f1ap_iab_tnl_address_usage::f1_c;
+    resp_data.allocated_tnl_addresses.push_back(addr);
+  }
+  fill_asn1_iab_tnl_address_response(*asn_resp, resp_data);
+  env.du_stub->push_ul_pdu(tnl_resp_msg);
+
+  ASSERT_TRUE(env.wait_f1ap_tx(f1ap_pdu));
+  ASSERT_EQ(f1ap_pdu.pdu.type().value, asn1::f1ap::f1ap_pdu_c::types_opts::init_msg);
+  ASSERT_EQ(f1ap_pdu.pdu.init_msg().value.type().value,
+            asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::ue_context_mod_request);
+  env.du_stub->push_ul_pdu(test_helpers::generate_ue_context_modification_response(
+      du_ue_id, cu_ue_id, crnti, {}, {}, generate_container_with_cell_group_config()));
+
+  // Verify neither E1AP Proc 28 IABPSKNotification nor RRCReconfiguration DLRRCMessageTransfer is emitted.
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  e1ap_message e1_msg;
+  while (env.cu_up_stub->try_pop_rx_pdu(e1_msg)) {
+    if (e1_msg.pdu.type().value == asn1::e1ap::e1ap_pdu_c::types_opts::init_msg) {
+      EXPECT_NE(e1_msg.pdu.init_msg().proc_code, ASN1_E1AP_ID_I_ABPSK_NOTIF);
+    }
+  }
+  f1ap_message extra_f1;
+  while (env.du_stub->try_pop_dl_pdu(extra_f1)) {
+    if (extra_f1.pdu.type().value == asn1::f1ap::f1ap_pdu_c::types_opts::init_msg &&
+        extra_f1.pdu.init_msg().value.type().value ==
+            asn1::f1ap::f1ap_elem_procs_o::init_msg_c::types_opts::dl_rrc_msg_transfer) {
+      FAIL() << "Unexpected RRCReconfiguration DLRRCMessageTransfer sent after IPsec failure";
+    }
+  }
+}
+
+TEST(cu_cp_iab_f1_e1_test, du_processor_remove_ue_context_invokes_on_iab_ipsec_remove_for_non_du_node)
+{
+  timer_manager                       timers{16};
+  task_worker                         worker{"du_proc_iab_rem_w", 256};
+  task_worker_executor                exec{worker};
+  fifo_async_task_scheduler           common_task_sched{16};
+  cu_cp_configuration                 cfg;
+  ue_manager_config                   ue_cfg{.gnb_id              = cfg.node.gnb_id,
+                                             .max_nof_ues         = 16,
+                                             .drb_config          = cfg.bearers.drb_config,
+                                             .max_nof_drbs_per_ue = cfg.admission.max_nof_drbs_per_ue,
+                                             .int_algo_pref_list  = cfg.security.int_algo_pref_list,
+                                             .enc_algo_pref_list  = cfg.security.enc_algo_pref_list,
+                                             .enable_rrc_metrics  = false,
+                                             .ue                  = cfg.ue};
+  ue_manager_dependencies             ue_deps{.timers = timers, .cu_cp_executor = exec, .logger = ocudulog::fetch_basic_logger("CU-CP")};
+  ue_manager                          ue_mng{ue_cfg, ue_deps};
+  dummy_du_processor_cu_cp_notifier   cu_cp_notifier{&ue_mng};
+  dummy_du_connection_notifier        du_conn_notif;
+  dummy_f1ap_pdu_notifier             f1ap_pdu_notifier;
+  dummy_cu_cp_ref_time_report_notifier ref_time_notif;
+  du_configuration_manager            du_cfg_mgr{cfg.node.gnb_id, {plmn_identity::test_value()}};
+  gnb_cu_ue_f1ap_id_allocator         cu_ue_f1ap_id_alloc;
+
+  du_processor_impl du_proc(
+      du_processor_config{.du_index                       = uint_to_cu_cp_du_index(0),
+                          .gnb_id                         = cfg.node.gnb_id,
+                          .ran_node_name                  = cfg.node.ran_node_name,
+                          .srb2_cfg                       = cfg.bearers.srb2_cfg,
+                          .drb_config                     = cfg.bearers.drb_config,
+                          .int_algo_pref_list             = cfg.security.int_algo_pref_list,
+                          .enc_algo_pref_list             = cfg.security.enc_algo_pref_list,
+                          .force_reestablishment_fallback = cfg.rrc.force_reestablishment_fallback,
+                          .force_resume_fallback          = cfg.rrc.force_resume_fallback,
+                          .rrc_procedure_guard_time_ms    = cfg.rrc.rrc_procedure_guard_time_ms,
+                          .rrc_version                    = cfg.rrc.rrc_version,
+                          .f1ap                           = cfg.f1ap},
+      du_processor_dependencies{.cu_cp_executor           = exec,
+                                .timers                   = timers,
+                                .du_setup_notif           = du_conn_notif,
+                                .du_cfg_hdlr              = du_cfg_mgr.create_du_handler(),
+                                .cu_cp_notifier           = cu_cp_notifier,
+                                .f1ap_pdu_notifier        = f1ap_pdu_notifier,
+                                .common_task_sched        = common_task_sched,
+                                .ue_mng                   = ue_mng,
+                                .cu_ue_f1ap_id_alloc      = cu_ue_f1ap_id_alloc,
+                                .ref_time_report_notifier = ref_time_notif,
+                                .logger                   = ocudulog::fetch_basic_logger("CU-CP")});
+
+  iab_topology_manager          topo_mng{0x001U, "10.53.3."};
+  const std::array<uint32_t, 1> donor_ips{ipv4_u32(10, 53, 3, 1)};
+  ASSERT_TRUE(topo_mng.register_donor_du(uint_to_cu_cp_du_index(0), int_to_gnb_du_id(0x11), 0x001U, donor_ips, true));
+
+  const cu_cp_ue_index_t        mt1_ue = uint_to_ue_index(0);
+  const std::array<uint32_t, 1> mt1_ips{ipv4_u32(10, 53, 3, 10)};
+  ASSERT_TRUE(topo_mng.register_iab_mt(
+      mt1_ue, uint_to_cu_cp_du_index(0), 0x002U, 0x001U, false, mt1_ips, span<const uint32_t>{}));
+
+  const cu_cp_ue_index_t        mt2_ue = uint_to_ue_index(1);
+  const std::array<uint32_t, 1> mt2_ips{ipv4_u32(10, 53, 3, 11)};
+  ASSERT_TRUE(topo_mng.register_iab_mt(
+      mt2_ue, uint_to_cu_cp_du_index(0), 0x003U, 0x001U, true, mt2_ips, span<const uint32_t>{}));
+  // Anchor mt2's child DU so du_index is present and teardown preserves its anchored TNL IPsec tunnels.
+  auto bind_res = topo_mng.bind_child_iab_du(uint_to_cu_cp_du_index(1), int_to_gnb_du_id(0x22), 0x003U, mt2_ips);
+  ASSERT_TRUE(bind_res.matched);
+
+  std::vector<std::vector<uint32_t>> removed_ips;
+  unsigned                           dirty_calls = 0;
+  du_proc.attach_iab_topology_manager(&topo_mng, [&]() { ++dirty_calls; });
+  du_proc.attach_iab_ipsec_provisioner({}, [&](const std::vector<uint32_t>& ips) { removed_ips.push_back(ips); });
+
+  // Case 1: Normal UE teardown (no du_index bound) must remove its IAB TNL IPsec tunnels before topology erasure.
+  du_proc.get_du_processor_ue_removal_handler().remove_ue_context(mt1_ue);
+  ASSERT_EQ(removed_ips.size(), 1U);
+  ASSERT_EQ(removed_ips[0].size(), 1U);
+  EXPECT_EQ(removed_ips[0][0], mt1_ips[0]);
+  EXPECT_FALSE(topo_mng.find_bap_by_ue_index(mt1_ue).has_value());
+  EXPECT_GE(dirty_calls, 1U);
+
+  // Case 2: Anchored mIAB-DU (du_index present) must NOT remove its TNL IPsec tunnels on MT UE removal.
+  du_proc.get_du_processor_ue_removal_handler().remove_ue_context(mt2_ue);
+  EXPECT_EQ(removed_ips.size(), 1U);
+  worker.stop();
 }

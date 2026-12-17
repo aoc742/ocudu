@@ -883,6 +883,42 @@ static bool validate_cu_cp_iab_appconfig(const cu_cp_unit_iab_config& config)
     return false;
   }
 
+  if (config.ipsec_enabled) {
+    if (config.ipsec_backend != "xfrm" && config.ipsec_backend != "strongswan") {
+      fmt::print("Invalid cu_cp.iab.ipsec_backend='{}'. Expected 'xfrm' or 'strongswan'.\n", config.ipsec_backend);
+      return false;
+    }
+    auto is_hex = [](char c) {
+      return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    };
+    if (config.ipsec_psk_hex.size() != 64 ||
+        !std::all_of(config.ipsec_psk_hex.begin(), config.ipsec_psk_hex.end(), is_hex)) {
+      fmt::print("Invalid cu_cp.iab.ipsec_psk_hex: expected 64 hex characters (32 bytes).\n");
+      return false;
+    }
+    auto is_valid_non_loopback_v4 = [](const std::string& ip) {
+      if (ip.empty()) {
+        return false;
+      }
+      struct in_addr v4{};
+      if (::inet_pton(AF_INET, ip.c_str(), &v4) != 1) {
+        return false;
+      }
+      uint32_t h = ntohl(v4.s_addr);
+      return h != 0u && ((h >> 24u) & 0xFFu) != 127u;
+    };
+    if (!is_valid_non_loopback_v4(config.ipsec_f1c_bind_addr)) {
+      fmt::print("Invalid cu_cp.iab.ipsec_f1c_bind_addr='{}': must be valid non-zero non-loopback IPv4.\n",
+                 config.ipsec_f1c_bind_addr);
+      return false;
+    }
+    if (!is_valid_non_loopback_v4(config.ipsec_cu_up_addr)) {
+      fmt::print("Invalid cu_cp.iab.ipsec_cu_up_addr='{}': must be valid non-zero non-loopback IPv4.\n",
+                 config.ipsec_cu_up_addr);
+      return false;
+    }
+  }
+
   return true;
 }
 

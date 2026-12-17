@@ -1105,6 +1105,112 @@ TEST_F(cu_up_test, when_bearer_release_queued_ahead_of_iab_up_tnl_address_update
   ::close(upf_info.sock_fd);
 }
 
+TEST_F(cu_up_test, when_ipsec_disabled_then_iab_psk_notification_is_safe_noop)
+{
+  cu_up_config cfg = get_default_cu_up_config();
+  EXPECT_FALSE(cfg.ipsec_enabled);
+  init(cfg, get_default_cu_up_dependencies());
+
+  e1ap_iab_psk_notification notif;
+  e1ap_iab_donor_cu_up_psk_info_item item;
+  std::array<uint8_t, 32> psk_bytes{};
+  psk_bytes.fill(0xAB);
+  item.iab_donor_cu_up_psk        = byte_buffer::create(span<const uint8_t>(psk_bytes.data(), psk_bytes.size())).value();
+  item.iab_donor_cu_up_ip_address = transport_layer_address::create_from_string("127.0.2.1");
+  item.iab_du_ip_address          = transport_layer_address::create_from_string("10.53.3.10");
+  notif.psk_info_list.push_back(std::move(item));
+
+  cu_up->get_cu_up_manager()->handle_iab_psk_notification(notif);
+  EXPECT_EQ(cu_up->get_cu_up_manager()->get_ipsec_provisioned_count(), 0U);
+  EXPECT_EQ(cu_up->get_cu_up_manager()->get_ipsec_rejected_count(), 0U);
+}
+
+TEST_F(cu_up_test, when_iab_psk_notification_received_then_rejects_loopback_and_provisions_non_loopback_f1u)
+{
+  std::array<uint8_t, 32> psk_bytes{};
+  for (size_t i = 0; i < 32; ++i) {
+    psk_bytes[i] = static_cast<uint8_t>(i);
+  }
+  auto make_notif = [&](const char* cu_up_ip, const char* du_ip) {
+    e1ap_iab_psk_notification          notif;
+    e1ap_iab_donor_cu_up_psk_info_item item;
+    item.iab_donor_cu_up_psk        = byte_buffer::create(span<const uint8_t>(psk_bytes.data(), psk_bytes.size())).value();
+    item.iab_donor_cu_up_ip_address = transport_layer_address::create_from_string(cu_up_ip);
+    item.iab_du_ip_address          = transport_layer_address::create_from_string(du_ip);
+    notif.psk_info_list.push_back(std::move(item));
+    return notif;
+  };
+
+  // Case 1: Configured ipsec_f1u_bind_addr is loopback (127.0.2.1) -> must be rejected!
+  {
+    cu_up_config cfg         = get_default_cu_up_config();
+    cfg.ipsec_enabled        = true;
+    cfg.ipsec_dry_run        = true;
+    cfg.ipsec_spi_base       = 0x10000u;
+    cfg.ipsec_f1u_bind_addr  = "127.0.2.1";
+    init(cfg, get_default_cu_up_dependencies());
+
+    cu_up->get_cu_up_manager()->handle_iab_psk_notification(make_notif("10.53.2.11", "10.53.3.10"));
+    EXPECT_EQ(cu_up->get_cu_up_manager()->get_ipsec_rejected_count(), 1U);
+    EXPECT_EQ(cu_up->get_cu_up_manager()->get_ipsec_provisioned_count(), 0U);
+  }
+
+  // Case 2: Valid non-loopback ipsec_f1u_bind_addr (10.53.2.11) provisions deterministic F1-U tunnel.
+  {
+    cu_up_config cfg         = get_default_cu_up_config();
+    cfg.ipsec_enabled        = true;
+    cfg.ipsec_dry_run        = true;
+    cfg.ipsec_spi_base       = 0x10000u;
+    cfg.ipsec_f1u_bind_addr  = "10.53.2.11";
+    init(cfg, get_default_cu_up_dependencies());
+
+    // Also verify loopback peer IP or loopback fallback IP in notification item is rejected, valid item accepted.
+    cu_up->get_cu_up_manager()->handle_iab_psk_notification(make_notif("10.53.2.11", "127.0.0.1"));
+    cu_up->get_cu_up_manager()->handle_iab_psk_notification(make_notif("10.53.2.11", "10.53.3.10"));
+    EXPECT_EQ(cu_up->get_cu_up_manager()->get_ipsec_rejected_count(), 1U);
+    EXPECT_EQ(cu_up->get_cu_up_manager()->get_ipsec_provisioned_count(), 1U);
+    EXPECT_EQ(cu_up->get_cu_up_manager()->get_last_ipsec_local_ip(), "10.53.2.11");
+    // 10.53.3.10 -> low 16 bits = 0x030a -> out_spi (D2U) = base + (0x030a<<2) + 3, in_spi (U2D) = base + (0x030a<<2) + 2.
+    EXPECT_EQ(cu_up->get_cu_up_manager()->get_last_ipsec_out_spi(), 0x10000u + (0x030au << 2u) + 3u);
+    EXPECT_EQ(cu_up->get_cu_up_manager()->get_last_ipsec_in_spi(), 0x10000u + (0x030au << 2u) + 2u);
+  }
+
+  // Case 3: Empty ipsec_f1u_bind_addr falls back to E1AP item.iab_donor_cu_up_ip_address; loopback fallback & short PSK rejected.
+  {
+    cu_up_config cfg        = get_default_cu_up_config();
+    cfg.ipsec_enabled       = true;
+    cfg.ipsec_dry_run       = true;
+    cfg.ipsec_spi_base      = 0x10000u;
+    cfg.ipsec_f1u_bind_addr = "";
+    init(cfg, get_default_cu_up_dependencies());
+
+    // Loopback CU-UP IP in E1AP notification must be rejected.
+    cu_up->get_cu_up_manager()->handle_iab_psk_notification(make_notif("127.0.2.1", "10.53.3.10"));
+    EXPECT_EQ(cu_up->get_cu_up_manager()->get_ipsec_rejected_count(), 1U);
+    EXPECT_EQ(cu_up->get_cu_up_manager()->get_ipsec_provisioned_count(), 0U);
+
+    // Malformed PSK (< 32 bytes) must be rejected.
+    e1ap_iab_psk_notification bad_psk_notif;
+    e1ap_iab_donor_cu_up_psk_info_item bad_item;
+    std::array<uint8_t, 16>            short_psk{};
+    bad_item.iab_donor_cu_up_psk        = byte_buffer::create(span<const uint8_t>(short_psk.data(), short_psk.size())).value();
+    bad_item.iab_donor_cu_up_ip_address = transport_layer_address::create_from_string("10.53.2.11");
+    bad_item.iab_du_ip_address          = transport_layer_address::create_from_string("10.53.3.10");
+    bad_psk_notif.psk_info_list.push_back(std::move(bad_item));
+    cu_up->get_cu_up_manager()->handle_iab_psk_notification(bad_psk_notif);
+    EXPECT_EQ(cu_up->get_cu_up_manager()->get_ipsec_rejected_count(), 2U);
+    EXPECT_EQ(cu_up->get_cu_up_manager()->get_ipsec_provisioned_count(), 0U);
+
+    // Non-loopback E1AP fallback CU-UP IP succeeds cleanly.
+    cu_up->get_cu_up_manager()->handle_iab_psk_notification(make_notif("10.53.2.11", "10.53.3.12"));
+    EXPECT_EQ(cu_up->get_cu_up_manager()->get_ipsec_rejected_count(), 2U);
+    EXPECT_EQ(cu_up->get_cu_up_manager()->get_ipsec_provisioned_count(), 1U);
+    EXPECT_EQ(cu_up->get_cu_up_manager()->get_last_ipsec_local_ip(), "10.53.2.11");
+    EXPECT_EQ(cu_up->get_cu_up_manager()->get_last_ipsec_out_spi(), 0x10000u + (0x030cu << 2u) + 3u);
+    EXPECT_EQ(cu_up->get_cu_up_manager()->get_last_ipsec_in_spi(), 0x10000u + (0x030cu << 2u) + 2u);
+  }
+}
+
 int main(int argc, char** argv)
 {
   ::testing::InitGoogleTest(&argc, argv);

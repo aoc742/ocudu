@@ -123,6 +123,10 @@ static void fill_cu_up_section(YAML::Node node, const cu_up_unit_config& config)
   if (!config.plmn_list.empty()) {
     node["plmn_list"] = config.plmn_list;
   }
+  node["ipsec_enabled"]       = config.ipsec_enabled;
+  node["ipsec_backend"]       = config.ipsec_backend;
+  node["ipsec_spi_base"]      = config.ipsec_spi_base;
+  node["ipsec_f1u_bind_addr"] = config.ipsec_f1u_bind_addr;
 }
 
 static void fill_cu_up_f1_qos_section(YAML::Node node, const cu_cp_unit_f1u_config& config)

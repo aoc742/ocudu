@@ -180,13 +180,18 @@ cu_up::cu_up(const cu_up_config& config_, cu_up_dependencies dependencies) :
   // > Create CU-UP manager.
   cu_up_mng = std::make_unique<cu_up_manager_impl>(
       cu_up_manager_impl_config{
-          .cu_up_id      = cfg.cu_up_id,
-          .cu_up_name    = cfg.cu_up_name,
-          .max_nof_ues   = cfg.max_nof_ues,
-          .plmns         = cfg.plmns,
-          .qos           = cfg.qos,
-          .ngu_cfg       = cfg.ngu_cfg,
-          .test_mode_cfg = cfg.test_mode_cfg,
+          .cu_up_id            = cfg.cu_up_id,
+          .cu_up_name          = cfg.cu_up_name,
+          .max_nof_ues         = cfg.max_nof_ues,
+          .plmns               = cfg.plmns,
+          .qos                 = cfg.qos,
+          .ngu_cfg             = cfg.ngu_cfg,
+          .test_mode_cfg       = cfg.test_mode_cfg,
+          .ipsec_enabled       = cfg.ipsec_enabled,
+          .ipsec_backend       = cfg.ipsec_backend,
+          .ipsec_spi_base      = cfg.ipsec_spi_base,
+          .ipsec_f1u_bind_addr = cfg.ipsec_f1u_bind_addr,
+          .ipsec_dry_run       = cfg.ipsec_dry_run,
       },
       cu_up_manager_impl_dependencies{
           .stop_command         = stop_command,

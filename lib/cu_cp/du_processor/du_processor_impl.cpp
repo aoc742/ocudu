@@ -985,8 +985,17 @@ void du_processor_impl::remove_ue_context(cu_cp_ue_index_t ue_index)
   f1ap_rrc_ccch_adapters.erase(ue_index);
   rrc_ue_f1ap_adapters.erase(ue_index);
   stage1_bap_addresses.erase(ue_index);
-  if (iab_topo_mng != nullptr and iab_topo_mng->on_ue_removed(ue_index) and on_iab_routes_dirty) {
-    on_iab_routes_dirty();
+  if (iab_topo_mng != nullptr) {
+    if (on_iab_ipsec_remove) {
+      if (auto bap = iab_topo_mng->find_bap_by_ue_index(ue_index); bap.has_value()) {
+        if (const auto* node = iab_topo_mng->find_node(*bap); node != nullptr and not node->du_index.has_value()) {
+          on_iab_ipsec_remove(node->tnl_ipv4_addrs);
+        }
+      }
+    }
+    if (iab_topo_mng->on_ue_removed(ue_index) and on_iab_routes_dirty) {
+      on_iab_routes_dirty();
+    }
   }
 }
 
@@ -1265,7 +1274,9 @@ async_task<bool> du_processor_impl::configure_iab_stage1_node(cu_cp_ue_index_t  
                                                  iab_topo_mng,
                                                  on_iab_routes_dirty,
                                                  logger,
-                                                 cfg.iab);
+                                                 cfg.iab,
+                                                 on_iab_ipsec_provision,
+                                                 on_iab_ipsec_remove);
   }
 
   const std::optional<uint16_t> allocated_bap = allocate_stage1_bap_address(ue_index);
@@ -1282,7 +1293,9 @@ async_task<bool> du_processor_impl::configure_iab_stage1_node(cu_cp_ue_index_t  
                                                  *f1ap,
                                                  ue_mng,
                                                  logger,
-                                                 cfg.iab);
+                                                 cfg.iab,
+                                                 on_iab_ipsec_provision,
+                                                 on_iab_ipsec_remove);
 }
 
 cu_cp_metrics_report::du_info du_processor_impl::handle_du_metrics_report_request() const

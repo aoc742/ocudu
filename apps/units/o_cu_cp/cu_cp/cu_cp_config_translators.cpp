@@ -740,6 +740,12 @@ ocucp::cu_cp_configuration ocudu::generate_cu_cp_config(const cu_cp_unit_config&
   out_cfg.iab.hsna_hard_slots          = cu_cfg.iab.hsna_hard_slots;
   out_cfg.iab.hsna_soft_slots          = cu_cfg.iab.hsna_soft_slots;
   out_cfg.iab.hsna_na_slots            = cu_cfg.iab.hsna_na_slots;
+  out_cfg.iab.ipsec_enabled            = cu_cfg.iab.ipsec_enabled;
+  out_cfg.iab.ipsec_backend            = cu_cfg.iab.ipsec_backend;
+  out_cfg.iab.ipsec_psk_hex            = cu_cfg.iab.ipsec_psk_hex;
+  out_cfg.iab.ipsec_f1c_bind_addr      = cu_cfg.iab.ipsec_f1c_bind_addr;
+  out_cfg.iab.ipsec_cu_up_addr         = cu_cfg.iab.ipsec_cu_up_addr;
+  out_cfg.iab.ipsec_spi_base           = cu_cfg.iab.ipsec_spi_base;
 
   if (cu_cfg.eps_fallback_config.enabled) {
     out_cfg.eps_fallback = generate_eps_fallback_conf(cu_cfg);

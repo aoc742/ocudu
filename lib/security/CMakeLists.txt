@@ -42,6 +42,7 @@ set(SOURCES
   integrity_engine_nia2_psa.cpp
   security.cpp
   security_engine_impl.cpp
+  iab_ipsec_xfrm.cpp
   s3g.cpp
   zuc.cpp
 )
