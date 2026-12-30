@@ -4,6 +4,7 @@
 
 #include "radio_session_zmq_impl.h"
 #include "ocudu/support/math/math_utils.h"
+#include <cmath>
 
 using namespace ocudu;
 
@@ -108,6 +109,18 @@ radio_session_zmq_impl::radio_session_zmq_impl(const radio_configuration::radio&
       gateway->get_rx_stream().set_channel_gain(
           ch_id, convert_dB_to_amplitude(static_cast<float>(rx_radio_stream_config.channels[ch_id].gain_dB)));
     }
+
+    // Track initial configured TX and RX center frequencies per stream for runtime frequency-agility retuning.
+    if (stream_id < RADIO_MAX_NOF_PORTS) {
+      const double init_tx_freq = tx_radio_stream_config.channels.empty()
+                                      ? 0.0
+                                      : tx_radio_stream_config.channels.front().freq.center_frequency_Hz;
+      const double init_rx_freq = rx_radio_stream_config.channels.empty()
+                                      ? 0.0
+                                      : rx_radio_stream_config.channels.front().freq.center_frequency_Hz;
+      tx_center_freq_hz[stream_id].store(init_tx_freq, std::memory_order_relaxed);
+      rx_center_freq_hz[stream_id].store(init_rx_freq, std::memory_order_relaxed);
+    }
   }
 
   successful = true;
@@ -169,6 +182,52 @@ bool radio_session_zmq_impl::set_rx_gain(unsigned port_id, double gain_dB)
   bb_gateways[stream_id]->get_rx_stream().set_channel_gain(channel_id,
                                                            convert_dB_to_amplitude(static_cast<float>(gain_dB)));
   return true;
+}
+
+bool radio_session_zmq_impl::set_tx_freq(unsigned stream_id, double center_freq_Hz)
+{
+  if (stream_id >= bb_gateways.size() || stream_id >= RADIO_MAX_NOF_PORTS) {
+    logger.warning("Invalid ZMQ TX stream index ({}) for center frequency retune.", stream_id);
+    return false;
+  }
+  if (!std::isfinite(center_freq_Hz) || center_freq_Hz <= 0.0) {
+    logger.warning("Invalid ZMQ TX center frequency ({:.3f} Hz) for stream {}.", center_freq_Hz, stream_id);
+    return false;
+  }
+  tx_center_freq_hz[stream_id].store(center_freq_Hz, std::memory_order_relaxed);
+  logger.info("ZMQ stream {}: Updated TX center frequency to {:.3f} MHz.", stream_id, center_freq_Hz / 1e6);
+  return true;
+}
+
+bool radio_session_zmq_impl::set_rx_freq(unsigned stream_id, double center_freq_Hz)
+{
+  if (stream_id >= bb_gateways.size() || stream_id >= RADIO_MAX_NOF_PORTS) {
+    logger.warning("Invalid ZMQ RX stream index ({}) for center frequency retune.", stream_id);
+    return false;
+  }
+  if (!std::isfinite(center_freq_Hz) || center_freq_Hz <= 0.0) {
+    logger.warning("Invalid ZMQ RX center frequency ({:.3f} Hz) for stream {}.", center_freq_Hz, stream_id);
+    return false;
+  }
+  rx_center_freq_hz[stream_id].store(center_freq_Hz, std::memory_order_relaxed);
+  logger.info("ZMQ stream {}: Updated RX center frequency to {:.3f} MHz.", stream_id, center_freq_Hz / 1e6);
+  return true;
+}
+
+double radio_session_zmq_impl::get_tx_freq(unsigned stream_id) const
+{
+  if (stream_id >= bb_gateways.size() || stream_id >= RADIO_MAX_NOF_PORTS) {
+    return 0.0;
+  }
+  return tx_center_freq_hz[stream_id].load(std::memory_order_relaxed);
+}
+
+double radio_session_zmq_impl::get_rx_freq(unsigned stream_id) const
+{
+  if (stream_id >= bb_gateways.size() || stream_id >= RADIO_MAX_NOF_PORTS) {
+    return 0.0;
+  }
+  return rx_center_freq_hz[stream_id].load(std::memory_order_relaxed);
 }
 
 void radio_session_zmq_impl::start(baseband_gateway_timestamp start_time)

@@ -274,6 +274,7 @@ public:
   ue_channel_state_manager&       channel_state_manager() { return *components.channel_state; }
   const ue_channel_state_manager& channel_state_manager() const { return *components.channel_state; }
 
+  ue_link_adaptation_controller&       link_adaptation_controller() { return *components.ue_mcs_calculator; }
   const ue_link_adaptation_controller& link_adaptation_controller() const { return *components.ue_mcs_calculator; }
 
   pusch_power_controller&       get_pusch_power_controller() { return *components.pusch_pwr_controller; }

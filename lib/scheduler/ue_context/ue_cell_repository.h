@@ -65,6 +65,15 @@ public:
   /// Applies runtime stealth UL SINR backoff and optional closed-loop power cap to all UEs in this cell.
   void apply_stealth_power_control(float ul_sinr_backoff_db, std::optional<float> ul_power_cap_db);
 
+  /// Invokes a callback on every UE cell instance currently registered in this cell.
+  template <typename Func>
+  void for_each_ue(Func&& fn)
+  {
+    for (auto& ue_ptr : ues) {
+      fn(*ue_ptr);
+    }
+  }
+
 private:
   friend class ue_repository;
 

@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "antijam/antijam_controller.h"
 #include "cell/resource_grid.h"
 #include "cell_event_manager.h"
 #include "common_scheduling/csi_rs_scheduler.h"
@@ -84,6 +85,18 @@ public:
 
   void handle_iab_hsna_config_update(const sched_cell_iab_hsna_update& update);
 
+  void handle_antijam_notch_command(const antijam_notch_command& cmd);
+
+  antijam_status get_antijam_status() const;
+
+  expected<escape_channel_entry, std::string> trigger_antijam_escape(const antijam_escape_command& cmd);
+
+  void handle_ul_prb_interference_report(slot_point sl_rx, span<const float> prb_power_dbm);
+
+  void configure_antijam(const antijam_config& cfg);
+
+  void set_antijam_retune_callback(escape_channel_controller::retune_callback_t cb);
+
   void handle_rach_indication(const rach_indication_message& msg) { ev_mng.handle_rach_indication(msg); }
 
   void handle_crc_indication(const ul_crc_indication& crc_ind);
@@ -150,6 +163,9 @@ private:
 
   /// Handler of the events of this cell.
   cell_event_manager ev_mng;
+
+  /// Anti-jam interference monitor, PRB notching, EW link adaptation, and escape-channel controller.
+  antijam_controller antijam_ctrl;
 
   /// Current state of the cell.
   bool active = false;

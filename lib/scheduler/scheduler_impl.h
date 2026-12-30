@@ -75,6 +75,15 @@ public:
   // Defense EMCON/LPI/stealth runtime control.
   defense_emcon_handler* get_emcon_handler() override { return emcon_ctrl.get(); }
 
+  // Anti-jam defense control.
+  void handle_antijam_notch_command(const antijam_notch_command& cmd) override;
+  antijam_status get_antijam_status(du_cell_index_t cell_index) const override;
+  expected<escape_channel_entry, std::string> trigger_antijam_escape(const antijam_escape_command& cmd) override;
+  void handle_ul_prb_interference_report(du_cell_index_t   cell_index,
+                                         slot_point        sl_rx,
+                                         span<const float> prb_power_dbm) override;
+  void configure_antijam(du_cell_index_t cell_index, const antijam_config& cfg) override;
+
 private:
   const scheduler_expert_config expert_params;
 

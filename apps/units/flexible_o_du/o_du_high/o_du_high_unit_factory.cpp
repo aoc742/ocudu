@@ -7,6 +7,7 @@
 #include "apps/helpers/e2/e2_metric_connector_manager.h"
 #include "apps/helpers/metrics/metrics_helpers.h"
 #include "apps/services/metrics/metrics_channel.h"
+#include "du_high/commands/defense_antijam_remote_commands.h"
 #include "du_high/commands/defense_emcon_remote_commands.h"
 #include "du_high/commands/du_high_cmdline_commands.h"
 #include "apps/services/remote_control/emergency_zeroize_remote_command.h"
@@ -240,6 +241,12 @@ static application_unit_commands create_application_unit_commands(
     commands.remote.push_back(std::make_unique<emcon_status_remote_command>(*emcon_handler));
     commands.remote.push_back(std::make_unique<lpi_set_remote_command>(*emcon_handler));
     commands.remote.push_back(std::make_unique<stealth_power_set_remote_command>(*emcon_handler));
+  }
+
+  if (auto* aj_ctrl = o_du_hi.get_du_high().get_antijam_controller(); aj_ctrl != nullptr) {
+    commands.remote.push_back(std::make_unique<antijam_notch_set_remote_command>(*aj_ctrl));
+    commands.remote.push_back(std::make_unique<antijam_status_remote_command>(*aj_ctrl));
+    commands.remote.push_back(std::make_unique<antijam_escape_trigger_remote_command>(*aj_ctrl));
   }
 
   return commands;

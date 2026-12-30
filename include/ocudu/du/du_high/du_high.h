@@ -12,6 +12,7 @@
 #include "ocudu/mac/mac_pdu_handler.h"
 #include "ocudu/mac/mac_subframe_time_mapper.h"
 #include "ocudu/ran/du_types.h"
+#include "ocudu/scheduler/defense_antijam.h"
 
 namespace ocudu {
 
@@ -70,6 +71,9 @@ public:
 
   /// Returns the runtime defense EMCON/LPI/stealth handler of this DU, or nullptr if unsupported.
   virtual defense_emcon_handler* get_emcon_handler() { return nullptr; }
+
+  /// Returns the scheduler anti-jam controller interface, or nullptr when unavailable.
+  virtual scheduler_antijam_handler* get_antijam_controller() { return nullptr; }
 };
 
 } // namespace odu

@@ -228,3 +228,8 @@ defense_emcon_handler* du_high_impl::get_emcon_handler()
 {
   return mac != nullptr ? mac->get_emcon_handler() : nullptr;
 }
+
+scheduler_antijam_handler* du_high_impl::get_antijam_controller()
+{
+  return mac != nullptr ? mac->get_antijam_controller() : nullptr;
+}

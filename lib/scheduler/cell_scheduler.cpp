@@ -67,7 +67,8 @@ cell_scheduler::cell_scheduler(const scheduler_expert_config&                  s
          event_logger,
          *cell_tracer,
          logger),
-  emcon_ctrl(emcon_ctrl_)
+  emcon_ctrl(emcon_ctrl_),
+  antijam_ctrl(cell_cfg)
 {
   // The event manager consumes the UCI timeouts detected by the UCI indication handler.
   uci_timeout_fwd.connect(ev_mng);
@@ -104,8 +105,42 @@ void cell_scheduler::handle_iab_hsna_config_update(const sched_cell_iab_hsna_upd
               update.dci_2_5_cfg.active_ai_index);
 }
 
+void cell_scheduler::handle_antijam_notch_command(const antijam_notch_command& cmd)
+{
+  antijam_ctrl.handle_notch_command(cmd);
+}
+
+antijam_status cell_scheduler::get_antijam_status() const
+{
+  return antijam_ctrl.get_status();
+}
+
+expected<escape_channel_entry, std::string>
+cell_scheduler::trigger_antijam_escape(const antijam_escape_command& cmd)
+{
+  return antijam_ctrl.trigger_escape(cmd);
+}
+
+void cell_scheduler::handle_ul_prb_interference_report(slot_point sl_rx, span<const float> prb_power_dbm)
+{
+  antijam_ctrl.enqueue_ul_prb_power(sl_rx, prb_power_dbm);
+}
+
+void cell_scheduler::configure_antijam(const antijam_config& cfg)
+{
+  antijam_ctrl.reconfigure(cfg);
+}
+
+void cell_scheduler::set_antijam_retune_callback(escape_channel_controller::retune_callback_t cb)
+{
+  antijam_ctrl.set_retune_callback(std::move(cb));
+}
+
 void cell_scheduler::handle_crc_indication(const ul_crc_indication& crc_ind)
 {
+  // Feed PUSCH CRC outcomes into the anti-jam monitor via lock-free queue.
+  antijam_ctrl.enqueue_crc_indication(crc_ind);
+
   // The cell event manager selects the CRCs of the RA procedure and those of the UEs of this cell.
   ev_mng.handle_crc_indication(crc_ind);
 }
@@ -148,6 +183,9 @@ sched_slot_result_reader cell_scheduler::run_slot(slot_point_extended sl_tx_ext)
       applied_stealth_version = stealth_ver;
     }
   }
+
+  // > Apply anti-jam PRB notching, EW link adaptation, and escape-channel tracking before scheduling grants.
+  antijam_ctrl.run_slot(sl_tx, res_grid, ue_cell_db);
 
   if (OCUDU_UNLIKELY(emcon_ctrl != nullptr && emcon_ctrl->is_rx_only_silent())) {
     if (!was_emcon_silent) {
@@ -283,6 +321,7 @@ void cell_scheduler::stop()
   uci_sch.stop();
 
   // Reset resource grid and sub-allocators.
+  antijam_ctrl.stop();
   res_grid.stop();
   pdcch_sch.stop();
   pucch_alloc.stop();

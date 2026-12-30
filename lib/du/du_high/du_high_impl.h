@@ -48,6 +48,8 @@ public:
 
   defense_emcon_handler* get_emcon_handler() override;
 
+  scheduler_antijam_handler* get_antijam_controller() override;
+
 private:
   class layer_connector;
 

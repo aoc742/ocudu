@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "ocudu/scheduler/defense_antijam.h"
 #include "ocudu/scheduler/scheduler_configurator.h"
 #include "ocudu/scheduler/scheduler_dl_buffer_state_indication_handler.h"
 #include "ocudu/scheduler/scheduler_feedback_handler.h"
@@ -28,7 +29,8 @@ class mac_scheduler : public scheduler_configurator,
                       public scheduler_paging_handler,
                       public scheduler_sys_info_handler,
                       public scheduler_positioning_handler,
-                      public scheduler_iab_handler
+                      public scheduler_iab_handler,
+                      public scheduler_antijam_handler
 {
 public:
   virtual ~mac_scheduler() = default;

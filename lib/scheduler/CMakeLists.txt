@@ -16,6 +16,9 @@ if (ENABLE_SCHEDTRACE)
 endif (ENABLE_SCHEDTRACE)
 
 set(SOURCES
+        antijam/antijam_controller.cpp
+        antijam/escape_channel_controller.cpp
+        antijam/ul_interference_monitor.cpp
         pdcch_scheduling/pdcch_resource_allocator_impl.cpp
         pdcch_scheduling/pdcch_slot_resource_allocator.cpp
         policy/scheduler_policy_factory.cpp

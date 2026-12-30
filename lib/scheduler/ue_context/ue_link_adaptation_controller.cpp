@@ -65,8 +65,10 @@ void ue_link_adaptation_controller::handle_ul_crc_info(bool                     
   }
 
   // A NACK reported at very low SINR (e.g. deep in a coverage hole) does not reflect a bias in the link adaptation
-  // and would spuriously drag the OLLA offset down, so such CRCs are excluded from the update.
-  if (pusch_snr_db.has_value() and pusch_snr_db.value() < cell_cfg.expert_cfg.ue.olla_ul_min_pusch_snr) {
+  // and would spuriously drag the OLLA offset down, so such CRCs are excluded from the update. Under active jamming,
+  // low-SINR CRC failures are expected and must immediately drive conservative OLLA backoff.
+  if (not antijam_enabled and pusch_snr_db.has_value() and
+      pusch_snr_db.value() < cell_cfg.expert_cfg.ue.olla_ul_min_pusch_snr) {
     return;
   }
 
@@ -107,8 +109,12 @@ float ue_link_adaptation_controller::get_effective_snr() const
 std::optional<sch_mcs_index> ue_link_adaptation_controller::calculate_dl_mcs(pdsch_mcs_table mcs_table) const
 {
   // The configured range is not bound to the given table, which may reserve its highest indexes for retransmissions.
-  const sch_mcs_index max_mcs = get_max_mcs_dl(mcs_table);
-  const sch_mcs_index min_mcs = std::min(cell_cfg.expert_cfg.ue.dl_mcs.start(), max_mcs);
+  const sch_mcs_index table_max_mcs = get_max_mcs_dl(mcs_table);
+  sch_mcs_index       eff_max_mcs   = std::min(cell_cfg.expert_cfg.ue.dl_mcs.stop(), table_max_mcs);
+  if (antijam_enabled) {
+    eff_max_mcs = std::min(eff_max_mcs, sch_mcs_index{antijam_max_mcs});
+  }
+  const sch_mcs_index min_mcs = std::min(cell_cfg.expert_cfg.ue.dl_mcs.start(), eff_max_mcs);
   if (cell_cfg.expert_cfg.ue.dl_mcs.length() == 0) {
     // Fixed MCS.
     return min_mcs;
@@ -128,8 +134,8 @@ std::optional<sch_mcs_index> ue_link_adaptation_controller::calculate_dl_mcs(pds
   const float   mcs_ub = static_cast<float>(map_cqi_to_mcs(static_cast<unsigned>(cqi_ub), mcs_table).value().value());
   sch_mcs_index mcs{static_cast<uint8_t>(std::floor(mcs_lb * (1 - coeff) + mcs_ub * coeff))};
 
-  // Ensures that the MCS is within the configured range.
-  mcs = std::min(std::max(mcs, min_mcs), std::min(cell_cfg.expert_cfg.ue.dl_mcs.stop(), max_mcs));
+  // Ensures that the MCS is within the configured range and anti-jam ceiling.
+  mcs = std::min(std::max(mcs, min_mcs), eff_max_mcs);
   return mcs;
 }
 
@@ -137,8 +143,12 @@ sch_mcs_index ue_link_adaptation_controller::calculate_ul_mcs(pusch_mcs_table mc
                                                               bool            use_transform_precoder) const
 {
   // The limits are derived from the given table, as it may differ from the one of the last UL transmission.
-  const sch_mcs_index max_mcs = get_max_mcs_ul(mcs_table, use_transform_precoder);
-  const sch_mcs_index min_mcs = std::min(cell_cfg.expert_cfg.ue.ul_mcs.start(), max_mcs);
+  const sch_mcs_index table_max_mcs = get_max_mcs_ul(mcs_table, use_transform_precoder);
+  sch_mcs_index       eff_max_mcs   = std::min(cell_cfg.expert_cfg.ue.ul_mcs.stop(), table_max_mcs);
+  if (antijam_enabled) {
+    eff_max_mcs = std::min(eff_max_mcs, sch_mcs_index{antijam_max_mcs});
+  }
+  const sch_mcs_index min_mcs = std::min(cell_cfg.expert_cfg.ue.ul_mcs.start(), eff_max_mcs);
   if (cell_cfg.expert_cfg.ue.ul_mcs.length() == 0) {
     // Fixed MCS.
     return min_mcs;
@@ -146,7 +156,7 @@ sch_mcs_index ue_link_adaptation_controller::calculate_ul_mcs(pusch_mcs_table mc
 
   // Derive MCS using the combination of estimated UL SNR + outer loop link adaptation.
   sch_mcs_index mcs = map_snr_to_mcs_ul(get_effective_snr(), mcs_table, use_transform_precoder);
-  mcs               = std::min(std::max(mcs, min_mcs), std::min(cell_cfg.expert_cfg.ue.ul_mcs.stop(), max_mcs));
+  mcs               = std::min(std::max(mcs, min_mcs), eff_max_mcs);
 
   return mcs;
 }
@@ -171,15 +181,19 @@ pucch_repetition_factor ue_link_adaptation_controller::get_recommended_pucch_rep
 std::optional<uint8_t>
 ue_link_adaptation_controller::select_pdsch_repetition_count(const search_space_info& ss_info) const
 {
-  if (cell_cfg.expert_cfg.ue.pdsch_cqi_rep_threshold == 0.0F) {
-    return std::nullopt;
-  }
-
   // Repetitions are feature-gated and only apply to a SearchSpace whose dedicated PDSCH TDRA list carries a
   // repetition row (i.e., a Rel-16 list).
   const std::optional<uint8_t> max_reps =
       ss_info.bwp->dl.td_mapper().max_pdsch_repetitions(ss_info.get_dl_dci_format());
   if (not max_reps.has_value()) {
+    return std::nullopt;
+  }
+
+  if (antijam_enabled and antijam_boost_reps) {
+    return max_reps;
+  }
+
+  if (cell_cfg.expert_cfg.ue.pdsch_cqi_rep_threshold == 0.0F) {
     return std::nullopt;
   }
 
@@ -196,14 +210,18 @@ ue_link_adaptation_controller::select_pdsch_repetition_count(const search_space_
 std::optional<uint8_t>
 ue_link_adaptation_controller::select_pusch_repetition_count(const search_space_info& ss_info) const
 {
-  if (not cell_cfg.expert_cfg.ue.pusch_force_rep and not cell_cfg.expert_cfg.ue.pusch_sinr_rep_threshold.has_value()) {
-    return std::nullopt;
-  }
-
   // Repetitions only apply to a SearchSpace whose dedicated PUSCH TDRA list carries a repetition row (Rel-16 list).
   const std::optional<uint8_t> max_reps =
       ss_info.bwp->ul.td_mapper().max_pusch_repetitions(ss_info.get_ul_dci_format());
   if (not max_reps.has_value()) {
+    return std::nullopt;
+  }
+
+  if (antijam_enabled and antijam_boost_reps) {
+    return max_reps;
+  }
+
+  if (not cell_cfg.expert_cfg.ue.pusch_force_rep and not cell_cfg.expert_cfg.ue.pusch_sinr_rep_threshold.has_value()) {
     return std::nullopt;
   }
 
@@ -220,6 +238,33 @@ ue_link_adaptation_controller::select_pusch_repetition_count(const search_space_
   return max_reps;
 }
 
+void ue_link_adaptation_controller::set_antijam_mode(bool    enabled,
+                                                     uint8_t mcs_cap,
+                                                     float   bler_target_override,
+                                                     float   nack_step_multiplier,
+                                                     bool    boost_repetitions)
+{
+  antijam_enabled    = enabled;
+  antijam_max_mcs    = mcs_cap;
+  antijam_boost_reps = boost_repetitions;
+
+  if (dl_olla.has_value()) {
+    dl_olla->set_antijam_override(enabled, bler_target_override, nack_step_multiplier);
+  }
+  if (ul_olla.has_value()) {
+    ul_olla->set_antijam_override(enabled, bler_target_override, nack_step_multiplier);
+  }
+
+  // Recompute cached MCS limits immediately so OLLA saturation respects the active anti-jam ceiling.
+  const pdsch_mcs_table cur_dl_table = last_dl_mcs_table;
+  const pusch_mcs_table cur_ul_table = last_ul_mcs_table;
+  const bool            cur_tp       = last_transform_precoder;
+  last_dl_mcs_table = (cur_dl_table == pdsch_mcs_table::qam64) ? pdsch_mcs_table::qam64LowSe : pdsch_mcs_table::qam64;
+  last_ul_mcs_table = (cur_ul_table == pusch_mcs_table::qam64) ? pusch_mcs_table::qam64LowSe : pusch_mcs_table::qam64;
+  update_dl_mcs_lims(cur_dl_table);
+  update_ul_mcs_lims(cur_ul_table, cur_tp);
+}
+
 void ue_link_adaptation_controller::update_dl_mcs_lims(pdsch_mcs_table mcs_table)
 {
   if (last_dl_mcs_table == mcs_table) {
@@ -228,8 +273,11 @@ void ue_link_adaptation_controller::update_dl_mcs_lims(pdsch_mcs_table mcs_table
 
   last_dl_mcs_table           = mcs_table;
   const sch_mcs_index max_mcs = get_max_mcs_dl(mcs_table);
-  dl_mcs_lims                 = interval<sch_mcs_index, true>{std::min(cell_cfg.expert_cfg.ue.dl_mcs.start(), max_mcs),
-                                                              std::min(cell_cfg.expert_cfg.ue.dl_mcs.stop(), max_mcs)};
+  sch_mcs_index       eff_max = std::min(cell_cfg.expert_cfg.ue.dl_mcs.stop(), max_mcs);
+  if (antijam_enabled) {
+    eff_max = std::min(eff_max, sch_mcs_index{antijam_max_mcs});
+  }
+  dl_mcs_lims = interval<sch_mcs_index, true>{std::min(cell_cfg.expert_cfg.ue.dl_mcs.start(), eff_max), eff_max};
 }
 
 void ue_link_adaptation_controller::update_ul_mcs_lims(pusch_mcs_table mcs_table, bool transform_precoder)
@@ -242,6 +290,9 @@ void ue_link_adaptation_controller::update_ul_mcs_lims(pusch_mcs_table mcs_table
   last_transform_precoder = transform_precoder;
 
   const sch_mcs_index max_mcs = get_max_mcs_ul(mcs_table, transform_precoder);
-  ul_mcs_lims                 = interval<sch_mcs_index, true>{std::min(cell_cfg.expert_cfg.ue.ul_mcs.start(), max_mcs),
-                                                              std::min(cell_cfg.expert_cfg.ue.ul_mcs.stop(), max_mcs)};
+  sch_mcs_index       eff_max = std::min(cell_cfg.expert_cfg.ue.ul_mcs.stop(), max_mcs);
+  if (antijam_enabled) {
+    eff_max = std::min(eff_max, sch_mcs_index{antijam_max_mcs});
+  }
+  ul_mcs_lims = interval<sch_mcs_index, true>{std::min(cell_cfg.expert_cfg.ue.ul_mcs.start(), eff_max), eff_max};
 }

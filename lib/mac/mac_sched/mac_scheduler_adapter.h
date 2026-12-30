@@ -11,6 +11,7 @@
 #include "ocudu/mac/mac_cell_control_information_handler.h"
 #include "ocudu/mac/mac_cell_rach_handler.h"
 #include "ocudu/mac/mac_paging_information_handler.h"
+#include "ocudu/scheduler/defense_antijam.h"
 
 namespace ocudu {
 
@@ -37,6 +38,9 @@ public:
 
   /// Returns the runtime defense EMCON/LPI/stealth handler or nullptr if unsupported.
   virtual defense_emcon_handler* get_emcon_handler() { return nullptr; }
+
+  /// Returns the scheduler anti-jam controller interface, or nullptr when unavailable.
+  virtual scheduler_antijam_handler* get_antijam_controller() { return nullptr; }
 };
 
 } // namespace ocudu
