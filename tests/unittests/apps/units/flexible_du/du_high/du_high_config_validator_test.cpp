@@ -377,3 +377,55 @@ TEST_F(du_high_tactical_bands_config_test, unknown_tactical_band_preset_is_rejec
 
   EXPECT_FALSE(validate_du_high_config(parsed_cfg.config));
 }
+
+TEST_F(du_high_tactical_bands_config_test, defense_and_mobile_yaml_toggles_defaults_and_validation)
+{
+  // Every DU defense and mobile feature toggle defaults to false.
+  EXPECT_FALSE(parsed_cfg.config.pnt.enabled);
+  EXPECT_FALSE(parsed_cfg.config.defense.emergency_zeroize_enabled);
+  EXPECT_FALSE(parsed_cfg.config.defense.emcon_enabled);
+  EXPECT_FALSE(parsed_cfg.config.defense.lpi_enabled);
+  EXPECT_FALSE(parsed_cfg.config.defense.stealth_power_enabled);
+  EXPECT_FALSE(parsed_cfg.config.defense.antijam_enabled);
+  EXPECT_FALSE(parsed_cfg.config.defense.uac_barring_enabled);
+  EXPECT_FALSE(parsed_cfg.config.defense.sync_hop_enabled);
+  EXPECT_FALSE(parsed_cfg.config.defense.tactical_son_enabled);
+  EXPECT_FALSE(parsed_cfg.config.defense.iab_reparent_enabled);
+  EXPECT_FALSE(parsed_cfg.config.defense.ooda_enabled);
+  EXPECT_FALSE(parsed_cfg.config.defense.sidelink_enabled);
+  autoderive_du_high_parameters_after_parsing(parsed_cfg.config);
+  EXPECT_TRUE(validate_du_high_config(parsed_cfg.config));
+
+  // Parse all toggles enabled via CLI11 subcommands.
+  app.parse("pnt --enabled true "
+            "defense --emergency_zeroize_enabled true --emcon_enabled true --lpi_enabled true "
+            "--stealth_power_enabled true --antijam_enabled true --uac_barring_enabled true "
+            "--sync_hop_enabled true --tactical_son_enabled true --tactical_son_pci_min 10 --tactical_son_pci_max 500 "
+            "--iab_reparent_enabled true --iab_reparent_ttt_ms 200 --iab_reparent_rsrp_hysteresis_db 4.0 "
+            "--ooda_enabled true --ooda_action_cooldown_ms 5000 --sidelink_enabled true");
+  autoderive_du_high_parameters_after_parsing(parsed_cfg.config);
+  EXPECT_TRUE(parsed_cfg.config.pnt.enabled);
+  EXPECT_TRUE(parsed_cfg.config.defense.emcon_enabled);
+  EXPECT_TRUE(parsed_cfg.config.defense.antijam_enabled);
+  EXPECT_TRUE(parsed_cfg.config.defense.sync_hop_enabled);
+  EXPECT_TRUE(parsed_cfg.config.defense.tactical_son_enabled);
+  EXPECT_TRUE(parsed_cfg.config.defense.iab_reparent_enabled);
+  EXPECT_TRUE(parsed_cfg.config.defense.ooda_enabled);
+  EXPECT_TRUE(parsed_cfg.config.defense.sidelink_enabled);
+  EXPECT_TRUE(validate_du_high_config(parsed_cfg.config));
+
+  // Invalid Tactical SON PCI bounds are rejected when enabled.
+  parsed_cfg.config.defense.tactical_son_pci_min = 600;
+  parsed_cfg.config.defense.tactical_son_pci_max = 500;
+  EXPECT_FALSE(validate_du_high_config(parsed_cfg.config));
+  parsed_cfg.config.defense.tactical_son_pci_min = 10;
+
+  // Invalid negative IAB hysteresis is rejected when enabled.
+  parsed_cfg.config.defense.iab_reparent_rsrp_hysteresis_db = -1.0;
+  EXPECT_FALSE(validate_du_high_config(parsed_cfg.config));
+  parsed_cfg.config.defense.iab_reparent_rsrp_hysteresis_db = 3.0;
+
+  // Excessive OODA cooldown is rejected when enabled.
+  parsed_cfg.config.defense.ooda_action_cooldown_ms = 900000;
+  EXPECT_FALSE(validate_du_high_config(parsed_cfg.config));
+}

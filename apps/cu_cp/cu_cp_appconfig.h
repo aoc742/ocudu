@@ -14,6 +14,7 @@
 #include "apps/services/buffer_pool/buffer_pool_appconfig.h"
 #include "apps/services/metrics/metrics_appconfig.h"
 #include "apps/services/remote_control/remote_control_appconfig.h"
+#include "apps/services/watchdog/defense_watchdog_appconfig.h"
 #include "apps/services/worker_manager/worker_manager_appconfig.h"
 #include <string>
 
@@ -67,6 +68,8 @@ struct cu_cp_appconfig {
   app_services::buffer_pool_appconfig buffer_pool_config;
   /// Remote control configuration.
   remote_control_appconfig remote_control_config;
+  /// Defense operational health watchdog configuration.
+  app_services::defense_watchdog_appconfig watchdog_config;
   /// Metrics configuration.
   ocucp::metrics_appconfig metrics_cfg;
   /// Dryrun mode enabled flag.

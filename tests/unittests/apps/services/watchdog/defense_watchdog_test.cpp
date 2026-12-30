@@ -6,6 +6,9 @@
 #include "apps/services/remote_control/remote_command_dispatcher.h"
 #include "apps/services/watchdog/defense_health_remote_command.h"
 #include "apps/services/watchdog/defense_watchdog.h"
+#include "apps/services/watchdog/defense_watchdog_appconfig.h"
+#include "apps/services/watchdog/defense_watchdog_appconfig_cli11_schema.h"
+#include "apps/services/watchdog/defense_watchdog_appconfig_yaml_writer.h"
 #include <chrono>
 #include <cstring>
 #include <gtest/gtest.h>
@@ -249,4 +252,32 @@ TEST_F(defense_watchdog_test, defense_health_remote_command_returns_snapshot_wit
   EXPECT_EQ(result["active_alarms"][0]["severity"], "critical");
   EXPECT_EQ(result["counters"]["evaluations"], 1U);
   EXPECT_EQ(result["counters"]["alarms_raised"], 1U);
+}
+
+TEST(defense_watchdog_test, cli11_schema_and_yaml_writer_toggle_roundtrip)
+{
+  defense_watchdog_appconfig cfg;
+  EXPECT_FALSE(cfg.enabled);
+
+  CLI::App app{"watchdog_test"};
+  configure_cli11_with_defense_watchdog_appconfig_schema(app, cfg);
+  app.parse("watchdog --enabled true --node_id convoy-alpha-du --late_tx_window_ms 2000 "
+            "--max_late_tx_deadlines_per_period 30 --enable_systemd_notify true");
+
+  EXPECT_TRUE(cfg.enabled);
+  EXPECT_EQ(cfg.node_id, "convoy-alpha-du");
+  EXPECT_EQ(cfg.late_tx_window_ms, 2000U);
+  EXPECT_EQ(cfg.max_late_tx_deadlines_per_period, 30U);
+  EXPECT_TRUE(cfg.enable_systemd_notify);
+
+  const defense_watchdog_config runtime_cfg = cfg.to_watchdog_config();
+  EXPECT_EQ(runtime_cfg.node_id, "convoy-alpha-du");
+  EXPECT_EQ(runtime_cfg.late_tx_window.count(), 2000);
+  EXPECT_EQ(runtime_cfg.max_late_tx_deadlines_per_period, 30U);
+
+  YAML::Node root;
+  fill_defense_watchdog_config_in_yaml_schema(root, cfg);
+  EXPECT_TRUE(root["watchdog"]["enabled"].as<bool>());
+  EXPECT_EQ(root["watchdog"]["node_id"].as<std::string>(), "convoy-alpha-du");
+  EXPECT_EQ(root["watchdog"]["late_tx_window_ms"].as<unsigned>(), 2000U);
 }

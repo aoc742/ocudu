@@ -40,7 +40,8 @@ cell_cfg:
     preset: isr_ul_heavy_5ms            # DEF-DDIL-004: 2 DL + 1 S + 7 UL (72.9% UL duty cycle for ISR video)
 
 pnt:
-  local_oscillator: csac                # DEF-PNT-001: CSAC 0.05 ppb holdove
+  enabled: true                         # DEF-PNT-001..004: enable PNT supervisor & OAM commands
+  local_oscillator: csac                # DEF-PNT-001: CSAC 0.05 ppb holdover
   csac_available: true
   phase_error_budget_ns: 1500.0         # 3GPP TS 38.104 Section 6.5.3 TDD +/-1.5 us budget
   max_phase_step_ns: 500                # DEF-PNT-002: GNSS spoofing step-jump guard
@@ -64,3 +65,26 @@ remote_control:
   role_hmac_secrets:
     - "ew-officer:operator:REPLACE_WITH_PROVISIONED_OPERATOR_SECRET"
     - "sec-admin:admin:REPLACE_WITH_PROVISIONED_ADMIN_SECRET"
+
+defense:
+  emergency_zeroize_enabled: true       # DEF-SEC-002: enable emergency_zeroize on DU
+  emcon_enabled: true                   # DEF-EW-001/004: enable EMCON RF silence commands
+  lpi_enabled: true                     # DEF-EW-002/004: enable LPI SSB/SIB1 override
+  stealth_power_enabled: true           # DEF-EW-003/004: enable stealth TX power backoff
+  antijam_enabled: true                 # DEF-AJ-001..004: enable PRB notching & escape channel
+  uac_barring_enabled: true             # DEF-DDIL-003: enable live SIB1 UAC Access-Identity barring
+  sync_hop_enabled: true                # MOB-RF-002: enable SFN-aligned bubble hopping
+  tactical_son_enabled: true            # MOB-RF-001: enable autonomous Tactical SON planner
+  tactical_son_pci_min: 1
+  tactical_son_pci_max: 500
+  iab_reparent_enabled: true            # MOB-RF-003: enable OTM IAB make-before-break re-parenting
+  iab_reparent_ttt_ms: 160
+  iab_reparent_rsrp_hysteresis_db: 3.0
+  ooda_enabled: true                    # MOB-ATT-002: enable autonomous closed-loop EW OODA engine
+  ooda_action_cooldown_ms: 5000
+  sidelink_enabled: true                # MOB-ATT-003: enable PC5 Sidelink EMCON relay controller
+  sidelink_emcon_fallback_enabled: true
+
+watchdog:
+  enabled: true                         # DEF-OAM-002: defense health watchdog & defense_health command
+  node_id: tactical-ew-isr-du

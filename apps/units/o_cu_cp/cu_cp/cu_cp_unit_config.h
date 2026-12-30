@@ -287,6 +287,12 @@ struct cu_cp_unit_security_config {
   security::defense_crypto_profile crypto_profile = security::defense_crypto_profile::standard;
   /// Redacts raw cryptographic key bytes from logs (enforced true in fips_140_3 and cnsa_2_0 profiles).
   bool redact_keys_in_logs = true;
+  /// Enables the emergency_zeroize remote OAM command on CU-CP (DEF-SEC-002).
+  bool emergency_zeroize_enabled = false;
+  /// Enables compromised-node signed remote stun/kill revocation and revoke_node/revocation_list commands (MOB-ATT-001).
+  bool revocation_enabled = false;
+  /// Optional HMAC-SHA256 shared secret (>= 16 bytes) provisioned into revocation_manager when revocation_enabled=true.
+  std::string revocation_hmac_key;
 };
 
 /// Converts a ciphering algorithm preference list to its "nea0,nea1,..." string representation.

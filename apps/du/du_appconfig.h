@@ -16,6 +16,7 @@
 #include "apps/services/buffer_pool/buffer_pool_appconfig.h"
 #include "apps/services/metrics/metrics_appconfig.h"
 #include "apps/services/remote_control/remote_control_appconfig.h"
+#include "apps/services/watchdog/defense_watchdog_appconfig.h"
 #include "apps/services/worker_manager/worker_manager_appconfig.h"
 #include <optional>
 
@@ -76,6 +77,8 @@ struct du_appconfig {
   std::optional<hal_appconfig> hal_config;
   /// Remote control configuration.
   remote_control_appconfig remote_control_config;
+  /// Defense operational health watchdog configuration.
+  app_services::defense_watchdog_appconfig watchdog_config;
   /// Dryrun mode enabled flag.
   bool enable_dryrun = false;
 };

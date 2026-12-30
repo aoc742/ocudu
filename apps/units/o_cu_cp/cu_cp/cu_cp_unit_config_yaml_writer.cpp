@@ -385,8 +385,13 @@ static YAML::Node build_cu_cp_security_section(const cu_cp_unit_security_config&
   node["confidentiality"]     = to_string(config.confidentiality_protection);
   node["nea_pref_list"]       = to_string(config.nea_preference_list);
   node["nia_pref_list"]       = to_string(config.nia_preference_list);
-  node["crypto_profile"]      = security::to_string(config.crypto_profile);
-  node["redact_keys_in_logs"] = config.redact_keys_in_logs;
+  node["crypto_profile"]            = security::to_string(config.crypto_profile);
+  node["redact_keys_in_logs"]       = config.redact_keys_in_logs;
+  node["emergency_zeroize_enabled"] = config.emergency_zeroize_enabled;
+  node["revocation_enabled"]        = config.revocation_enabled;
+  if (!config.revocation_hmac_key.empty()) {
+    node["revocation_hmac_key"] = "[REDACTED]";
+  }
 
   return node;
 }

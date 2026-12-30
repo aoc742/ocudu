@@ -268,3 +268,24 @@ TEST(cu_cp_unit_config_validator_test, ddil_satcom_profiles_and_holdover_config_
   cfg.ddil.amf_holdover_timeout_ms = 0;
   EXPECT_FALSE(validate_cu_cp_unit_config(cfg));
 }
+
+TEST(cu_cp_unit_config_validator_test, defense_and_mobile_yaml_toggles_defaults_and_validation)
+{
+  cu_cp_unit_config cfg;
+  // All defense/mobile toggles default to disabled for baseline 5G compatibility.
+  EXPECT_FALSE(cfg.security_config.emergency_zeroize_enabled);
+  EXPECT_FALSE(cfg.security_config.revocation_enabled);
+  EXPECT_FALSE(cfg.ddil.amf_holdover_enabled);
+  EXPECT_FALSE(cfg.ddil.arp_preemption_enabled);
+  EXPECT_TRUE(validate_cu_cp_unit_config(cfg));
+
+  // Enabling zeroize and revocation with a >=16-byte HMAC secret passes validation.
+  cfg.security_config.emergency_zeroize_enabled = true;
+  cfg.security_config.revocation_enabled        = true;
+  cfg.security_config.revocation_hmac_key       = "0123456789abcdef0123456789abcdef";
+  EXPECT_TRUE(validate_cu_cp_unit_config(cfg));
+
+  // Enabling revocation with an overly short (<16 byte) HMAC key is rejected.
+  cfg.security_config.revocation_hmac_key = "too-short";
+  EXPECT_FALSE(validate_cu_cp_unit_config(cfg));
+}

@@ -747,6 +747,23 @@ static void configure_cli11_security_args(CLI::App& app, cu_cp_unit_security_con
              config.redact_keys_in_logs,
              "Redact raw cryptographic key material from log output (always enabled in fips_140_3 and cnsa_2_0)")
       ->capture_default_str();
+
+  add_option(app,
+             "--emergency_zeroize_enabled",
+             config.emergency_zeroize_enabled,
+             "Enable the emergency_zeroize remote OAM command on CU-CP (DEF-SEC-002)")
+      ->capture_default_str();
+
+  add_option(app,
+             "--revocation_enabled",
+             config.revocation_enabled,
+             "Enable compromised-node signed revocation and revoke_node/revocation_list OAM commands (MOB-ATT-001)")
+      ->capture_default_str();
+
+  add_option(app,
+             "--revocation_hmac_key",
+             config.revocation_hmac_key,
+             "HMAC-SHA256 shared secret (>= 16 bytes) for verifying signed revocation orders (MOB-ATT-001)");
 }
 
 /// Configures the CLI11 reference time reporting arguments.

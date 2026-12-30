@@ -2826,6 +2826,34 @@ static bool validate_du_pnt_unit_config(const du_high_unit_pnt_config& config)
   return true;
 }
 
+static bool validate_du_defense_unit_config(const du_high_unit_defense_config& config)
+{
+  if (config.tactical_son_enabled) {
+    if (config.tactical_son_pci_max > 1007U) {
+      fmt::print("Invalid defense.tactical_son_pci_max={}. Expected <= 1007.\n", config.tactical_son_pci_max);
+      return false;
+    }
+    if (config.tactical_son_pci_min > config.tactical_son_pci_max) {
+      fmt::print("Invalid defense.tactical_son_pci_min={} > tactical_son_pci_max={}.\n",
+                 config.tactical_son_pci_min,
+                 config.tactical_son_pci_max);
+      return false;
+    }
+  }
+  if (config.iab_reparent_enabled) {
+    if (config.iab_reparent_rsrp_hysteresis_db < 0.0 || config.iab_reparent_rsrp_hysteresis_db > 30.0) {
+      fmt::print("Invalid defense.iab_reparent_rsrp_hysteresis_db={}. Expected in [0.0, 30.0].\n",
+                 config.iab_reparent_rsrp_hysteresis_db);
+      return false;
+    }
+  }
+  if (config.ooda_enabled && config.ooda_action_cooldown_ms > 600000U) {
+    fmt::print("Invalid defense.ooda_action_cooldown_ms={}. Expected <= 600000 ms.\n", config.ooda_action_cooldown_ms);
+    return false;
+  }
+  return true;
+}
+
 static bool validate_du_iab_unit_config(const du_high_unit_iab_config& config)
 {
   if (config.du_role != "access_du" && config.du_role != "donor_du" && config.du_role != "iab_du" &&
@@ -3002,6 +3030,10 @@ bool ocudu::validate_du_high_config(const du_high_unit_config& config)
   }
 
   if (!validate_du_pnt_unit_config(config.pnt)) {
+    return false;
+  }
+
+  if (!validate_du_defense_unit_config(config.defense)) {
     return false;
   }
 

@@ -955,6 +955,12 @@ static bool validate_security_appconfig(const cu_cp_unit_security_config& config
     return false;
   }
 
+  if (config.revocation_enabled && !config.revocation_hmac_key.empty() && config.revocation_hmac_key.size() < 16U) {
+    fmt::print("Invalid cu_cp.security.revocation_hmac_key: key length {} is shorter than 16 bytes.\n",
+               config.revocation_hmac_key.size());
+    return false;
+  }
+
   return true;
 }
 

@@ -32,6 +32,8 @@ cu_cp:
     confidentiality: required           # Mandatory DRB user-plane confidentiality
     nea_pref_list: nea2
     nia_pref_list: nia2
+    emergency_zeroize_enabled: true     # DEF-SEC-002: enable emergency_zeroize OAM command
+    revocation_enabled: true            # MOB-ATT-001: enable signed node stun/kill revocation
 
 remote_control:
   enabled: true
@@ -48,3 +50,7 @@ remote_control:
   role_hmac_secrets:
     - "noc-operator:operator:REPLACE_WITH_PROVISIONED_OPERATOR_SECRET"
     - "sec-admin:admin:REPLACE_WITH_PROVISIONED_ADMIN_SECRET"
+
+watchdog:
+  enabled: true                         # DEF-OAM-002: defense health watchdog & defense_health command
+  node_id: garrison-cu-cp

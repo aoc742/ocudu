@@ -45,6 +45,8 @@ cu_cp:
     confidentiality: required
     nea_pref_list: nea2
     nia_pref_list: nia2
+    emergency_zeroize_enabled: true     # DEF-SEC-002: enable emergency_zeroize OAM command
+    revocation_enabled: true            # MOB-ATT-001: enable signed node stun/kill revocation
 
   ddil:
     amf_holdover_enabled: true          # DEF-DDIL-001: keep active PDU sessions alive on N2 drop
@@ -68,3 +70,7 @@ remote_control:
   role_hmac_secrets:
     - "tactical-ops:operator:REPLACE_WITH_PROVISIONED_OPERATOR_SECRET"
     - "tactical-admin:admin:REPLACE_WITH_PROVISIONED_ADMIN_SECRET"
+
+watchdog:
+  enabled: true                         # DEF-OAM-002: defense health watchdog & defense_health command
+  node_id: tactical-ddil-cu-cp

@@ -130,7 +130,7 @@ nlohmann::json ocudu::sidelink_status_to_json(const defense::sidelink_status_sna
   };
 }
 
-void ocudu::register_mobile_ooda_and_sidelink_commands(
+void ocudu::register_mobile_ooda_commands(
     scheduler_antijam_handler*                                  antijam_ctrl,
     defense::timing_sync_supervisor*                            pnt_supervisor,
     defense_emcon_handler*                                      emcon_handler,
@@ -166,8 +166,24 @@ void ocudu::register_mobile_ooda_and_sidelink_commands(
 
   remote_cmds.push_back(std::make_unique<ooda_policy_set_remote_command>(ooda_engine));
   remote_cmds.push_back(std::make_unique<ooda_status_remote_command>(ooda_engine));
+}
+
+void ocudu::register_mobile_sidelink_commands(
+    std::vector<std::unique_ptr<app_services::remote_command>>& remote_cmds)
+{
+  auto& sidelink_ctrl = defense::sidelink_relay_controller::instance();
   remote_cmds.push_back(std::make_unique<sidelink_pool_set_remote_command>(sidelink_ctrl));
   remote_cmds.push_back(std::make_unique<sidelink_status_remote_command>(sidelink_ctrl));
+}
+
+void ocudu::register_mobile_ooda_and_sidelink_commands(
+    scheduler_antijam_handler*                                  antijam_ctrl,
+    defense::timing_sync_supervisor*                            pnt_supervisor,
+    defense_emcon_handler*                                      emcon_handler,
+    std::vector<std::unique_ptr<app_services::remote_command>>& remote_cmds)
+{
+  register_mobile_ooda_commands(antijam_ctrl, pnt_supervisor, emcon_handler, remote_cmds);
+  register_mobile_sidelink_commands(remote_cmds);
 }
 
 expected<nlohmann::json, std::string> ooda_policy_set_remote_command::execute(const nlohmann::json& json)

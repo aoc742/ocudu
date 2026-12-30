@@ -22,12 +22,22 @@ nlohmann::json ooda_status_to_json(const ooda_status_snapshot& status);
 /// Serializes a PC5 sidelink relay controller status snapshot to JSON.
 nlohmann::json sidelink_status_to_json(const defense::sidelink_status_snapshot& status);
 
+/// Wires live DU handlers into the process OODA engine and registers OODA remote commands.
+void register_mobile_ooda_commands(
+    scheduler_antijam_handler*                                  antijam_ctrl,
+    defense::timing_sync_supervisor*                            pnt_supervisor,
+    defense_emcon_handler*                                      emcon_handler,
+    std::vector<std::unique_ptr<app_services::remote_command>>& remote_cmds);
+
+/// Registers PC5 sidelink resource pool and status remote commands.
+void register_mobile_sidelink_commands(std::vector<std::unique_ptr<app_services::remote_command>>& remote_cmds);
+
 /// Wires live DU handlers into the process OODA engine and registers OODA and sidelink remote commands.
 void register_mobile_ooda_and_sidelink_commands(
-    scheduler_antijam_handler*                                   antijam_ctrl,
-    defense::timing_sync_supervisor*                             pnt_supervisor,
-    defense_emcon_handler*                                       emcon_handler,
-    std::vector<std::unique_ptr<app_services::remote_command>>&  remote_cmds);
+    scheduler_antijam_handler*                                  antijam_ctrl,
+    defense::timing_sync_supervisor*                            pnt_supervisor,
+    defense_emcon_handler*                                      emcon_handler,
+    std::vector<std::unique_ptr<app_services::remote_command>>& remote_cmds);
 
 /// Remote command updating autonomous closed-loop EW OODA policy parameters.
 class ooda_policy_set_remote_command final : public app_services::remote_command

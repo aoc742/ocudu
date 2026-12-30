@@ -1295,6 +1295,7 @@ static YAML::Node build_du_high_iab_section(const du_high_unit_iab_config& confi
 static YAML::Node build_du_high_pnt_section(const du_high_unit_pnt_config& config)
 {
   YAML::Node node;
+  node["enabled"]                      = config.enabled;
   node["local_oscillator"]             = config.local_oscillator;
   node["csac_available"]               = config.csac_available;
   node["csac_drift_ppb"]               = config.csac_drift_ppb;
@@ -1346,4 +1347,26 @@ void ocudu::fill_du_high_config_in_yaml_schema(YAML::Node& node, const du_high_p
   fill_ntn_satellites_in_yaml_schema(node, config.ntn_satellites);
   node["iab"] = build_du_high_iab_section(config.iab);
   node["pnt"] = build_du_high_pnt_section(config.pnt);
+  {
+    YAML::Node def;
+    def["emergency_zeroize_enabled"]       = config.defense.emergency_zeroize_enabled;
+    def["emcon_enabled"]                   = config.defense.emcon_enabled;
+    def["lpi_enabled"]                     = config.defense.lpi_enabled;
+    def["stealth_power_enabled"]           = config.defense.stealth_power_enabled;
+    def["antijam_enabled"]                 = config.defense.antijam_enabled;
+    def["uac_barring_enabled"]             = config.defense.uac_barring_enabled;
+    def["sync_hop_enabled"]                = config.defense.sync_hop_enabled;
+    def["tactical_son_enabled"]            = config.defense.tactical_son_enabled;
+    def["tactical_son_pci_min"]            = config.defense.tactical_son_pci_min;
+    def["tactical_son_pci_max"]            = config.defense.tactical_son_pci_max;
+    def["tactical_son_cooldown_ms"]        = config.defense.tactical_son_cooldown_ms;
+    def["iab_reparent_enabled"]            = config.defense.iab_reparent_enabled;
+    def["iab_reparent_ttt_ms"]             = config.defense.iab_reparent_ttt_ms;
+    def["iab_reparent_rsrp_hysteresis_db"] = config.defense.iab_reparent_rsrp_hysteresis_db;
+    def["ooda_enabled"]                    = config.defense.ooda_enabled;
+    def["ooda_action_cooldown_ms"]         = config.defense.ooda_action_cooldown_ms;
+    def["sidelink_enabled"]                = config.defense.sidelink_enabled;
+    def["sidelink_emcon_fallback_enabled"] = config.defense.sidelink_emcon_fallback_enabled;
+    node["defense"]                        = def;
+  }
 }

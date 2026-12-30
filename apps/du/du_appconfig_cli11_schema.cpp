@@ -15,6 +15,7 @@
 #include "apps/services/buffer_pool/buffer_pool_appconfig_cli11_schema.h"
 #include "apps/services/metrics/metrics_config_cli11_schema.h"
 #include "apps/services/remote_control/remote_control_appconfig_cli11_schema.h"
+#include "apps/services/watchdog/defense_watchdog_appconfig_cli11_schema.h"
 #include "apps/services/worker_manager/worker_manager_cli11_schema.h"
 #include "du_appconfig.h"
 #include "ocudu/support/cli11_utils.h"
@@ -111,6 +112,9 @@ void ocudu::configure_cli11_with_du_appconfig_schema(CLI::App& app, du_appconfig
 
   // Remote control section.
   configure_cli11_with_remote_control_appconfig_schema(app, du_cfg.remote_control_config);
+
+  // Defense watchdog section.
+  app_services::configure_cli11_with_defense_watchdog_appconfig_schema(app, du_cfg.watchdog_config);
 }
 
 #ifdef DPDK_FOUND

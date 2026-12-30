@@ -21,6 +21,8 @@
 #include "apps/services/metrics/metrics_channel.h"
 #include "apps/services/metrics/metrics_manager.h"
 #include "apps/services/remote_control/remote_server.h"
+#include "apps/services/watchdog/defense_health_remote_command.h"
+#include "apps/services/watchdog/defense_watchdog.h"
 #include "apps/services/worker_manager/worker_manager.h"
 #include "apps/units/flexible_o_du/flexible_o_du_application_unit.h"
 #include "apps/units/flexible_o_du/o_du_high/du_high/du_high_config.h"
@@ -516,6 +518,15 @@ int main(int argc, char** argv)
   // Register the commands.
   app_services::cmdline_command_dispatcher command_parser(
       *epoll_broker, workers.get_cmd_line_executor(), du_inst_and_cmds.commands.cmdline.commands);
+
+  // Instantiate defense operational health watchdog when enabled in YAML.
+  std::unique_ptr<app_services::defense_watchdog> watchdog;
+  if (du_cfg.watchdog_config.enabled) {
+    watchdog = std::make_unique<app_services::defense_watchdog>(du_cfg.watchdog_config.to_watchdog_config());
+    du_inst_and_cmds.commands.remote.push_back(
+        std::make_unique<app_services::defense_health_remote_command>(*watchdog));
+    du_logger.info("Defense health watchdog enabled (node_id={})", du_cfg.watchdog_config.node_id);
+  }
 
   // Configure the remote commands and start the service.
   if (remote_control_server) {

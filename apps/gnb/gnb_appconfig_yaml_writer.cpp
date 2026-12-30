@@ -11,6 +11,7 @@
 #include "apps/services/app_resource_usage/app_resource_usage_config_yaml_writer.h"
 #include "apps/services/buffer_pool/buffer_pool_config_yaml_writer.h"
 #include "apps/services/metrics/metrics_config_yaml_writer.h"
+#include "apps/services/watchdog/defense_watchdog_appconfig_yaml_writer.h"
 #include "gnb_appconfig.h"
 
 using namespace ocudu;
@@ -69,4 +70,5 @@ void ocudu::fill_gnb_appconfig_in_yaml_schema(YAML::Node& node, const gnb_appcon
   fill_gnb_appconfig_hal_section(node, config.hal_config);
   fill_gnb_appconfig_expert_execution_section(node["expert_execution"], config.expert_execution_cfg);
   fill_gnb_appconfig_remote_control_section(node["remote_control"], config.remote_control_config);
+  app_services::fill_defense_watchdog_config_in_yaml_schema(node, config.watchdog_config);
 }

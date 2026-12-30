@@ -3303,6 +3303,11 @@ static void configure_cli11_du_iab_args(CLI::App& app, du_high_unit_iab_config& 
 static void configure_cli11_du_pnt_args(CLI::App& app, du_high_unit_pnt_config& pnt_params)
 {
   add_option(app,
+             "--enabled",
+             pnt_params.enabled,
+             "Enable defense PNT timing supervisor and pnt_status/pnt_source_override OAM commands (DEF-PNT-001..004)")
+      ->capture_default_str();
+  add_option(app,
              "--local_oscillator",
              pnt_params.local_oscillator,
              "Local holdover oscillator class {csac, ocxo, tcxo}")
@@ -3375,6 +3380,100 @@ static void configure_cli11_du_pnt_args(CLI::App& app, du_high_unit_pnt_config& 
              "--blank_rf_on_budget_exceeded",
              pnt_params.blank_rf_on_budget_exceeded,
              "Engage fault_blanked RF blanking when cumulative phase error exceeds budget")
+      ->capture_default_str();
+}
+
+static void configure_cli11_du_defense_args(CLI::App& app, du_high_unit_defense_config& def_params)
+{
+  add_option(app,
+             "--emergency_zeroize_enabled",
+             def_params.emergency_zeroize_enabled,
+             "Enable emergency_zeroize OAM command on DU (DEF-SEC-002)")
+      ->capture_default_str();
+  add_option(app,
+             "--emcon_enabled",
+             def_params.emcon_enabled,
+             "Enable EMCON RF silence remote commands emcon_set/emcon_status (DEF-EW-001, DEF-EW-004)")
+      ->capture_default_str();
+  add_option(app,
+             "--lpi_enabled",
+             def_params.lpi_enabled,
+             "Enable LPI/LPD SSB/SIB1 remote command lpi_set (DEF-EW-002, DEF-EW-004)")
+      ->capture_default_str();
+  add_option(app,
+             "--stealth_power_enabled",
+             def_params.stealth_power_enabled,
+             "Enable stealth TX power backoff remote command stealth_power_set (DEF-EW-003, DEF-EW-004)")
+      ->capture_default_str();
+  add_option(app,
+             "--antijam_enabled",
+             def_params.antijam_enabled,
+             "Enable anti-jam PRB notching and escape-channel commands (DEF-AJ-001..004)")
+      ->capture_default_str();
+  add_option(app,
+             "--uac_barring_enabled",
+             def_params.uac_barring_enabled,
+             "Enable live SIB1 UAC Access-Identity barring command uac_barring_set (DEF-DDIL-003)")
+      ->capture_default_str();
+  add_option(app,
+             "--sync_hop_enabled",
+             def_params.sync_hop_enabled,
+             "Enable SFN-aligned synchronized bubble frequency hopping commands (MOB-RF-002)")
+      ->capture_default_str();
+  add_option(app,
+             "--tactical_son_enabled",
+             def_params.tactical_son_enabled,
+             "Enable autonomous Tactical SON PCI/PRACH/ARFCN self-planning (MOB-RF-001)")
+      ->capture_default_str();
+  add_option(app,
+             "--tactical_son_pci_min",
+             def_params.tactical_son_pci_min,
+             "Minimum PCI in the Tactical SON candidate pool [0..1007]")
+      ->capture_default_str();
+  add_option(app,
+             "--tactical_son_pci_max",
+             def_params.tactical_son_pci_max,
+             "Maximum PCI in the Tactical SON candidate pool [0..1007]")
+      ->capture_default_str();
+  add_option(app,
+             "--tactical_son_cooldown_ms",
+             def_params.tactical_son_cooldown_ms,
+             "Minimum cooldown in milliseconds between Tactical SON replans")
+      ->capture_default_str();
+  add_option(app,
+             "--iab_reparent_enabled",
+             def_params.iab_reparent_enabled,
+             "Enable autonomous multi-hop IAB make-before-break re-parenting and Doppler pre-comp (MOB-RF-003)")
+      ->capture_default_str();
+  add_option(app,
+             "--iab_reparent_ttt_ms",
+             def_params.iab_reparent_ttt_ms,
+             "Time-to-trigger (TTT) hysteresis in milliseconds for IAB re-parenting")
+      ->capture_default_str();
+  add_option(app,
+             "--iab_reparent_rsrp_hysteresis_db",
+             def_params.iab_reparent_rsrp_hysteresis_db,
+             "RSRP hysteresis margin in dB for IAB parent switching")
+      ->capture_default_str();
+  add_option(app,
+             "--ooda_enabled",
+             def_params.ooda_enabled,
+             "Enable autonomous closed-loop EW OODA engine and ooda_policy_set/ooda_status commands (MOB-ATT-002)")
+      ->capture_default_str();
+  add_option(app,
+             "--ooda_action_cooldown_ms",
+             def_params.ooda_action_cooldown_ms,
+             "Per-action anti-flap cooldown in milliseconds for the autonomous EW OODA engine")
+      ->capture_default_str();
+  add_option(app,
+             "--sidelink_enabled",
+             def_params.sidelink_enabled,
+             "Enable 5G NR PC5 Sidelink EMCON U2N relay controller and sidelink_pool_set/status commands (MOB-ATT-003)")
+      ->capture_default_str();
+  add_option(app,
+             "--sidelink_emcon_fallback_enabled",
+             def_params.sidelink_emcon_fallback_enabled,
+             "Automatically switch PC5 sidelink pool to Mode-2 fallback on EMCON silence or backhaul loss")
       ->capture_default_str();
 }
 
@@ -3485,6 +3584,11 @@ void ocudu::configure_cli11_with_du_high_config_schema(CLI::App& app, du_high_pa
       add_subcommand(app, "pnt", "Defense GNSS-denied PNT timing holdover and anti-spoofing configuration")
           ->configurable();
   configure_cli11_du_pnt_args(*du_pnt_subcmd, parsed_cfg.config.pnt);
+
+  // Defense EW, Anti-Jam, and Mobile Operations YAML toggles section.
+  CLI::App* du_defense_subcmd =
+      add_subcommand(app, "defense", "Defense EW, Anti-Jam, and Mobile Operations feature toggles")->configurable();
+  configure_cli11_du_defense_args(*du_defense_subcmd, parsed_cfg.config.defense);
 }
 
 /// \brief Returns the identifier of the cell reference beam holding the given coordinates.

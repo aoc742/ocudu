@@ -21,6 +21,8 @@
 #include "apps/services/metrics/metrics_channel.h"
 #include "apps/services/metrics/metrics_manager.h"
 #include "apps/services/remote_control/remote_server.h"
+#include "apps/services/watchdog/defense_health_remote_command.h"
+#include "apps/services/watchdog/defense_watchdog.h"
 #include "apps/services/worker_manager/worker_manager.h"
 #include "apps/services/worker_manager/worker_manager_config.h"
 #include "apps/units/o_cu_cp/o_cu_cp_application_unit.h"
@@ -421,6 +423,14 @@ int main(int argc, char** argv)
   cu_cp_logger.info("CU-CP started successfully");
 
   // Note: An AMF that is not reachable on startup is reconnected to in the background.
+
+  // Instantiate defense operational health watchdog when enabled in YAML.
+  std::unique_ptr<app_services::defense_watchdog> watchdog;
+  if (cu_cp_cfg.watchdog_config.enabled) {
+    watchdog = std::make_unique<app_services::defense_watchdog>(cu_cp_cfg.watchdog_config.to_watchdog_config());
+    o_cucp_unit.commands.remote.push_back(std::make_unique<app_services::defense_health_remote_command>(*watchdog));
+    cu_cp_logger.info("Defense health watchdog enabled (node_id={})", cu_cp_cfg.watchdog_config.node_id);
+  }
 
   // Configure the remote commands and start the service.
   if (remote_control_server) {

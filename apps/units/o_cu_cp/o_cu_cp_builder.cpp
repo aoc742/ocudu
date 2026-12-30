@@ -233,9 +233,16 @@ o_cu_cp_unit ocudu::build_o_cu_cp(const o_cu_cp_unit_config& unit_cfg, const o_c
   ocucp.commands.remote.push_back(std::make_unique<trigger_conditional_handover_remote_command>(
       ocucp.unit->get_cu_cp().get_command_handler(),
       std::chrono::milliseconds{cucp_unit_cfg.mobility_config.cho_timeout_ms}));
-  ocucp.commands.remote.push_back(std::make_unique<emergency_zeroize_remote_command>());
-  ocucp.commands.remote.push_back(std::make_unique<revoke_node_remote_command>());
-  ocucp.commands.remote.push_back(std::make_unique<revocation_list_remote_command>());
+  if (cucp_unit_cfg.security_config.emergency_zeroize_enabled) {
+    ocucp.commands.remote.push_back(std::make_unique<emergency_zeroize_remote_command>());
+  }
+  if (cucp_unit_cfg.security_config.revocation_enabled) {
+    if (!cucp_unit_cfg.security_config.revocation_hmac_key.empty()) {
+      security::revocation_manager::instance().set_signing_key(cucp_unit_cfg.security_config.revocation_hmac_key);
+    }
+    ocucp.commands.remote.push_back(std::make_unique<revoke_node_remote_command>());
+    ocucp.commands.remote.push_back(std::make_unique<revocation_list_remote_command>());
+  }
 
   return ocucp;
 }

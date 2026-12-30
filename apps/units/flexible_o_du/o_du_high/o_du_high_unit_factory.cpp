@@ -227,44 +227,75 @@ static e2ap_config create_e2ap_config(const o_du_high_unit_config& o_du_high_uni
 
 /// Creates the application unit commands, taking ownership of the given STDOUT metrics subcommands.
 static application_unit_commands create_application_unit_commands(
-    odu::o_du_high& o_du_hi,
+    odu::o_du_high&            o_du_hi,
+    const du_high_unit_config& du_hi_unit_cfg,
     std::vector<std::unique_ptr<app_services::toggle_stdout_metrics_app_command::metrics_subcommand>>
         metrics_subcommands)
 {
   application_unit_commands commands;
 
-  odu::du_configurator& configurator = o_du_hi.get_du_high().get_du_configurator();
+  odu::du_configurator&            configurator = o_du_hi.get_du_high().get_du_configurator();
+  const du_high_unit_defense_config& def_cfg    = du_hi_unit_cfg.defense;
 
   commands.cmdline.metrics_subcommands = std::move(metrics_subcommands);
   commands.remote.push_back(std::make_unique<ssb_modify_remote_command>(configurator));
   commands.remote.push_back(std::make_unique<rrm_policy_ratio_remote_command>(configurator));
   commands.remote.push_back(std::make_unique<sib_update_remote_command>(configurator));
-  commands.remote.push_back(std::make_unique<emergency_zeroize_remote_command>());
+
+  if (def_cfg.emergency_zeroize_enabled) {
+    commands.remote.push_back(std::make_unique<emergency_zeroize_remote_command>());
+  }
+
   if (auto* emcon_handler = o_du_hi.get_du_high().get_emcon_handler(); emcon_handler != nullptr) {
-    commands.remote.push_back(std::make_unique<emcon_set_remote_command>(*emcon_handler));
-    commands.remote.push_back(std::make_unique<emcon_status_remote_command>(*emcon_handler));
-    commands.remote.push_back(std::make_unique<lpi_set_remote_command>(*emcon_handler));
-    commands.remote.push_back(std::make_unique<stealth_power_set_remote_command>(*emcon_handler));
+    if (def_cfg.emcon_enabled) {
+      commands.remote.push_back(std::make_unique<emcon_set_remote_command>(*emcon_handler));
+      commands.remote.push_back(std::make_unique<emcon_status_remote_command>(*emcon_handler));
+    }
+    if (def_cfg.lpi_enabled) {
+      commands.remote.push_back(std::make_unique<lpi_set_remote_command>(*emcon_handler));
+    }
+    if (def_cfg.stealth_power_enabled) {
+      commands.remote.push_back(std::make_unique<stealth_power_set_remote_command>(*emcon_handler));
+    }
   }
 
   if (auto* aj_ctrl = o_du_hi.get_du_high().get_antijam_controller(); aj_ctrl != nullptr) {
-    commands.remote.push_back(std::make_unique<antijam_notch_set_remote_command>(*aj_ctrl));
-    commands.remote.push_back(std::make_unique<antijam_status_remote_command>(*aj_ctrl));
-    commands.remote.push_back(std::make_unique<antijam_escape_trigger_remote_command>(*aj_ctrl));
-    commands.remote.push_back(std::make_unique<sync_hop_schedule_remote_command>(*aj_ctrl));
-    commands.remote.push_back(std::make_unique<sync_hop_status_remote_command>(*aj_ctrl));
+    if (def_cfg.antijam_enabled) {
+      commands.remote.push_back(std::make_unique<antijam_notch_set_remote_command>(*aj_ctrl));
+      commands.remote.push_back(std::make_unique<antijam_status_remote_command>(*aj_ctrl));
+      commands.remote.push_back(std::make_unique<antijam_escape_trigger_remote_command>(*aj_ctrl));
+    }
+    if (def_cfg.sync_hop_enabled) {
+      commands.remote.push_back(std::make_unique<sync_hop_schedule_remote_command>(*aj_ctrl));
+      commands.remote.push_back(std::make_unique<sync_hop_status_remote_command>(*aj_ctrl));
+    }
   }
 
-  if (auto* pnt_supervisor = o_du_hi.get_du_high().get_timing_sync_supervisor(); pnt_supervisor != nullptr) {
-    commands.remote.push_back(std::make_unique<pnt_status_remote_command>(*pnt_supervisor));
-    commands.remote.push_back(std::make_unique<pnt_source_override_remote_command>(*pnt_supervisor));
+  if (du_hi_unit_cfg.pnt.enabled) {
+    if (auto* pnt_supervisor = o_du_hi.get_du_high().get_timing_sync_supervisor(); pnt_supervisor != nullptr) {
+      commands.remote.push_back(std::make_unique<pnt_status_remote_command>(*pnt_supervisor));
+      commands.remote.push_back(std::make_unique<pnt_source_override_remote_command>(*pnt_supervisor));
+    }
   }
 
-  commands.remote.push_back(std::make_unique<uac_barring_remote_command>(configurator));
-  register_mobile_ooda_and_sidelink_commands(o_du_hi.get_du_high().get_antijam_controller(),
-                                             o_du_hi.get_du_high().get_timing_sync_supervisor(),
-                                             o_du_hi.get_du_high().get_emcon_handler(),
-                                             commands.remote);
+  if (def_cfg.uac_barring_enabled) {
+    commands.remote.push_back(std::make_unique<uac_barring_remote_command>(configurator));
+  }
+
+  if (def_cfg.ooda_enabled) {
+    ooda_policy_config policy = defense_ooda_engine::instance().get_policy();
+    policy.enabled            = true;
+    policy.action_cooldown    = std::chrono::milliseconds{def_cfg.ooda_action_cooldown_ms};
+    defense_ooda_engine::instance().set_policy(policy);
+    register_mobile_ooda_commands(o_du_hi.get_du_high().get_antijam_controller(),
+                                  o_du_hi.get_du_high().get_timing_sync_supervisor(),
+                                  o_du_hi.get_du_high().get_emcon_handler(),
+                                  commands.remote);
+  }
+
+  if (def_cfg.sidelink_enabled) {
+    register_mobile_sidelink_commands(commands.remote);
+  }
 
   return commands;
 }
@@ -334,9 +365,23 @@ o_du_high_unit ocudu::make_o_du_high_unit(const o_du_high_unit_config&       o_d
                                    o_du_high_unit_cfg.e2_cfg.base_cfg.enable_unit_e2));
   report_error_if_not(o_du_hi, "Invalid O-DU high");
 
+  // Log enabled tactical SON and autonomous IAB re-parenting mobile features.
+  const du_high_unit_defense_config& def_cfg = o_du_high_unit_cfg.du_high_cfg.config.defense;
+  if (def_cfg.tactical_son_enabled) {
+    dependencies.du_logger.info("Mobile Tactical SON enabled (MOB-RF-001): pci_pool=[{}, {}], cooldown={}ms",
+                                def_cfg.tactical_son_pci_min,
+                                def_cfg.tactical_son_pci_max,
+                                def_cfg.tactical_son_cooldown_ms);
+  }
+  if (def_cfg.iab_reparent_enabled) {
+    dependencies.du_logger.info("Mobile Autonomous IAB Re-Parenting enabled (MOB-RF-003): ttt={}ms, hysteresis={}dB",
+                                def_cfg.iab_reparent_ttt_ms,
+                                def_cfg.iab_reparent_rsrp_hysteresis_db);
+  }
+
   // Build the application unit commands.
-  application_unit_commands commands =
-      create_application_unit_commands(*o_du_hi, std::move(metrics.metrics_subcommands));
+  application_unit_commands commands = create_application_unit_commands(
+      *o_du_hi, o_du_high_unit_cfg.du_high_cfg.config, std::move(metrics.metrics_subcommands));
 
   // Create the O-DU high unit and return it.
   return o_du_high_unit{

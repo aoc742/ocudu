@@ -1833,6 +1833,8 @@ struct du_high_unit_iab_config {
 
 /// Defense GNSS-denied PNT timing holdover and anti-spoofing configuration.
 struct du_high_unit_pnt_config {
+  /// Enables the defense PNT timing supervisor and pnt_status/pnt_source_override OAM commands (DEF-PNT-001..004).
+  bool enabled = false;
   /// Local holdover oscillator class: {"csac", "ocxo", "tcxo"}.
   std::string local_oscillator = "csac";
   /// Indicates whether a CSAC or disciplined holdover oscillator is present.
@@ -1869,6 +1871,46 @@ struct du_high_unit_pnt_config {
   bool blank_rf_on_budget_exceeded = true;
 };
 
+/// Defense EW, Anti-Jam, UAC barring, and Mobile Operations YAML feature toggles (all default-off for baseline 5G).
+struct du_high_unit_defense_config {
+  /// Enables the emergency_zeroize remote OAM command on DU (DEF-SEC-002).
+  bool emergency_zeroize_enabled = false;
+  /// Enables EMCON zero-emission RF silence remote commands (emcon_set, emcon_status) (DEF-EW-001, DEF-EW-004).
+  bool emcon_enabled = false;
+  /// Enables LPI/LPD SSB duty-cycle and SIB1 cadence remote command (lpi_set) (DEF-EW-002, DEF-EW-004).
+  bool lpi_enabled = false;
+  /// Enables stealth UL/DL TX power backoff remote command (stealth_power_set) (DEF-EW-003, DEF-EW-004).
+  bool stealth_power_enabled = false;
+  /// Enables real-time anti-jam PRB notching and escape-channel commands (DEF-AJ-001..004).
+  bool antijam_enabled = false;
+  /// Enables dynamic SIB1 UAC Access-Identity barring remote command (uac_barring_set) (DEF-DDIL-003).
+  bool uac_barring_enabled = false;
+  /// Enables SFN-aligned synchronized bubble frequency hopping commands (sync_hop_schedule/status) (MOB-RF-002).
+  bool sync_hop_enabled = false;
+  /// Enables autonomous Tactical SON PCI/PRACH/ARFCN self-planning on DU startup (MOB-RF-001).
+  bool tactical_son_enabled = false;
+  /// Minimum allowed PCI in the Tactical SON pool [0..1007].
+  uint16_t tactical_son_pci_min = 0;
+  /// Maximum allowed PCI in the Tactical SON pool [0..1007].
+  uint16_t tactical_son_pci_max = 1007;
+  /// Minimum cooldown interval in milliseconds between autonomous SON replans.
+  uint32_t tactical_son_cooldown_ms = 30000;
+  /// Enables autonomous multi-hop IAB make-before-break re-parenting and Doppler pre-comp (MOB-RF-003).
+  bool iab_reparent_enabled = false;
+  /// Time-to-trigger (TTT) hysteresis in milliseconds for IAB make-before-break re-parenting.
+  uint32_t iab_reparent_ttt_ms = 160;
+  /// RSRP hysteresis margin in dB for IAB parent switching.
+  double iab_reparent_rsrp_hysteresis_db = 3.0;
+  /// Enables autonomous closed-loop EW OODA policy engine and ooda_policy_set/ooda_status commands (MOB-ATT-002).
+  bool ooda_enabled = false;
+  /// Per-action anti-flap cooldown in milliseconds for the autonomous EW OODA engine.
+  uint32_t ooda_action_cooldown_ms = 5000;
+  /// Enables 5G NR PC5 Sidelink Mode-1/Mode-2 EMCON U2N relay controller and sidelink_* commands (MOB-ATT-003).
+  bool sidelink_enabled = false;
+  /// Automatically activates PC5 Mode-2 fallback when EMCON silence or backhaul loss occurs.
+  bool sidelink_emcon_fallback_enabled = true;
+};
+
 /// DU high configuration.
 struct du_high_unit_config {
   bool warn_on_drop = false;
@@ -1880,6 +1922,8 @@ struct du_high_unit_config {
   du_high_unit_iab_config iab;
   /// Defense PNT timing holdover and anti-spoofing configuration.
   du_high_unit_pnt_config pnt;
+  /// Defense EW, Anti-Jam, and Mobile Operations YAML feature toggles.
+  du_high_unit_defense_config defense;
   /// PCAPs.
   du_high_unit_pcap_config pcaps;
   /// Metrics.
