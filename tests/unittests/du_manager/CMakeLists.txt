@@ -30,6 +30,22 @@ target_include_directories(du_iab_manager_test PRIVATE ${CMAKE_SOURCE_DIR})
 target_link_libraries(du_iab_manager_test du_manager_test_helpers ocudu_du_manager ocudu_du_iab ocudu_bap ocudu_support ocudulog gtest ocudu_gtest_main)
 gtest_discover_tests(du_iab_manager_test)
 
+add_executable(defense_timing_sync_supervisor_test defense_timing_sync_supervisor_test.cpp)
+target_include_directories(defense_timing_sync_supervisor_test PRIVATE ${CMAKE_SOURCE_DIR})
+target_link_libraries(defense_timing_sync_supervisor_test
+        du_manager_test_helpers
+        ocudu_du_manager
+        ocudu_du_iab
+        ocudu_ran
+        ocudu_du_high_unit_helpers
+        ocudu_app_services
+        ocudu_bap
+        ocudu_support
+        ocudulog
+        gtest
+        ocudu_gtest_main)
+gtest_discover_tests(defense_timing_sync_supervisor_test)
+
 add_executable(du_cell_manager_test du_cell_manager_test.cpp)
 target_include_directories(du_cell_manager_test PRIVATE ${CMAKE_SOURCE_DIR})
 target_link_libraries(du_cell_manager_test du_manager_test_helpers ocudu_du_manager ocudu_du_iab ocudu_bap ocudu_support ocudulog gtest ocudu_gtest_main)

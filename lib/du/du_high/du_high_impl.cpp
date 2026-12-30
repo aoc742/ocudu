@@ -108,7 +108,8 @@ du_high_impl::du_high_impl(const du_high_configuration& config_, const du_high_d
                          cfg.ran.cells,
                          cfg.ran.srbs,
                          cfg.ran.qos,
-                         cfg.ran.iab},
+                         cfg.ran.iab,
+                         cfg.ran.pnt},
                         {timers,
                          dependencies.exec_mapper->du_control_executor(),
                          dependencies.exec_mapper->ue_mapper(),
@@ -232,4 +233,9 @@ defense_emcon_handler* du_high_impl::get_emcon_handler()
 scheduler_antijam_handler* du_high_impl::get_antijam_controller()
 {
   return mac != nullptr ? mac->get_antijam_controller() : nullptr;
+}
+
+defense::timing_sync_supervisor* du_high_impl::get_timing_sync_supervisor()
+{
+  return du_mng->get_timing_sync_supervisor();
 }

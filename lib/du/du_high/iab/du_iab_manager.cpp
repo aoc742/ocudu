@@ -1241,13 +1241,32 @@ void du_iab_manager::set_ru_timing_sync_handler(iab_ru_timing_sync_handler* hand
   ru_timing_sync_handler = handler;
 }
 
+void du_iab_manager::set_timing_sync_supervisor(defense::timing_sync_supervisor* supervisor)
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  pnt_supervisor = supervisor;
+}
+
+defense::timing_sync_supervisor* du_iab_manager::get_timing_sync_supervisor() const noexcept
+{
+  std::lock_guard<std::mutex> lock(mutex);
+  return pnt_supervisor;
+}
+
 void du_iab_manager::apply_timing_sync(const iab_ipc_timing_sync_t& sync)
 {
-  iab_ru_timing_sync_handler* hw = nullptr;
+  apply_timing_sync(sync, std::chrono::steady_clock::now());
+}
+
+void du_iab_manager::apply_timing_sync(const iab_ipc_timing_sync_t& sync, std::chrono::steady_clock::time_point now)
+{
+  iab_ru_timing_sync_handler*      hw         = nullptr;
+  defense::timing_sync_supervisor* supervisor = nullptr;
   {
     std::lock_guard<std::mutex> lock(mutex);
     latest_timing_sync = sync;
     hw                 = ru_timing_sync_handler;
+    supervisor         = pnt_supervisor;
   }
 
   double srate_hz = 23.04e6;
@@ -1265,7 +1284,28 @@ void du_iab_manager::apply_timing_sync(const iab_ipc_timing_sync_t& sync)
     return;
   }
 
-  const int64_t total_advance_ns     = static_cast<int64_t>(sync.ta_ns / 2ULL) + sync.t_delta_ns;
+  const int64_t total_advance_ns = static_cast<int64_t>(sync.ta_ns / 2ULL) + sync.t_delta_ns;
+
+  if (supervisor != nullptr) {
+    const defense::timing_sample_result verdict = supervisor->on_ota_sync_sample(now, total_advance_ns, true);
+    if (!verdict.accepted) {
+      logger.warning("IAB OTA timing sync rejected by defense PNT supervisor: reason={} total_advance_ns={} "
+                     "step_ns={} slew_ppb_per_s={:.3f}",
+                     defense::to_string(verdict.reject_reason),
+                     total_advance_ns,
+                     verdict.measured_step_ns,
+                     verdict.measured_slew_ppb_per_s);
+      return;
+    }
+    if (!verdict.apply_to_phy) {
+      logger.info("IAB OTA timing sync suppressed by defense PNT supervisor: active_source={} state={} reason={}",
+                  defense::to_string(verdict.status.active_source),
+                  defense::to_string(verdict.status.state),
+                  defense::to_string(verdict.reject_reason));
+      return;
+    }
+  }
+
   const int64_t target_samples       = static_cast<int64_t>(std::llround(static_cast<double>(total_advance_ns) * 1e-9 * srate_hz));
   const int64_t max_subframe_samples = static_cast<int64_t>(std::llround(1e-3 * srate_hz));
   const int64_t clamped_target       = std::clamp<int64_t>(target_samples, -max_subframe_samples, max_subframe_samples);

@@ -9,6 +9,7 @@
 #include "apps/services/metrics/metrics_channel.h"
 #include "du_high/commands/defense_antijam_remote_commands.h"
 #include "du_high/commands/defense_emcon_remote_commands.h"
+#include "du_high/commands/defense_pnt_remote_commands.h"
 #include "du_high/commands/du_high_cmdline_commands.h"
 #include "apps/services/remote_control/emergency_zeroize_remote_command.h"
 #include "du_high/commands/du_high_remote_commands.h"
@@ -247,6 +248,11 @@ static application_unit_commands create_application_unit_commands(
     commands.remote.push_back(std::make_unique<antijam_notch_set_remote_command>(*aj_ctrl));
     commands.remote.push_back(std::make_unique<antijam_status_remote_command>(*aj_ctrl));
     commands.remote.push_back(std::make_unique<antijam_escape_trigger_remote_command>(*aj_ctrl));
+  }
+
+  if (auto* pnt_supervisor = o_du_hi.get_du_high().get_timing_sync_supervisor(); pnt_supervisor != nullptr) {
+    commands.remote.push_back(std::make_unique<pnt_status_remote_command>(*pnt_supervisor));
+    commands.remote.push_back(std::make_unique<pnt_source_override_remote_command>(*pnt_supervisor));
   }
 
   return commands;

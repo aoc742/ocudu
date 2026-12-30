@@ -50,6 +50,8 @@ public:
 
   scheduler_antijam_handler* get_antijam_controller() override;
 
+  defense::timing_sync_supervisor* get_timing_sync_supervisor() override;
+
 private:
   class layer_connector;
 

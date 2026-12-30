@@ -22,6 +22,10 @@ namespace ocudu_ntn {
 class ntn_configuration_manager;
 } // namespace ocudu_ntn
 
+namespace defense {
+class timing_sync_supervisor;
+} // namespace defense
+
 namespace odu {
 
 class du_configurator;
@@ -74,6 +78,9 @@ public:
 
   /// Returns the scheduler anti-jam controller interface, or nullptr when unavailable.
   virtual scheduler_antijam_handler* get_antijam_controller() { return nullptr; }
+
+  /// Returns the defense PNT timing synchronization supervisor of this DU, or nullptr when unavailable.
+  virtual defense::timing_sync_supervisor* get_timing_sync_supervisor() { return nullptr; }
 };
 
 } // namespace odu

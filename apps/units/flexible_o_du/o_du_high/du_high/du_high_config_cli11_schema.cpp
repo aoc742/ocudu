@@ -3293,6 +3293,84 @@ static void configure_cli11_du_iab_args(CLI::App& app, du_high_unit_iab_config& 
              "Inter-Donor-DU BAP transit peers formatted as <bap_addr>@<ipv4>:<port>");
 }
 
+static void configure_cli11_du_pnt_args(CLI::App& app, du_high_unit_pnt_config& pnt_params)
+{
+  add_option(app,
+             "--local_oscillator",
+             pnt_params.local_oscillator,
+             "Local holdover oscillator class {csac, ocxo, tcxo}")
+      ->capture_default_str()
+      ->check(CLI::IsMember({"csac", "ocxo", "tcxo"}));
+  add_option(app, "--csac_available", pnt_params.csac_available, "Indicates whether a CSAC holdover clock is present")
+      ->capture_default_str();
+  add_option(app, "--csac_drift_ppb", pnt_params.csac_drift_ppb, "CSAC oscillator drift rate in ppb (ns/s)")
+      ->capture_default_str();
+  add_option(app, "--ocxo_drift_ppb", pnt_params.ocxo_drift_ppb, "OCXO oscillator drift rate in ppb (ns/s)")
+      ->capture_default_str();
+  add_option(app, "--tcxo_drift_ppb", pnt_params.tcxo_drift_ppb, "TCXO freerun oscillator drift rate in ppb (ns/s)")
+      ->capture_default_str();
+  add_option(app,
+             "--drift_aging_ppb_per_day",
+             pnt_params.drift_aging_ppb_per_day,
+             "Linear oscillator frequency aging rate in ppb per day")
+      ->capture_default_str();
+  add_option(app,
+             "--phase_error_budget_ns",
+             pnt_params.phase_error_budget_ns,
+             "Cumulative TDD phase error budget in nanoseconds (TS 38.104 default 1500 ns)")
+      ->capture_default_str();
+  add_option(app,
+             "--ota_residual_uncertainty_ns",
+             pnt_params.ota_residual_uncertainty_ns,
+             "Residual phase uncertainty in nanoseconds while locked to OTA IAB sync")
+      ->capture_default_str();
+  add_option(app,
+             "--max_phase_step_ns",
+             pnt_params.max_phase_step_ns,
+             "Maximum accepted GNSS/PTP phase step jump in nanoseconds before spoofing quarantine")
+      ->capture_default_str();
+  add_option(app,
+             "--max_freq_slew_ppb_per_s",
+             pnt_params.max_freq_slew_ppb_per_s,
+             "Maximum accepted GNSS/PTP frequency-offset slew rate in ppb/s before spoofing quarantine")
+      ->capture_default_str();
+  add_option(app,
+             "--max_ota_phase_step_ns",
+             pnt_params.max_ota_phase_step_ns,
+             "Maximum accepted OTA IAB single-sample phase step jump in nanoseconds")
+      ->capture_default_str();
+  add_option(app,
+             "--spoof_quarantine_ms",
+             pnt_params.spoof_quarantine_ms,
+             "Quarantine duration in milliseconds after GNSS/PTP spoofing detection")
+      ->capture_default_str();
+  add_option(app,
+             "--recovery_clean_samples",
+             pnt_params.recovery_clean_samples,
+             "Consecutive clean GNSS/PTP samples required after quarantine expiry to re-lock")
+      ->capture_default_str();
+  add_option(app,
+             "--gnss_sample_timeout_ms",
+             pnt_params.gnss_sample_timeout_ms,
+             "GNSS/PTP sample timeout in milliseconds before declaring reference loss")
+      ->capture_default_str();
+  add_option(app,
+             "--ota_sample_timeout_ms",
+             pnt_params.ota_sample_timeout_ms,
+             "OTA IAB sample timeout in milliseconds before declaring OTA sync stale")
+      ->capture_default_str();
+  add_option(app,
+             "--guard_expand_threshold_ratio",
+             pnt_params.guard_expand_threshold_ratio,
+             "Phase error budget ratio triggering degraded mode and TDD guard expansion")
+      ->capture_default_str();
+  add_option(app,
+             "--blank_rf_on_budget_exceeded",
+             pnt_params.blank_rf_on_budget_exceeded,
+             "Engage fault_blanked RF blanking when cumulative phase error exceeds budget")
+      ->capture_default_str();
+}
+
 void ocudu::configure_cli11_with_du_high_config_schema(CLI::App& app, du_high_parsed_config& parsed_cfg)
 {
   add_option(app, "--gnb_id", parsed_cfg.config.gnb_id.id, "gNodeB identifier")->capture_default_str();
@@ -3387,6 +3465,12 @@ void ocudu::configure_cli11_with_du_high_config_schema(CLI::App& app, du_high_pa
   // DU-level IAB / Mobile-IAB section.
   CLI::App* du_iab_subcmd = add_subcommand(app, "iab", "DU-level IAB / Mobile-IAB configuration")->configurable();
   configure_cli11_du_iab_args(*du_iab_subcmd, parsed_cfg.config.iab);
+
+  // Defense PNT holdover and anti-spoofing section.
+  CLI::App* du_pnt_subcmd =
+      add_subcommand(app, "pnt", "Defense GNSS-denied PNT timing holdover and anti-spoofing configuration")
+          ->configurable();
+  configure_cli11_du_pnt_args(*du_pnt_subcmd, parsed_cfg.config.pnt);
 }
 
 /// \brief Returns the identifier of the cell reference beam holding the given coordinates.

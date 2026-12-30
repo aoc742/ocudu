@@ -1701,6 +1701,30 @@ static odu::du_iab_config generate_du_iab_config(const du_high_unit_iab_config& 
   return out;
 }
 
+static defense::timing_sync_supervisor_config generate_du_pnt_config(const du_high_unit_pnt_config& cfg)
+{
+  defense::timing_sync_supervisor_config out;
+  out.local_oscillator = defense::parse_holdover_oscillator_type(cfg.local_oscillator)
+                             .value_or(defense::holdover_oscillator_type::csac);
+  out.csac_available               = cfg.csac_available;
+  out.csac_drift_ppb               = cfg.csac_drift_ppb;
+  out.ocxo_drift_ppb               = cfg.ocxo_drift_ppb;
+  out.tcxo_drift_ppb               = cfg.tcxo_drift_ppb;
+  out.drift_aging_ppb_per_day      = cfg.drift_aging_ppb_per_day;
+  out.phase_error_budget_ns        = cfg.phase_error_budget_ns;
+  out.ota_residual_uncertainty_ns  = cfg.ota_residual_uncertainty_ns;
+  out.max_phase_step_ns            = cfg.max_phase_step_ns;
+  out.max_freq_slew_ppb_per_s      = cfg.max_freq_slew_ppb_per_s;
+  out.max_ota_phase_step_ns        = cfg.max_ota_phase_step_ns;
+  out.spoof_quarantine_duration    = std::chrono::milliseconds{cfg.spoof_quarantine_ms};
+  out.recovery_clean_samples       = cfg.recovery_clean_samples;
+  out.gnss_sample_timeout          = std::chrono::milliseconds{cfg.gnss_sample_timeout_ms};
+  out.ota_sample_timeout           = std::chrono::milliseconds{cfg.ota_sample_timeout_ms};
+  out.guard_expand_threshold_ratio = cfg.guard_expand_threshold_ratio;
+  out.blank_rf_on_budget_exceeded  = cfg.blank_rf_on_budget_exceeded;
+  return out;
+}
+
 odu::du_high_configuration ocudu::generate_du_high_config(const du_high_unit_config& du_high_unit_cfg)
 {
   return odu::du_high_configuration{
@@ -1722,7 +1746,8 @@ odu::du_high_configuration ocudu::generate_du_high_config(const du_high_unit_con
                                      .qos         = generate_du_qos_config(du_high_unit_cfg),
                                      .mac_cfg     = generate_mac_expert_config(du_high_unit_cfg),
                                      .sched_cfg   = generate_scheduler_expert_config(du_high_unit_cfg),
-                                     .iab         = generate_du_iab_config(du_high_unit_cfg.iab)},
+                                     .iab         = generate_du_iab_config(du_high_unit_cfg.iab),
+                                     .pnt         = generate_du_pnt_config(du_high_unit_cfg.pnt)},
       .f1ap =
           odu::du_high_configuration::f1ap_config{
               .retry_tnl_connection      = du_high_unit_cfg.retry_f1c_connection,
