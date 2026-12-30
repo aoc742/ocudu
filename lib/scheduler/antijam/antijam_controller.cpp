@@ -44,6 +44,9 @@ antijam_controller::antijam_controller(const cell_configuration& cell_cfg_, cons
   protected_common_mask(compute_protected_common_mask(cell_cfg_)),
   monitor(bind_monitor_prbs(cfg_.monitor, cell_cfg_.nof_ul_prbs), cell_cfg_.cell_index),
   escape_ctrl(cfg_.escape, cell_cfg_.cell_index),
+  sync_hop_ctrl(sync_hop_config{.initial_dl_arfcn = cell_cfg_.params.dl_carrier.arfcn_f_ref,
+                                .initial_ul_arfcn = cell_cfg_.params.ul_carrier.arfcn_f_ref},
+                cell_cfg_.cell_index),
   active_mode(cfg_.mode),
   manual_ul_mask(cell_cfg_.nof_ul_prbs),
   manual_dl_mask(cell_cfg_.nof_dl_prbs),
@@ -86,8 +89,11 @@ void antijam_controller::set_retune_callback(escape_channel_controller::retune_c
 
 void antijam_controller::bind_ru_center_frequency_controller(ru_center_frequency_controller* ctrl, unsigned sector_id)
 {
-  std::lock_guard<std::mutex> lock(escape_mutex);
-  escape_ctrl.bind_ru_center_frequency_controller(ctrl, sector_id);
+  {
+    std::lock_guard<std::mutex> lock(escape_mutex);
+    escape_ctrl.bind_ru_center_frequency_controller(ctrl, sector_id);
+  }
+  sync_hop_ctrl.bind_ru_center_frequency_controller(ctrl, sector_id);
 }
 
 void antijam_controller::handle_notch_command(const antijam_notch_command& cmd)
@@ -263,6 +269,9 @@ void antijam_controller::run_slot(slot_point               sl_tx,
     active_esc_chan = escape_ctrl.active_channel();
   }
 
+  // Advance synchronized SFN-boundary bubble frequency hop countdown and atomic retune.
+  sync_hop_ctrl.on_slot(sl_tx);
+
   publish_status(eff_ul, eff_dl, common_jammed, wb_slots, esc_cooldown, esc_retunes, active_esc_chan);
 }
 
@@ -284,6 +293,31 @@ expected<escape_channel_entry, std::string> antijam_controller::trigger_escape(c
     status_seq.store(sseq + 2ULL, std::memory_order_release);
   }
   return res;
+}
+
+expected<sync_hop_status, std::string> antijam_controller::schedule_sync_hop(const sync_hop_request& req)
+{
+  return sync_hop_ctrl.schedule_hop(req);
+}
+
+sync_hop_status antijam_controller::get_sync_hop_status() const
+{
+  return sync_hop_ctrl.get_status();
+}
+
+expected<sync_hop_status, std::string> antijam_controller::abort_sync_hop(std::string_view reason)
+{
+  return sync_hop_ctrl.abort_hop(reason);
+}
+
+void antijam_controller::set_sync_hop_announce_callback(synchronized_freq_hop_coordinator::announce_callback_t cb)
+{
+  sync_hop_ctrl.set_on_hop_announced_callback(std::move(cb));
+}
+
+void antijam_controller::set_sync_hop_retune_callback(synchronized_freq_hop_coordinator::retune_callback_t cb)
+{
+  sync_hop_ctrl.set_retune_callback(std::move(cb));
 }
 
 antijam_status antijam_controller::get_status() const
@@ -311,6 +345,7 @@ void antijam_controller::stop()
   while (queued_crc_inds.try_pop(crc)) {
   }
   monitor.reset();
+  sync_hop_ctrl.stop();
   masks_initialized = false;
   la_active         = false;
   last_la_state     = jammer_state::clean;

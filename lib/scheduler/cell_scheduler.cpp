@@ -121,6 +121,21 @@ cell_scheduler::trigger_antijam_escape(const antijam_escape_command& cmd)
   return antijam_ctrl.trigger_escape(cmd);
 }
 
+expected<sync_hop_status, std::string> cell_scheduler::schedule_sync_hop(const sync_hop_request& req)
+{
+  return antijam_ctrl.schedule_sync_hop(req);
+}
+
+sync_hop_status cell_scheduler::get_sync_hop_status() const
+{
+  return antijam_ctrl.get_sync_hop_status();
+}
+
+expected<sync_hop_status, std::string> cell_scheduler::abort_sync_hop(std::string_view reason)
+{
+  return antijam_ctrl.abort_sync_hop(reason);
+}
+
 void cell_scheduler::handle_ul_prb_interference_report(slot_point sl_rx, span<const float> prb_power_dbm)
 {
   antijam_ctrl.enqueue_ul_prb_power(sl_rx, prb_power_dbm);

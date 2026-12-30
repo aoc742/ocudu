@@ -9,6 +9,7 @@
 #include "../config/cell_configuration.h"
 #include "../ue_context/ue_cell_repository.h"
 #include "escape_channel_controller.h"
+#include "synchronized_freq_hop_coordinator.h"
 #include "ul_interference_monitor.h"
 #include "ocudu/adt/mpmc_queue.h"
 #include "ocudu/ocudulog/ocudulog.h"
@@ -61,6 +62,21 @@ public:
   /// Triggers an escape-channel frequency retune on demand.
   expected<escape_channel_entry, std::string> trigger_escape(const antijam_escape_command& cmd);
 
+  /// Schedules a coordinated SFN-boundary synchronized frequency hop.
+  expected<sync_hop_status, std::string> schedule_sync_hop(const sync_hop_request& req);
+
+  /// Returns a thread-safe telemetry snapshot of the synchronized frequency hop state.
+  sync_hop_status get_sync_hop_status() const;
+
+  /// Aborts a pending announced synchronized frequency hop before execution.
+  expected<sync_hop_status, std::string> abort_sync_hop(std::string_view reason = "operator_abort");
+
+  /// Registers the UE broadcast/SIB/RRC announcement callback for synchronized hops.
+  void set_sync_hop_announce_callback(synchronized_freq_hop_coordinator::announce_callback_t cb);
+
+  /// Registers a custom RU frequency retune callback for synchronized hops.
+  void set_sync_hop_retune_callback(synchronized_freq_hop_coordinator::retune_callback_t cb);
+
   /// Returns a lock-free telemetry snapshot of the cell anti-jam state.
   antijam_status get_status() const;
 
@@ -108,6 +124,9 @@ private:
   /// Escape-channel agility controller guarded by escape_mutex for remote triggers.
   mutable std::mutex        escape_mutex;
   escape_channel_controller escape_ctrl;
+
+  /// Coordinated SFN-boundary synchronized bubble frequency hop coordinator.
+  synchronized_freq_hop_coordinator sync_hop_ctrl;
 
   /// Active operating mode and manual masks owned by the slot thread.
   antijam_mode active_mode;

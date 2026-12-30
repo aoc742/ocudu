@@ -214,3 +214,8 @@ gtest_discover_tests(ntn_location_mapping_test)
 add_executable(ul_aoa_mapping_test ul_aoa_mapping_test.cpp)
 target_link_libraries(ul_aoa_mapping_test ocudu_support GTest::gtest ocudu_gtest_main)
 gtest_discover_tests(ul_aoa_mapping_test)
+
+add_executable(mobile_autonomous_rf_test mobile_autonomous_rf_test.cpp)
+target_link_libraries(mobile_autonomous_rf_test ocudu_ran ocudulog GTest::gtest ocudu_gtest_main)
+target_include_directories(mobile_autonomous_rf_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(mobile_autonomous_rf_test)

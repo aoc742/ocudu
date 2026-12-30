@@ -91,6 +91,12 @@ public:
 
   expected<escape_channel_entry, std::string> trigger_antijam_escape(const antijam_escape_command& cmd);
 
+  expected<sync_hop_status, std::string> schedule_sync_hop(const sync_hop_request& req);
+
+  sync_hop_status get_sync_hop_status() const;
+
+  expected<sync_hop_status, std::string> abort_sync_hop(std::string_view reason = "operator_abort");
+
   void handle_ul_prb_interference_report(slot_point sl_rx, span<const float> prb_power_dbm);
 
   void configure_antijam(const antijam_config& cfg);
