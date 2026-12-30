@@ -87,3 +87,21 @@ target_link_libraries(scheduler_iab_timing_test
         gtest
         ocudu_gtest_main)
 gtest_discover_tests(scheduler_iab_timing_test)
+
+add_executable(defense_antijam_test defense_antijam_test.cpp)
+target_link_libraries(defense_antijam_test
+        ocudu_sched
+        sched_config
+        scheduler_test_suite
+        sched_test_doubles
+        sched_rrm
+        ocudu_du_config_validators
+        ocudu_du_high_unit_helpers
+        gtest
+        ocudu_gtest_main)
+if (ZEROMQ_FOUND AND ENABLE_ZEROMQ)
+    target_compile_definitions(defense_antijam_test PRIVATE OCUDU_TEST_HAS_ZEROMQ=1)
+    target_include_directories(defense_antijam_test PRIVATE ${CMAKE_SOURCE_DIR}/lib/radio/zmq)
+    target_link_libraries(defense_antijam_test ocudu_radio_zmq ocudu_radio)
+endif (ZEROMQ_FOUND AND ENABLE_ZEROMQ)
+gtest_discover_tests(defense_antijam_test)

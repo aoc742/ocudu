@@ -72,6 +72,15 @@ public:
   void handle_positioning_measurement_request(const positioning_measurement_request& req) override;
   void handle_positioning_measurement_stop(const positioning_measurement_stop_request& req) override;
 
+  // Anti-jam defense control.
+  void handle_antijam_notch_command(const antijam_notch_command& cmd) override;
+  antijam_status get_antijam_status(du_cell_index_t cell_index) const override;
+  expected<escape_channel_entry, std::string> trigger_antijam_escape(const antijam_escape_command& cmd) override;
+  void handle_ul_prb_interference_report(du_cell_index_t   cell_index,
+                                         slot_point        sl_rx,
+                                         span<const float> prb_power_dbm) override;
+  void configure_antijam(du_cell_index_t cell_index, const antijam_config& cfg) override;
+
 private:
   const scheduler_expert_config expert_params;
 

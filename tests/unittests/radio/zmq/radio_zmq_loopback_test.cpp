@@ -333,13 +333,25 @@ TEST(RadioZmqGainTest, ValidateSetGainReturns)
 
   radio_capabilities_registry& capabilities = session->get_capabilities_registry();
 
-  // The ZMQ radio supports gain control, but not frequency control.
-  radio_tx_gain_control* tx_gain = capabilities.get<radio_tx_gain_control>();
-  radio_rx_gain_control* rx_gain = capabilities.get<radio_rx_gain_control>();
+  // The ZMQ radio supports both gain control and runtime center frequency control.
+  radio_tx_gain_control*      tx_gain = capabilities.get<radio_tx_gain_control>();
+  radio_rx_gain_control*      rx_gain = capabilities.get<radio_rx_gain_control>();
+  radio_tx_frequency_control* tx_freq = capabilities.get<radio_tx_frequency_control>();
+  radio_rx_frequency_control* rx_freq = capabilities.get<radio_rx_frequency_control>();
   ASSERT_NE(tx_gain, nullptr);
   ASSERT_NE(rx_gain, nullptr);
-  EXPECT_EQ(capabilities.get<radio_tx_frequency_control>(), nullptr);
-  EXPECT_EQ(capabilities.get<radio_rx_frequency_control>(), nullptr);
+  ASSERT_NE(tx_freq, nullptr);
+  ASSERT_NE(rx_freq, nullptr);
+
+  // Valid stream and frequency - must succeed; invalid stream or frequency - must fail.
+  EXPECT_TRUE(tx_freq->set_tx_freq(0, 3.55e9));
+  EXPECT_TRUE(rx_freq->set_rx_freq(0, 3.55e9));
+  EXPECT_FALSE(tx_freq->set_tx_freq(1, 3.55e9));
+  EXPECT_FALSE(rx_freq->set_rx_freq(1, 3.55e9));
+  EXPECT_FALSE(tx_freq->set_tx_freq(0, 0.0));
+  EXPECT_FALSE(rx_freq->set_rx_freq(0, -100.0));
+  EXPECT_FALSE(tx_freq->set_tx_freq(0, std::numeric_limits<double>::quiet_NaN()));
+  EXPECT_FALSE(rx_freq->set_rx_freq(0, std::numeric_limits<double>::infinity()));
 
   // Valid port and gain - must succeed.
   EXPECT_TRUE(tx_gain->set_tx_gain(0, -10.0));

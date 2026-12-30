@@ -62,6 +62,15 @@ public:
   /// Stop all UE-related operations in this cell repository.
   void deactivate();
 
+  /// Invokes a callback on every UE cell instance currently registered in this cell.
+  template <typename Func>
+  void for_each_ue(Func&& fn)
+  {
+    for (auto& ue_ptr : ues) {
+      fn(*ue_ptr);
+    }
+  }
+
 private:
   friend class ue_repository;
 

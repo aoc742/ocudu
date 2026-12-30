@@ -19,8 +19,26 @@ static subcarrier_spacing get_max_scs(const dl_config_common& dl_cfg)
 /////////////////////////////////////////////////////////////////////////
 
 carrier_subslot_resource_grid::carrier_subslot_resource_grid(const scs_specific_carrier& carrier_cfg_) :
-  carrier_cfg(carrier_cfg_), slot_rbs(NOF_OFDM_SYM_PER_SLOT_NORMAL_CP * carrier_cfg.carrier_bandwidth)
+  carrier_cfg(carrier_cfg_),
+  slot_rbs(NOF_OFDM_SYM_PER_SLOT_NORMAL_CP * carrier_cfg.carrier_bandwidth),
+  prb_notch_mask(std::min<size_t>(carrier_cfg.offset_to_carrier + carrier_cfg.carrier_bandwidth, MAX_NOF_PRBS))
 {
+}
+
+void carrier_subslot_resource_grid::set_prb_notch_mask(const crb_bitmap& mask)
+{
+  prb_notch_mask.reset();
+  const size_t start_crb = offset();
+  const size_t stop_crb  = std::min<size_t>(mask.size(), prb_notch_mask.size());
+  if (start_crb >= stop_crb) {
+    return;
+  }
+  mask.for_each(start_crb, stop_crb, [this](size_t crb) { prb_notch_mask.set(crb); });
+}
+
+void carrier_subslot_resource_grid::clear_prb_notch_mask()
+{
+  prb_notch_mask.reset();
 }
 
 void carrier_subslot_resource_grid::clear()
@@ -87,6 +105,11 @@ bool carrier_subslot_resource_grid::collides(ofdm_symbol_range                  
   ocudu_sanity_check(rb_dims().contains(crbs), "CRB interval out-of-bounds");
   ocudu_sanity_check(symbols.stop() <= NOF_OFDM_SYM_PER_SLOT_NORMAL_CP, "OFDM symbols out-of-bounds");
 
+  // Persistent anti-jam notches always collide across all symbols, even when ignore_rg is supplied.
+  if (not symbols.empty() and prb_notch_mask.any(crbs.start(), crbs.stop())) {
+    return true;
+  }
+
   // carrier bitmap RB bit=0 corresponds to CRB=carrier offset. Thus, we need to shift the CRB interval.
   crbs.displace_by(-static_cast<int>(offset()));
   for (unsigned sym = symbols.start(), sym_stop = symbols.stop(); sym != sym_stop; ++sym) {
@@ -111,6 +134,15 @@ bool carrier_subslot_resource_grid::collides(ofdm_symbol_range symbols, span<con
 {
   ocudu_sanity_check(symbols.stop() <= NOF_OFDM_SYM_PER_SLOT_NORMAL_CP, "OFDM symbols out-of-bounds");
 
+  if (not symbols.empty() and prb_notch_mask.any()) {
+    for (uint16_t crb : crb_list) {
+      ocudu_sanity_check(rb_dims().contains(crb), "CRB interval out-of-bounds");
+      if (prb_notch_mask.test(crb)) {
+        return true;
+      }
+    }
+  }
+
   // carrier bitmap RB bit=0 corresponds to CRB=carrier offset. Thus, we need to shift the CRB interval.
   for (unsigned i = symbols.start(); i < symbols.stop(); ++i) {
     for (uint16_t crb : crb_list) {
@@ -131,6 +163,9 @@ crb_bitmap carrier_subslot_resource_grid::used_crbs(crb_interval bwp_crb_lims, o
   ocudu_sanity_check(symbols.stop() <= NOF_OFDM_SYM_PER_SLOT_NORMAL_CP, "OFDM symbols out-of-bounds");
   slot_rb_bitmap slot_rbs_selected_symbols = slot_rbs.slice(symbols.start() * nof_rbs(), symbols.stop() * nof_rbs());
   auto crb_bits = fold_and_accumulate<MAX_NOF_PRBS>(slot_rbs_selected_symbols, nof_rbs()).convert_to<crb_bitmap>();
+  if (prb_notch_mask.any()) {
+    crb_bits |= prb_notch_mask.slice(offset(), offset() + nof_rbs());
+  }
   crb_bits.fill(0, bwp_crb_lims.start());
   crb_bits.fill(bwp_crb_lims.stop(), crb_bits.size());
   return crb_bits;
@@ -144,6 +179,9 @@ prb_bitmap carrier_subslot_resource_grid::used_prbs(crb_interval bwp_crb_lims, o
   auto           prb_bits                  = fold_and_accumulate<MAX_NOF_PRBS>(
                       slot_rbs_selected_symbols, nof_rbs(), bwp_crb_lims.start(), bwp_crb_lims.length())
                       .convert_to<prb_bitmap>();
+  if (prb_notch_mask.any()) {
+    prb_bits |= prb_notch_mask.slice(bwp_crb_lims.start(), bwp_crb_lims.stop()).convert_to<prb_bitmap>();
+  }
   return prb_bits;
 }
 
@@ -279,6 +317,38 @@ bool cell_slot_resource_grid::all_set(subcarrier_spacing scs, ofdm_symbol_range 
   return carrier.subslot_rbs.all_set(ofdm_symbols, crbs);
 }
 
+void cell_slot_resource_grid::set_prb_notch_mask(const crb_bitmap& mask)
+{
+  for (auto& carrier : carrier_grids) {
+    carrier.subslot_rbs.set_prb_notch_mask(mask);
+  }
+}
+
+void cell_slot_resource_grid::set_prb_notch_mask(subcarrier_spacing scs, const crb_bitmap& mask)
+{
+  get_carrier(scs).subslot_rbs.set_prb_notch_mask(mask);
+}
+
+void cell_slot_resource_grid::clear_prb_notch_mask()
+{
+  for (auto& carrier : carrier_grids) {
+    carrier.subslot_rbs.clear_prb_notch_mask();
+  }
+}
+
+const crb_bitmap& cell_slot_resource_grid::get_prb_notch_mask(subcarrier_spacing scs) const
+{
+  return get_carrier(scs).subslot_rbs.get_prb_notch_mask();
+}
+
+crb_bitmap cell_slot_resource_grid::get_prb_notch_mask() const
+{
+  if (carrier_grids.empty()) {
+    return {};
+  }
+  return carrier_grids.front().subslot_rbs.get_prb_notch_mask();
+}
+
 cell_slot_resource_grid::carrier_resource_grid& cell_slot_resource_grid::get_carrier(subcarrier_spacing scs)
 {
   size_t idx = numerology_to_grid_idx[to_numerology_value(scs)];
@@ -398,4 +468,48 @@ void cell_resource_allocator::stop()
     slot.clear();
   }
   last_slot_ind = {};
+}
+
+void cell_resource_allocator::set_ul_prb_notch_mask(const crb_bitmap& mask)
+{
+  for (auto& slot : slots) {
+    slot.ul_res_grid.set_prb_notch_mask(mask);
+  }
+}
+
+void cell_resource_allocator::set_dl_prb_notch_mask(const crb_bitmap& mask)
+{
+  for (auto& slot : slots) {
+    slot.dl_res_grid.set_prb_notch_mask(mask);
+  }
+}
+
+void cell_resource_allocator::clear_ul_prb_notch_mask()
+{
+  for (auto& slot : slots) {
+    slot.ul_res_grid.clear_prb_notch_mask();
+  }
+}
+
+void cell_resource_allocator::clear_dl_prb_notch_mask()
+{
+  for (auto& slot : slots) {
+    slot.dl_res_grid.clear_prb_notch_mask();
+  }
+}
+
+crb_bitmap cell_resource_allocator::get_ul_prb_notch_mask() const
+{
+  if (slots.empty()) {
+    return {};
+  }
+  return slots[0].ul_res_grid.get_prb_notch_mask();
+}
+
+crb_bitmap cell_resource_allocator::get_dl_prb_notch_mask() const
+{
+  if (slots.empty()) {
+    return {};
+  }
+  return slots[0].dl_res_grid.get_prb_notch_mask();
 }

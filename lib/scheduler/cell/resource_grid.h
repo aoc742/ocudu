@@ -137,9 +137,18 @@ public:
   /// \return true if all symbols and CRBs  of the provided range are set. False otherwise.
   bool all_set(ofdm_symbol_range symbols, crb_interval crbs) const;
 
+  /// Sets the persistent anti-jam PRB notch mask in CRB coordinates.
+  void set_prb_notch_mask(const crb_bitmap& mask);
+
+  /// Clears the persistent anti-jam PRB notch mask.
+  void clear_prb_notch_mask();
+
+  /// Returns the active persistent anti-jam PRB notch mask in CRB coordinates.
+  const crb_bitmap& get_prb_notch_mask() const { return prb_notch_mask; }
+
   bool operator==(const carrier_subslot_resource_grid& other) const
   {
-    return carrier_cfg == other.carrier_cfg and slot_rbs == other.slot_rbs;
+    return carrier_cfg == other.carrier_cfg and slot_rbs == other.slot_rbs and prb_notch_mask == other.prb_notch_mask;
   }
   bool operator!=(const carrier_subslot_resource_grid& other) const { return not(*this == other); }
 
@@ -154,6 +163,9 @@ private:
 
   /// symbol x RB bitmap of this carrier.
   slot_rb_bitmap slot_rbs;
+
+  /// Persistent anti-jam PRB notch mask in CRB coordinates, preserved across clear() calls.
+  crb_bitmap prb_notch_mask;
 };
 
 /// \brief Manages the allocation of RBs in the resource grid of a given service cell for a given slot. This class
@@ -239,6 +251,21 @@ public:
   /// \return true if all symbols x RBs of grant are currently set in the resource grid.
   bool all_set(grant_info grant) const;
   bool all_set(subcarrier_spacing scs, ofdm_symbol_range ofdm_symbols, crb_interval crbs) const;
+
+  /// Sets the persistent anti-jam PRB notch mask across all active carriers in this slot grid.
+  void set_prb_notch_mask(const crb_bitmap& mask);
+
+  /// Sets the persistent anti-jam PRB notch mask for the specified carrier numerology.
+  void set_prb_notch_mask(subcarrier_spacing scs, const crb_bitmap& mask);
+
+  /// Clears the persistent anti-jam PRB notch mask across all active carriers in this slot grid.
+  void clear_prb_notch_mask();
+
+  /// Returns the persistent anti-jam PRB notch mask for the specified carrier numerology.
+  const crb_bitmap& get_prb_notch_mask(subcarrier_spacing scs) const;
+
+  /// Returns the persistent anti-jam PRB notch mask of the primary carrier in this slot grid.
+  crb_bitmap get_prb_notch_mask() const;
 
   const carrier_subslot_resource_grid& get_carrier_res_grid(subcarrier_spacing scs) const
   {
@@ -393,6 +420,24 @@ struct cell_resource_allocator {
 
   /// \brief Returns the size of the circular ring of cell_slot_resource_grids (not counting the history).
   unsigned ring_size() const { return slots.size() - RING_MAX_HISTORY_SIZE; }
+
+  /// Applies a persistent UL anti-jam PRB notch mask to every slot in the ring.
+  void set_ul_prb_notch_mask(const crb_bitmap& mask);
+
+  /// Applies a persistent DL anti-jam PRB notch mask to every slot in the ring.
+  void set_dl_prb_notch_mask(const crb_bitmap& mask);
+
+  /// Clears the persistent UL anti-jam PRB notch mask across the ring.
+  void clear_ul_prb_notch_mask();
+
+  /// Clears the persistent DL anti-jam PRB notch mask across the ring.
+  void clear_dl_prb_notch_mask();
+
+  /// Returns the active UL anti-jam PRB notch mask.
+  crb_bitmap get_ul_prb_notch_mask() const;
+
+  /// Returns the active DL anti-jam PRB notch mask.
+  crb_bitmap get_dl_prb_notch_mask() const;
 
 private:
   /// Ensure we are not overflowing the ring.

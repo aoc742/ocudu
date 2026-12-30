@@ -10,6 +10,7 @@
 #include "../support/outer_loop_link_adaptation.h"
 #include "ue_channel_state_manager.h"
 #include "ocudu/ran/pucch/pucch_configuration.h"
+#include "ocudu/scheduler/defense_antijam.h"
 
 namespace ocudu {
 
@@ -70,6 +71,19 @@ public:
   /// \brief Get the wideband CQI.
   unsigned get_wideband_cqi() const { return ue_ch_st.get_wideband_cqi().value(); }
 
+  /// Configures EW anti-jam link adaptation ceiling, OLLA backoff aggressiveness, and repetition boost.
+  void set_antijam_mode(bool    enabled,
+                        uint8_t mcs_cap              = antijam_link_adaptation_config::DEFAULT_NARROWBAND_MCS_CAP,
+                        float   bler_target_override = antijam_link_adaptation_config::DEFAULT_BLER_TARGET_OVERRIDE,
+                        float   nack_step_multiplier = antijam_link_adaptation_config::DEFAULT_NACK_STEP_MULTIPLIER,
+                        bool    boost_repetitions    = true);
+
+  /// Returns true when EW anti-jam link adaptation mode is active.
+  bool is_antijam_mode_enabled() const { return antijam_enabled; }
+
+  /// Returns the active EW anti-jam MCS ceiling.
+  uint8_t antijam_mcs_cap() const { return antijam_max_mcs; }
+
 private:
   /// \brief Get the value of UL SNR after applying the link adaptation SNR offset.
   float get_effective_snr() const;
@@ -92,6 +106,11 @@ private:
 
   std::optional<olla_algorithm> dl_olla;
   std::optional<olla_algorithm> ul_olla;
+
+  /// EW anti-jam link adaptation state.
+  bool    antijam_enabled    = false;
+  uint8_t antijam_max_mcs    = antijam_link_adaptation_config::DEFAULT_NARROWBAND_MCS_CAP;
+  bool    antijam_boost_reps = true;
 };
 
 } // namespace ocudu

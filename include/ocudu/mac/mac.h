@@ -12,6 +12,7 @@
 #include "ocudu/mac/mac_paging_information_handler.h"
 #include "ocudu/mac/mac_pdu_handler.h"
 #include "ocudu/mac/mac_ue_control_information_handler.h"
+#include "ocudu/scheduler/defense_antijam.h"
 
 namespace ocudu {
 
@@ -38,6 +39,9 @@ public:
 
   /// Returns Paging handler.
   virtual mac_paging_information_handler& get_cell_paging_info_handler() = 0;
+
+  /// Returns the scheduler anti-jam controller interface, or nullptr when unavailable.
+  virtual scheduler_antijam_handler* get_antijam_controller() { return nullptr; }
 };
 
 } // namespace ocudu

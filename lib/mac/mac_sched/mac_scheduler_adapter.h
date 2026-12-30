@@ -11,6 +11,7 @@
 #include "ocudu/mac/mac_cell_control_information_handler.h"
 #include "ocudu/mac/mac_cell_rach_handler.h"
 #include "ocudu/mac/mac_paging_information_handler.h"
+#include "ocudu/scheduler/defense_antijam.h"
 
 namespace ocudu {
 
@@ -32,6 +33,9 @@ public:
   /// \brief Gets the positioning measurement handler.
   /// \return Positioning measurement handler.
   virtual mac_positioning_measurement_handler& get_positioning_handler() = 0;
+
+  /// Returns the scheduler anti-jam controller interface, or nullptr when unavailable.
+  virtual scheduler_antijam_handler* get_antijam_controller() { return nullptr; }
 };
 
 } // namespace ocudu

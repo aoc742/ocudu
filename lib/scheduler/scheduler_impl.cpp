@@ -339,3 +339,47 @@ void scheduler_impl::handle_positioning_measurement_stop(const positioning_measu
     cells[cell_index]->get_positioning_handler().handle_positioning_measurement_stop(pos_rnti);
   }
 }
+
+void scheduler_impl::handle_antijam_notch_command(const antijam_notch_command& cmd)
+{
+  if (not cells.contains(cmd.cell_index)) {
+    logger.warning("cell={}: Discarding anti-jam notch command. Cause: Cell does not exist", cmd.cell_index);
+    return;
+  }
+  cells[cmd.cell_index]->handle_antijam_notch_command(cmd);
+}
+
+antijam_status scheduler_impl::get_antijam_status(du_cell_index_t cell_index) const
+{
+  if (not cells.contains(cell_index)) {
+    return {};
+  }
+  return cells[cell_index]->get_antijam_status();
+}
+
+expected<escape_channel_entry, std::string>
+scheduler_impl::trigger_antijam_escape(const antijam_escape_command& cmd)
+{
+  if (not cells.contains(cmd.cell_index)) {
+    return make_unexpected(fmt::format("Cell index {} does not exist", fmt::underlying(cmd.cell_index)));
+  }
+  return cells[cmd.cell_index]->trigger_antijam_escape(cmd);
+}
+
+void scheduler_impl::handle_ul_prb_interference_report(du_cell_index_t   cell_index,
+                                                       slot_point        sl_rx,
+                                                       span<const float> prb_power_dbm)
+{
+  if (not cells.contains(cell_index)) {
+    return;
+  }
+  cells[cell_index]->handle_ul_prb_interference_report(sl_rx, prb_power_dbm);
+}
+
+void scheduler_impl::configure_antijam(du_cell_index_t cell_index, const antijam_config& cfg)
+{
+  if (not cells.contains(cell_index)) {
+    return;
+  }
+  cells[cell_index]->configure_antijam(cfg);
+}

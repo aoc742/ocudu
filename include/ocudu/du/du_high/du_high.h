@@ -12,6 +12,7 @@
 #include "ocudu/mac/mac_pdu_handler.h"
 #include "ocudu/mac/mac_subframe_time_mapper.h"
 #include "ocudu/ran/du_types.h"
+#include "ocudu/scheduler/defense_antijam.h"
 
 namespace ocudu {
 
@@ -65,6 +66,9 @@ public:
 
   /// Returns the NTN configuration manager of this DU, or nullptr when no NTN cell is configured.
   virtual ocudu_ntn::ntn_configuration_manager* get_ntn_configuration_manager() = 0;
+
+  /// Returns the scheduler anti-jam controller interface, or nullptr when unavailable.
+  virtual scheduler_antijam_handler* get_antijam_controller() { return nullptr; }
 };
 
 } // namespace odu

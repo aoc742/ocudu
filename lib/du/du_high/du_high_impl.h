@@ -46,6 +46,8 @@ public:
 
   ocudu_ntn::ntn_configuration_manager* get_ntn_configuration_manager() override;
 
+  scheduler_antijam_handler* get_antijam_controller() override;
+
 private:
   class layer_connector;
 

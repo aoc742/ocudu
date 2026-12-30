@@ -11,6 +11,7 @@ set(SOURCES
         du_high_config_translators.cpp
         du_high_config_validator.cpp
         du_high_config_yaml_writer.cpp
+        commands/defense_antijam_remote_commands.cpp
         commands/du_high_remote_commands.cpp
         ntn/du_high_ntn_config_cli11_schema.cpp
         ntn/du_high_ntn_config_yaml_writer.h

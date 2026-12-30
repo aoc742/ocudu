@@ -9,6 +9,7 @@
 #include "ocudu/adt/interval.h"
 #include "ocudu/ran/sch/sch_mcs.h"
 #include "ocudu/support/ocudu_assert.h"
+#include <algorithm>
 
 namespace ocudu {
 
@@ -26,9 +27,11 @@ public:
   /// \param snr_inc_step_db Constant increment for the SNR offset, in decibels (dB).
   /// \param max_snr_offset_db Maximum SNR offset amplitude, in dB.
   olla_algorithm(float target_bler_, float snr_inc_step_db, float max_snr_offset_db) :
+    nominal_target_bler(target_bler_),
     target_bler(target_bler_),
     delta_down(snr_inc_step_db),
-    delta_up((1 - target_bler) * snr_inc_step_db / target_bler),
+    nominal_delta_up((1 - target_bler_) * snr_inc_step_db / target_bler_),
+    delta_up(nominal_delta_up),
     max_snr_offset(max_snr_offset_db)
   {
     ocudu_assert(target_bler > 0 and target_bler < 0.5, "Invalid target BLER");
@@ -38,6 +41,20 @@ public:
     ocudu_assert(delta_down < 2 * std::exp(1) * target_bler / 1.03,
                  "Convergence guarantees of the OLLA algorithm have not been met");
     ocudu_assert(max_snr_offset_db > 0.0f, "Invalid maximum SNR offset");
+  }
+
+  /// Overrides BLER target and NACK step-down aggressiveness during active EW jamming.
+  void set_antijam_override(bool enabled, float bler_target_override, float nack_step_multiplier = 1.0F)
+  {
+    if (not enabled) {
+      target_bler = nominal_target_bler;
+      delta_up    = nominal_delta_up;
+      return;
+    }
+    const float eff_bler = std::clamp(bler_target_override, 0.001F, 0.49F);
+    const float eff_mult = std::max(nack_step_multiplier, 1.0F);
+    target_bler          = eff_bler;
+    delta_up             = ((1.0F - eff_bler) * delta_down / eff_bler) * eff_mult;
   }
 
   /// \brief Update SNR offset with ACK/CRC feedback.
@@ -57,10 +74,14 @@ public:
   float offset_db() const { return current_offset; }
 
 private:
+  /// Nominal target BLER restored when anti-jam mode clears.
+  float nominal_target_bler;
   /// Target BLER to achieve. Values: [0, 0.5).
   float target_bler;
   /// Delta down and up variables of the OLLA algorithm.
-  float delta_down, delta_up;
+  float delta_down;
+  float nominal_delta_up;
+  float delta_up;
   /// Maximum SNR offset amplitude, in dB.
   float max_snr_offset;
 

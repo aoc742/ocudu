@@ -223,3 +223,8 @@ ocudu_ntn::ntn_configuration_manager* du_high_impl::get_ntn_configuration_manage
 {
   return du_mng->get_ntn_configuration_manager();
 }
+
+scheduler_antijam_handler* du_high_impl::get_antijam_controller()
+{
+  return mac->get_antijam_controller();
+}

@@ -5,10 +5,14 @@
 #pragma once
 
 #include "radio_zmq_baseband_gateway.h"
+#include "ocudu/radio/capabilities/radio_rx_frequency_control.h"
 #include "ocudu/radio/capabilities/radio_rx_gain_control.h"
+#include "ocudu/radio/capabilities/radio_tx_frequency_control.h"
 #include "ocudu/radio/capabilities/radio_tx_gain_control.h"
 #include "ocudu/radio/radio_session.h"
 #include "ocudu/support/executors/task_executor.h"
+#include <array>
+#include <atomic>
 #include <zmq.h>
 
 namespace ocudu {
@@ -17,7 +21,9 @@ namespace ocudu {
 class radio_session_zmq_impl : public radio_session,
                                public radio_capabilities_registry,
                                private radio_tx_gain_control,
-                               private radio_rx_gain_control
+                               private radio_rx_gain_control,
+                               private radio_tx_frequency_control,
+                               private radio_rx_frequency_control
 {
   /// Radio session logger.
   ocudulog::basic_logger& logger;
@@ -30,6 +36,10 @@ class radio_session_zmq_impl : public radio_session,
   using port_to_stream_channel = std::pair<unsigned, unsigned>;
   static_vector<port_to_stream_channel, RADIO_MAX_NOF_PORTS> tx_port_map;
   static_vector<port_to_stream_channel, RADIO_MAX_NOF_PORTS> rx_port_map;
+  /// Per-stream tracked TX center frequency in Hz.
+  std::array<std::atomic<double>, RADIO_MAX_NOF_PORTS> tx_center_freq_hz{};
+  /// Per-stream tracked RX center frequency in Hz.
+  std::array<std::atomic<double>, RADIO_MAX_NOF_PORTS> rx_center_freq_hz{};
 
 public:
   /// \brief Default constructor.
@@ -70,12 +80,24 @@ public:
   // See the radio_session interface for documentation.
   void stop() override;
 
+  /// Returns the tracked TX center frequency in Hz for the specified stream, or 0.0 if out of range.
+  double get_tx_freq(unsigned stream_id) const;
+
+  /// Returns the tracked RX center frequency in Hz for the specified stream, or 0.0 if out of range.
+  double get_rx_freq(unsigned stream_id) const;
+
 private:
   // See the radio_tx_gain_control interface for documentation.
   bool set_tx_gain(unsigned port_id, double gain_dB) override;
 
   // See the radio_rx_gain_control interface for documentation.
   bool set_rx_gain(unsigned port_id, double gain_dB) override;
+
+  // See the radio_tx_frequency_control interface for documentation.
+  bool set_tx_freq(unsigned stream_id, double center_freq_Hz) override;
+
+  // See the radio_rx_frequency_control interface for documentation.
+  bool set_rx_freq(unsigned stream_id, double center_freq_Hz) override;
 
   // See the radio_capabilities_registry interface for documentation.
   void* query(radio_capability_key key) override
@@ -85,6 +107,12 @@ private:
     }
     if (key == get_radio_capability_key<radio_rx_gain_control>()) {
       return static_cast<radio_rx_gain_control*>(this);
+    }
+    if (key == get_radio_capability_key<radio_tx_frequency_control>()) {
+      return static_cast<radio_tx_frequency_control*>(this);
+    }
+    if (key == get_radio_capability_key<radio_rx_frequency_control>()) {
+      return static_cast<radio_rx_frequency_control*>(this);
     }
     return nullptr;
   }
