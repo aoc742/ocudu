@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ciphering_engine_nea2_ipsec_mb.h"
+#include "ocudu/security/zeroize.h"
 
 #ifdef OCUDU_HAVE_IPSEC_MB
 
@@ -27,7 +28,19 @@ ciphering_engine_nea2_ipsec_mb::ciphering_engine_nea2_ipsec_mb(sec_128_key      
 
 ciphering_engine_nea2_ipsec_mb::~ciphering_engine_nea2_ipsec_mb()
 {
-  free_mb_mgr(mgr);
+  zeroize();
+  if (mgr != nullptr) {
+    free_mb_mgr(mgr);
+    mgr = nullptr;
+  }
+}
+
+void ciphering_engine_nea2_ipsec_mb::zeroize() noexcept
+{
+  secure_zeroize(k_128_enc);
+  secure_zeroize(expanded_enc_key);
+  secure_zeroize(expanded_dec_key);
+  secure_zeroize(linear_buffer);
 }
 
 security_status ciphering_engine_nea2_ipsec_mb::apply_ciphering(byte_buffer& buf, size_t offset, uint32_t count)
@@ -40,7 +53,7 @@ security_status ciphering_engine_nea2_ipsec_mb::apply_ciphering(byte_buffer& buf
   }
 
   logger.debug("Applying ciphering. count={}", count);
-  logger.debug("K_enc: {}", k_128_enc);
+  logger.debug("K_enc: {}", format_redacted_key(k_128_enc));
   logger.debug(msg.begin(), msg.end(), "Ciphering input:");
 
   // Linearize buffer.

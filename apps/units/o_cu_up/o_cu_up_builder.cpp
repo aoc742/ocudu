@@ -126,6 +126,7 @@ o_cu_up_unit ocudu::build_o_cu_up(const o_cu_up_unit_config& unit_cfg, const o_c
       ngu_udp_cfg.pool_occupancy_threshold   = sock_cfg.udp_config.pool_threshold;
       ngu_udp_cfg.reuse_addr                 = sock_cfg.udp_config.reuse_addr;
       ngu_udp_cfg.dscp                       = sock_cfg.udp_config.dscp;
+      ngu_udp_cfg.csfc_mtu_clamp_bytes       = sock_cfg.udp_config.csfc_mtu_clamp_bytes;
       ngu_udp_cfg.warn_on_drop               = unit_cfg.cu_up_cfg.warn_on_drop;
 
       std::unique_ptr<gtpu_gateway> ngu_gw =
@@ -154,6 +155,7 @@ o_cu_up_unit ocudu::build_o_cu_up(const o_cu_up_unit_config& unit_cfg, const o_c
     xnu_udp_cfg.tx_max_segments            = sock_cfg.udp_config.tx_max_segments;
     xnu_udp_cfg.reuse_addr                 = sock_cfg.udp_config.reuse_addr;
     xnu_udp_cfg.dscp                       = sock_cfg.udp_config.dscp;
+    xnu_udp_cfg.csfc_mtu_clamp_bytes       = sock_cfg.udp_config.csfc_mtu_clamp_bytes;
     xnu_udp_cfg.warn_on_drop               = unit_cfg.cu_up_cfg.warn_on_drop;
 
     xnu_gws.push_back(create_udp_gtpu_gateway(xnu_udp_cfg,

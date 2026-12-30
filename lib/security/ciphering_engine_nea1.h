@@ -14,9 +14,10 @@ class ciphering_engine_nea1 final : public ciphering_engine
 {
 public:
   ciphering_engine_nea1(sec_128_key k_128_enc_, uint8_t bearer_id_, security_direction direction_);
-  virtual ~ciphering_engine_nea1() = default;
+  ~ciphering_engine_nea1() override;
 
   security_status apply_ciphering(byte_buffer& buf, size_t offset, uint32_t count) override;
+  void            zeroize() noexcept override;
 
 private:
   sec_128_key        k_128_enc;

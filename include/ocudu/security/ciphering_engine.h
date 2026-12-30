@@ -16,6 +16,9 @@ public:
   virtual ~ciphering_engine() = default;
 
   virtual security_status apply_ciphering(byte_buffer& buf, size_t offset, uint32_t count) = 0;
+
+  /// Deterministically wipes internal key material and cipher schedules.
+  virtual void zeroize() noexcept {}
 };
 
 } // namespace security

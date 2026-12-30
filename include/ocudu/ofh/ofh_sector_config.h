@@ -11,6 +11,7 @@
 #include "ocudu/ofh/ethernet/ethernet_receiver.h"
 #include "ocudu/ofh/ethernet/ethernet_transmitter.h"
 #include "ocudu/ofh/ethernet/ethernet_vlan_params.h"
+#include "ocudu/ofh/ethernet/macsec_config.h"
 #include "ocudu/ofh/ofh_constants.h"
 #include "ocudu/ofh/ofh_uplane_rx_symbol_notifier.h"
 #include "ocudu/ofh/receiver/ofh_receiver_configuration.h"
@@ -118,6 +119,8 @@ struct sector_configuration {
   std::optional<tdd_ul_dl_config_common> tdd_config;
   /// Optional downlink beamforming configuration (used for Category B only).
   std::optional<transmitter_beamforming_config> dl_beamforming;
+  /// Optional L2 MACsec (AES-256-GCM) protection configuration for the Open Fronthaul Ethernet link.
+  ether::macsec_config macsec_cfg;
 };
 
 /// Open Fronthaul sector dependencies.

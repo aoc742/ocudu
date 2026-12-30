@@ -83,10 +83,40 @@ security_engine_impl::security_engine_impl(security::sec_128_as_config sec_cfg,
         break;
     }
   }
+
+  zeroize_reg = scoped_zeroize_registration(
+      emergency_zeroize_registry::instance(), "security_engine", [this]() { zeroize(); });
+}
+
+security_engine_impl::~security_engine_impl()
+{
+  // Unregister before wiping so no emergency zeroize sweep can race with destruction.
+  zeroize_reg.reset();
+  zeroize();
+}
+
+void security_engine_impl::zeroize() noexcept
+{
+  is_zeroized.store(true, std::memory_order_release);
+  std::lock_guard<std::mutex> lock(zeroize_mtx);
+  if (integ_eng != nullptr) {
+    integ_eng->zeroize();
+  }
+  if (cipher_eng != nullptr) {
+    cipher_eng->zeroize();
+  }
 }
 
 security_status security_engine_impl::encrypt_and_protect_integrity(byte_buffer& buf, size_t offset, uint32_t count)
 {
+  if (is_zeroized.load(std::memory_order_acquire)) {
+    return security_status::engine_failure;
+  }
+  std::lock_guard<std::mutex> lock(zeroize_mtx);
+  if (is_zeroized.load(std::memory_order_relaxed)) {
+    return security_status::engine_failure;
+  }
+
   security_status integ_status = security_status::success_unprotected;
 
   // apply integrity protection if activated
@@ -111,6 +141,14 @@ security_status security_engine_impl::encrypt_and_protect_integrity(byte_buffer&
 
 security_status security_engine_impl::decrypt_and_verify_integrity(byte_buffer& buf, size_t offset, uint32_t count)
 {
+  if (is_zeroized.load(std::memory_order_acquire)) {
+    return security_status::engine_failure;
+  }
+  std::lock_guard<std::mutex> lock(zeroize_mtx);
+  if (is_zeroized.load(std::memory_order_relaxed)) {
+    return security_status::engine_failure;
+  }
+
   // apply deciphering if activated
   if (cipher_eng != nullptr) {
     security_status cipher_status = cipher_eng->apply_ciphering(buf, offset, count);

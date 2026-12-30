@@ -28,3 +28,8 @@ target_link_libraries(k_gnb_star_gen_helper ocudu_security ocudu_support ocudulo
 add_executable(iab_ipsec_xfrm_test iab_ipsec_xfrm_test.cpp)
 target_link_libraries(iab_ipsec_xfrm_test ocudu_security ocudu_support ocudulog gtest gtest_main)
 gtest_discover_tests(iab_ipsec_xfrm_test)
+
+add_executable(defense_crypto_policy_test defense_crypto_policy_test.cpp)
+target_include_directories(defense_crypto_policy_test PRIVATE ${CMAKE_SOURCE_DIR})
+target_link_libraries(defense_crypto_policy_test ocudu_security ocudu_ue_security_manager ocudu_support ocudulog gtest gtest_main)
+gtest_discover_tests(defense_crypto_policy_test)

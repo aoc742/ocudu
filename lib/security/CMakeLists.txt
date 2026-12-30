@@ -30,6 +30,8 @@ find_package(IPSecMB)
 #TODO SOBM.
 
 set(SOURCES
+  defense_crypto_policy.cpp
+  emergency_zeroize.cpp
   security_engine_factory.cpp
   ciphering_engine_nea1.cpp
   ciphering_engine_nea2.cpp

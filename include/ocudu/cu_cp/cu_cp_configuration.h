@@ -187,6 +187,8 @@ struct cu_cp_configuration {
                                                                 security::ciphering_algorithm::nea3};
     /// Default security if not signaled via NGAP.
     security_indication_t default_security_indication;
+    /// Defense cryptographic compliance policy enforced by UE security managers.
+    security::defense_crypto_policy crypto_policy = {};
   };
 
   struct bearer_configuration {

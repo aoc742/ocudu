@@ -6,6 +6,8 @@
 #pragma once
 
 #include "ocudu/adt/expected.h"
+#include "ocudu/security/emergency_zeroize.h"
+#include "ocudu/security/zeroize.h"
 #include <array>
 #include <cstdint>
 #include <string>
@@ -15,29 +17,57 @@ namespace ocudu::security {
 
 /// Supported IAB backhaul IPsec provisioning backends.
 enum class iab_ipsec_backend {
-  /// Direct Linux kernel NETLINK_XFRM programming (AES-128-GCM ESP tunnel mode).
+  /// Direct Linux kernel NETLINK_XFRM programming (AES-GCM ESP tunnel mode).
   xfrm,
   /// StrongSwan swanctl configuration generation backend.
   strongswan
 };
 
-/// Configuration for IAB Rel-18 NDS/IP (TS 33.401 / TS 33.501) F1-C / F1-U IPsec protection.
-struct iab_ipsec_xfrm_config {
-  bool              enabled              = false;
-  iab_ipsec_backend backend              = iab_ipsec_backend::xfrm;
-  std::string       psk_hex;
-  uint32_t          spi_base             = 0x10000u;
-  std::string       strongswan_conf_path = "/run/iab-ipsec/swanctl_iab.conf";
-  /// When true, constructs and validates Netlink XFRM payloads without opening NETLINK_XFRM sockets.
-  bool              dry_run              = false;
+/// Supported ESP AEAD cipher suites (RFC 4106).
+enum class iab_ipsec_aead_cipher {
+  /// AES-128-GCM (128-bit key + 32-bit salt = 160 bits, 128-bit ICV).
+  aes_128_gcm,
+  /// AES-256-GCM (256-bit key + 32-bit salt = 288 bits, 128-bit ICV) for CNSA 2.0 / CSfC outer tunnels.
+  aes_256_gcm,
 };
 
-/// Derived AES-128-GCM (RFC 4106) key + salt material for ESP XFRM state.
-struct iab_ipsec_kdf_material {
-  std::array<uint8_t, 16> key  = {};
-  std::array<uint8_t, 4>  salt = {};
+/// Configuration for IAB Rel-18 NDS/IP (TS 33.401 / TS 33.501) F1-C / F1-U IPsec protection.
+struct iab_ipsec_xfrm_config {
+  bool                  enabled              = false;
+  iab_ipsec_backend     backend              = iab_ipsec_backend::xfrm;
+  iab_ipsec_aead_cipher cipher               = iab_ipsec_aead_cipher::aes_128_gcm;
+  std::string           psk_hex;
+  uint32_t              spi_base             = 0x10000u;
+  std::string           strongswan_conf_path = "/run/iab-ipsec/swanctl_iab.conf";
+  /// When true, constructs and validates Netlink XFRM payloads without opening NETLINK_XFRM sockets.
+  bool                  dry_run              = false;
+};
 
-  /// Returns 160-bit concatenated key || salt buffer expected by rfc4106(gcm(aes)).
+/// Derived AES-GCM (RFC 4106) key + salt material for ESP XFRM state.
+struct iab_ipsec_kdf_material {
+  std::array<uint8_t, 16> key     = {};
+  std::array<uint8_t, 32> key_256 = {};
+  size_t                  key_len = 16;
+  std::array<uint8_t, 4>  salt    = {};
+
+  iab_ipsec_kdf_material()                                         = default;
+  iab_ipsec_kdf_material(const iab_ipsec_kdf_material&)            = default;
+  iab_ipsec_kdf_material& operator=(const iab_ipsec_kdf_material&) = default;
+  iab_ipsec_kdf_material(iab_ipsec_kdf_material&&) noexcept        = default;
+  iab_ipsec_kdf_material& operator=(iab_ipsec_kdf_material&&) noexcept = default;
+
+  ~iab_ipsec_kdf_material() noexcept { zeroize(); }
+
+  /// Deterministically wipes derived AES-GCM key and salt bytes from memory.
+  void zeroize() noexcept
+  {
+    secure_zeroize(key);
+    secure_zeroize(key_256);
+    secure_zeroize(salt);
+    key_len = 0;
+  }
+
+  /// Returns 160-bit concatenated key || salt buffer expected by AES-128 rfc4106(gcm(aes)).
   std::array<uint8_t, 20> combined() const
   {
     std::array<uint8_t, 20> out = {};
@@ -46,6 +76,26 @@ struct iab_ipsec_kdf_material {
     }
     for (size_t i = 0; i < salt.size(); ++i) {
       out[key.size() + i] = salt[i];
+    }
+    return out;
+  }
+
+  /// Returns concatenated key || salt bytes (20B for AES-128-GCM, 36B for AES-256-GCM).
+  std::vector<uint8_t> combined_bytes() const
+  {
+    const size_t         active_key_len = (key_len == 32u) ? 32u : 16u;
+    std::vector<uint8_t> out(active_key_len + salt.size(), 0);
+    if (active_key_len == 32u) {
+      for (size_t i = 0; i < 32u; ++i) {
+        out[i] = key_256[i];
+      }
+    } else {
+      for (size_t i = 0; i < 16u; ++i) {
+        out[i] = key[i];
+      }
+    }
+    for (size_t i = 0; i < salt.size(); ++i) {
+      out[active_key_len + i] = salt[i];
     }
     return out;
   }
@@ -92,13 +142,12 @@ expected<uint32_t, std::string> parse_ipv4_be(const std::string& ip_str);
 /// Formats a network-byte-order IPv4 address into dotted-quad notation.
 std::string format_ipv4_be(uint32_t ipv4_be);
 
-/// Derives AES-128-GCM key (16B) and salt (4B) via:
-/// SHA256(psk_raw_32B || src_ipv4_be_4B || dst_ipv4_be_4B || ascii_tag),
-/// where ascii_tag is "IAB-F1C-GCM" (11B) or "IAB-F1U-GCM" (11B).
+/// Derives AES-128-GCM (16B key + 4B salt) or AES-256-GCM (32B key + 4B salt) material via SHA-256.
 iab_ipsec_kdf_material derive_iab_ipsec_kdf(const std::array<uint8_t, 32>& psk_raw,
                                             uint32_t                       src_ipv4_be,
                                             uint32_t                       dst_ipv4_be,
-                                            bool                           is_f1u);
+                                            bool                           is_f1u,
+                                            iab_ipsec_aead_cipher          cipher = iab_ipsec_aead_cipher::aes_128_gcm);
 
 /// Computes deterministic non-colliding SPI:
 /// spi = spi_base + (id16 << 2) + dir_role
@@ -122,6 +171,10 @@ class iab_ipsec_xfrm_manager
 {
 public:
   explicit iab_ipsec_xfrm_manager(iab_ipsec_xfrm_config cfg = {});
+  ~iab_ipsec_xfrm_manager();
+
+  /// Deterministically wipes cached pre-shared key material in this manager.
+  void zeroize() noexcept;
 
   const iab_ipsec_xfrm_config& config() const { return cfg_; }
 
@@ -138,7 +191,8 @@ private:
   expected<void, std::string> write_strongswan_config(const iab_ipsec_tunnel_spec&      spec,
                                                       const iab_ipsec_provision_result& res);
 
-  iab_ipsec_xfrm_config cfg_;
+  iab_ipsec_xfrm_config       cfg_;
+  scoped_zeroize_registration zeroize_reg_;
 };
 
 } // namespace ocudu::security

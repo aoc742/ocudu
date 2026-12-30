@@ -935,10 +935,36 @@ static bool validate_cu_cp_iab_appconfig(const cu_cp_unit_iab_config& config)
   return true;
 }
 
+static bool validate_security_appconfig(const cu_cp_unit_security_config& config)
+{
+  const security::defense_crypto_policy policy = security::make_defense_crypto_policy(config.crypto_profile);
+  const bool up_int_req = (config.integrity_protection == integrity_protection_indication_t::required);
+  const bool up_enc_req = (config.confidentiality_protection == confidentiality_protection_indication_t::required);
+
+  if (config.crypto_profile != security::defense_crypto_profile::standard && !config.redact_keys_in_logs) {
+    fmt::print("Invalid cu_cp.security.redact_keys_in_logs=false: key log redaction is mandatory for crypto_profile='{}'.\n",
+               security::to_string(config.crypto_profile));
+    return false;
+  }
+
+  auto res = security::validate_security_config(
+      policy, config.nia_preference_list, config.nea_preference_list, up_int_req, up_enc_req);
+  if (!res.has_value()) {
+    fmt::print("Invalid cu_cp.security configuration: {}.\n", res.error());
+    return false;
+  }
+  return true;
+}
+
 static bool validate_cu_cp_appconfig(const gnb_id_t gnb_id, const cu_cp_unit_config& config)
 {
   // validate AMF config
   if (!validate_amf_appconfig(config.amf_config, config.extra_amfs)) {
+    return false;
+  }
+
+  // validate security config
+  if (!validate_security_appconfig(config.security_config)) {
     return false;
   }
 

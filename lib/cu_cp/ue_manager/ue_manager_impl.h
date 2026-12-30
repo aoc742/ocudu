@@ -20,6 +20,7 @@ struct ue_manager_config {
   uint8_t                                         max_nof_drbs_per_ue;
   security::preferred_integrity_algorithms        int_algo_pref_list;
   security::preferred_ciphering_algorithms        enc_algo_pref_list;
+  security::defense_crypto_policy                 crypto_policy = {};
   bool                                            enable_rrc_metrics;
   ue_configuration                                ue;
 };

@@ -160,6 +160,9 @@ static std::shared_ptr<ether::eth_frame_pool> create_eth_frame_pool(const transm
   units::bytes headers_size = eth_builder->get_header_size() +
                               ecpri_builder->get_header_size(ecpri::message_type::iq_data) +
                               uplane_builder->get_header_size(tx_config.dl_compr_params);
+  if (tx_config.is_macsec_enabled) {
+    headers_size += units::bytes{ether::MACSEC_OVERHEAD_BYTES};
+  }
 
   unsigned nof_prbs = get_max_Nprb(tx_config.ru_working_bw, tx_config.scs, freq_range);
 

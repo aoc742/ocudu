@@ -25,7 +25,7 @@ ue_manager::ue_manager(const ue_manager_config& cfg, const ue_manager_dependenci
   enable_rrc_metrics(cfg.enable_rrc_metrics),
   ue_config(cfg.ue),
   up_config(up_resource_manager_cfg{cfg.drb_config, cfg.max_nof_drbs_per_ue}),
-  sec_config(security_manager_config{cfg.int_algo_pref_list, cfg.enc_algo_pref_list}),
+  sec_config(security_manager_config{cfg.int_algo_pref_list, cfg.enc_algo_pref_list, cfg.crypto_policy}),
   max_nof_ues(cfg.max_nof_ues),
   timers(dependencies.timers),
   cu_cp_executor(dependencies.cu_cp_executor),

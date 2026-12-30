@@ -102,6 +102,7 @@ static transmitter_config generate_transmitter_config(const sector_configuration
   tx_config.c_plane_prach_fft_len                = sector_cfg.c_plane_prach_fft_len;
   tx_config.enable_log_warnings_for_lates        = sector_cfg.enable_log_warnings_for_lates;
   tx_config.beamforming                          = sector_cfg.dl_beamforming;
+  tx_config.is_macsec_enabled                    = sector_cfg.macsec_cfg.enabled;
 
   return tx_config;
 }
@@ -148,22 +149,33 @@ create_txrx(const sector_configuration&                        sector_cfg,
             task_executor&                                     eth_rx_executor,
             ocudulog::basic_logger&                            logger)
 {
+  std::pair<std::unique_ptr<ether::transmitter>, std::unique_ptr<ether::receiver>> eth_txrx;
   if (eth_transmitter && eth_receiver) {
-    // Do not proceed if both optionals are provided.
-    return {std::move(*eth_transmitter), std::move(*eth_receiver)};
+    eth_txrx = {std::move(*eth_transmitter), std::move(*eth_receiver)};
+  } else {
+#ifdef DPDK_FOUND
+    eth_txrx = (sector_cfg.uses_dpdk) ? create_dpdk_txrx(sector_cfg, eth_rx_executor, logger)
+                                      : create_socket_txrx(sector_cfg, eth_rx_executor, logger);
+#else
+    eth_txrx = create_socket_txrx(sector_cfg, eth_rx_executor, logger);
+#endif
+    if (eth_transmitter) {
+      eth_txrx.first = std::move(*eth_transmitter);
+    }
+    if (eth_receiver) {
+      eth_txrx.second = std::move(*eth_receiver);
+    }
   }
 
-#ifdef DPDK_FOUND
-  auto eth_txrx = (sector_cfg.uses_dpdk) ? create_dpdk_txrx(sector_cfg, eth_rx_executor, logger)
-                                         : create_socket_txrx(sector_cfg, eth_rx_executor, logger);
-#else
-  auto eth_txrx = create_socket_txrx(sector_cfg, eth_rx_executor, logger);
-#endif
-  if (eth_transmitter) {
-    eth_txrx.first = std::move(*eth_transmitter);
-  }
-  if (eth_receiver) {
-    eth_txrx.second = std::move(*eth_receiver);
+  if (sector_cfg.macsec_cfg.enabled) {
+    logger.info("Enabling OFH L2 MACsec AES-256-GCM protection for sector={} sci=0x{:016x} replay_window={}",
+                sector_cfg.sector_id,
+                sector_cfg.macsec_cfg.sci,
+                sector_cfg.macsec_cfg.replay_window_size);
+    eth_txrx.first =
+        ether::create_macsec_transmitter(std::move(eth_txrx.first), sector_cfg.macsec_cfg, sector_cfg.mtu_size, logger);
+    eth_txrx.second =
+        ether::create_macsec_receiver(std::move(eth_txrx.second), sector_cfg.macsec_cfg, sector_cfg.mtu_size, logger);
   }
   return eth_txrx;
 }

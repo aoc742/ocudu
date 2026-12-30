@@ -6,6 +6,7 @@
 #include "integrity_engine_nia2_non_cmac.h"
 #include "ocudu/security/security.h"
 #include "ocudu/security/ssl.h"
+#include "ocudu/security/zeroize.h"
 
 using namespace ocudu;
 using namespace security;
@@ -53,9 +54,25 @@ integrity_engine_nia2_non_cmac::integrity_engine_nia2_non_cmac(sec_128_key      
   if (k1[0] & 0x80) {
     k2[15] ^= 0x87;
   }
+  secure_zeroize(l);
 }
 
-integrity_engine_nia2_non_cmac::~integrity_engine_nia2_non_cmac() = default;
+integrity_engine_nia2_non_cmac::~integrity_engine_nia2_non_cmac()
+{
+  zeroize();
+}
+
+void integrity_engine_nia2_non_cmac::zeroize() noexcept
+{
+#if !OCUDU_MBEDTLS_PSA
+  mbedtls_aes_free(&ctx);
+  secure_zeroize(&ctx, sizeof(ctx));
+#endif
+  secure_zeroize(k_128_int);
+  secure_zeroize(k1, sizeof(k1));
+  secure_zeroize(k2, sizeof(k2));
+  secure_zeroize(msg_buf);
+}
 
 security_status
 integrity_engine_nia2_non_cmac::compute_mac(security::sec_mac& mac, const byte_buffer_view v, uint32_t count)
@@ -133,7 +150,7 @@ security_status integrity_engine_nia2_non_cmac::protect_integrity(byte_buffer& b
     return security_status::buffer_failure;
   }
 
-  logger.debug("K_int: {}", k_128_int);
+  logger.debug("K_int: {}", format_redacted_key(k_128_int));
   logger.debug("MAC-I: {}", mac);
   logger.debug(buf.begin(), buf.end(), "Message output:");
 
@@ -165,7 +182,7 @@ security_status integrity_engine_nia2_non_cmac::verify_integrity(byte_buffer& bu
       if (std::equal(zero_mac.begin(), zero_mac.end(), m_rx.begin(), m_rx.end())) {
         // Integrity passed (as unprotected).
         logger.debug("Integrity check passed as unprotected with zero MAC-I. count={}", count);
-        logger.debug("K_int: {}", k_128_int);
+        logger.debug("K_int: {}", format_redacted_key(k_128_int));
         logger.debug(v.begin(), v.end(), "Message input:");
 
         // Trim MAC-I from PDU.
@@ -177,7 +194,7 @@ security_status integrity_engine_nia2_non_cmac::verify_integrity(byte_buffer& bu
     security::sec_mac mac_rx;
     std::copy(m_rx.begin(), m_rx.end(), mac_rx.begin());
     logger.warning("Integrity check failed. count={}", count);
-    logger.warning("K_int: {}", k_128_int);
+    logger.warning("K_int: {}", format_redacted_key(k_128_int));
     logger.warning("MAC-I received: {}", mac_rx);
     logger.warning("MAC-I expected: {}", mac);
     logger.warning(v.begin(), v.end(), "Message input:");
@@ -185,7 +202,7 @@ security_status integrity_engine_nia2_non_cmac::verify_integrity(byte_buffer& bu
   }
   // Integrity passed (as protected).
   logger.debug("Integrity check passed. count={}", count);
-  logger.debug("K_int: {}", k_128_int);
+  logger.debug("K_int: {}", format_redacted_key(k_128_int));
   logger.debug("MAC-I: {}", mac);
   logger.debug(v.begin(), v.end(), "Message input:");
 

@@ -15,10 +15,16 @@ namespace ocudu {
 /// If parameter was configured as -1, std::optional won't be initialized and system default will be used instead.
 inline void fill_dtls_network_gateway_config_params(dtls_context_config& dtls_cfg, const dtls_appconfig& app_cfg)
 {
-  dtls_cfg.mode             = app_cfg.mode == dtls_appconfig_mode::server ? dtls_mode::server : dtls_mode::client;
-  dtls_cfg.cert_filename    = app_cfg.cert_filename;
-  dtls_cfg.key_filename     = app_cfg.key_filename;
-  dtls_cfg.ca_cert_filename = app_cfg.ca_cert_filename;
+  dtls_cfg.mode                       = app_cfg.mode == dtls_appconfig_mode::server ? dtls_mode::server : dtls_mode::client;
+  dtls_cfg.cert_filename              = app_cfg.cert_filename;
+  dtls_cfg.key_filename               = app_cfg.key_filename;
+  dtls_cfg.ca_cert_filename           = app_cfg.ca_cert_filename;
+  dtls_cfg.enabled                    = app_cfg.enabled;
+  dtls_cfg.crypto_profile             = app_cfg.crypto_profile;
+  dtls_cfg.require_transport_security = app_cfg.require_transport_security;
+  dtls_cfg.cipher_list                = app_cfg.cipher_list;
+  dtls_cfg.ecdh_curves                = app_cfg.ecdh_curves;
+  dtls_cfg.max_verify_depth           = app_cfg.max_verify_depth;
 }
 
 } // namespace ocudu

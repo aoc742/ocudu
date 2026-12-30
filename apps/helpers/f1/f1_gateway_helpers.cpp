@@ -57,6 +57,7 @@ static udp_network_gateway_config make_udp_gtpu_gateway_config(const f1u_socket_
                                     .tx_max_segments          = 256,
                                     .pool_occupancy_threshold = sock_cfg.udp_config.pool_threshold,
                                     .dscp                     = sock_cfg.udp_config.dscp,
+                                    .csfc_mtu_clamp_bytes     = sock_cfg.udp_config.csfc_mtu_clamp_bytes,
                                     .ext_bind_addr            = sock_cfg.udp_config.ext_addr,
                                     .warn_on_drop             = warn_on_drop};
   gw_cfg.bind_port  = sockets_cfg.bind_port;

@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 
@@ -24,6 +25,8 @@ struct udp_appconfig {
   float pool_threshold = 0.9;
   /// Differentiated Services Code Point value.
   std::optional<unsigned> dscp;
+  /// Optional CSfC outer-tunnel MTU clamp for outbound UDP payload size in bytes.
+  std::optional<uint32_t> csfc_mtu_clamp_bytes;
   /// Allow multiple sockets to re-use the bind port.
   bool reuse_addr = false;
   /// External address advertised by the UDP-GW.

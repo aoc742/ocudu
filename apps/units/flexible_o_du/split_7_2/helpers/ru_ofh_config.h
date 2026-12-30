@@ -190,6 +190,15 @@ struct ru_ofh_unit_cell_config {
   std::vector<unsigned> ru_dl_port_id = {0};
   /// RU Uplink port.
   std::vector<unsigned> ru_ul_port_id = {0};
+
+  /// Enables IEEE 802.1AE L2 MACsec (AES-256-GCM) frame protection on this OFH sector.
+  bool macsec_enabled = false;
+  /// 64-character hexadecimal 256-bit Secure Association Key (SAK) for MACsec.
+  std::string macsec_sak_hex;
+  /// 64-bit Secure Channel Identifier (SCI) for MACsec.
+  uint64_t macsec_sci = 0;
+  /// Sliding-window anti-replay size in frames for MACsec (default 64, range [1, 1024]).
+  uint32_t macsec_replay_window = 64;
 };
 
 /// RU OFH logging functionalities.

@@ -9,11 +9,14 @@ set(SOURCES
         ethernet_transmitter_impl.cpp
         ethernet_receiver_impl.cpp
         ethernet_rx_buffer_impl.cpp
+        macsec_protector.cpp
+        macsec_ethernet_transmitter.cpp
+        macsec_ethernet_receiver.cpp
         vlan_ethernet_frame_builder_impl.cpp
         vlan_ethernet_frame_decoder_impl.cpp)
 
 add_library(ocudu_ofh_ethernet STATIC ${SOURCES})
-target_link_libraries(ocudu_ofh_ethernet ocudulog ocudu_instrumentation)
+target_link_libraries(ocudu_ofh_ethernet ocudulog ocudu_instrumentation ocudu_security)
 
 if (DPDK_FOUND)
     add_subdirectory(dpdk)

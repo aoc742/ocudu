@@ -20,6 +20,7 @@ public:
   ~ciphering_engine_nea2_ipsec_mb() override;
 
   security_status apply_ciphering(byte_buffer& buf, size_t offset, uint32_t count) override;
+  void            zeroize() noexcept override;
 
 private:
   uint8_t            bearer_id;

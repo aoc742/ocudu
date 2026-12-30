@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "ocudu/security/defense_crypto_policy.h"
 #include "ocudu/security/security.h"
 
 namespace ocudu::ocucp {
@@ -14,6 +15,8 @@ struct security_manager_config {
   security::preferred_integrity_algorithms int_algo_pref_list;
   /// Encryption algorithms preference list.
   security::preferred_ciphering_algorithms enc_algo_pref_list;
+  /// Defense cryptographic compliance policy enforced during algorithm selection and context retrieval.
+  security::defense_crypto_policy crypto_policy = {};
 };
 
 } // namespace ocudu::ocucp

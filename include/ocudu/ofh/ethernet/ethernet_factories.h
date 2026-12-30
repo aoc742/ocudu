@@ -10,7 +10,9 @@
 #include "ocudu/ofh/ethernet/ethernet_receiver_config.h"
 #include "ocudu/ofh/ethernet/ethernet_transmitter.h"
 #include "ocudu/ofh/ethernet/ethernet_transmitter_config.h"
+#include "ocudu/ofh/ethernet/macsec_config.h"
 #include "ocudu/ofh/ethernet/vlan_ethernet_frame_decoder.h"
+#include "ocudu/support/units.h"
 #include <memory>
 
 namespace ocudu {
@@ -36,6 +38,18 @@ std::unique_ptr<frame_builder> create_frame_builder(const vlan_frame_params& eth
 
 /// Creates an Ethernet VLAN frame decoder.
 std::unique_ptr<vlan_frame_decoder> create_vlan_frame_decoder(ocudulog::basic_logger& logger, unsigned sector_id);
+
+/// Wraps an Ethernet transmitter with IEEE 802.1AE AES-256-GCM MACsec frame protection.
+std::unique_ptr<transmitter> create_macsec_transmitter(std::unique_ptr<transmitter> inner_tx,
+                                                       const macsec_config&         config,
+                                                       units::bytes                 mtu_size,
+                                                       ocudulog::basic_logger&      logger);
+
+/// Wraps an Ethernet receiver with IEEE 802.1AE AES-256-GCM MACsec frame verification and decryption.
+std::unique_ptr<receiver> create_macsec_receiver(std::unique_ptr<receiver> inner_rx,
+                                                 const macsec_config&      config,
+                                                 units::bytes              mtu_size,
+                                                 ocudulog::basic_logger&   logger);
 
 } // namespace ether
 } // namespace ocudu

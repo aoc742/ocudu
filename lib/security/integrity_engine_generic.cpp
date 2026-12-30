@@ -6,6 +6,7 @@
 #include "integrity_engine_generic.h"
 #include "ocudu/security/integrity.h"
 #include "ocudu/security/security.h"
+#include "ocudu/security/zeroize.h"
 
 using namespace ocudu;
 using namespace security;
@@ -22,6 +23,16 @@ integrity_engine_generic::integrity_engine_generic(sec_128_key         k_128_int
   logger(ocudulog::fetch_basic_logger("SEC")),
   allow_unprotected(allow_unprotected_)
 {
+}
+
+integrity_engine_generic::~integrity_engine_generic()
+{
+  zeroize();
+}
+
+void integrity_engine_generic::zeroize() noexcept
+{
+  secure_zeroize(k_128_int);
 }
 
 security_status integrity_engine_generic::protect_integrity(byte_buffer& buf, uint32_t count)
@@ -59,7 +70,7 @@ security_status integrity_engine_generic::protect_integrity(byte_buffer& buf, ui
   }
 
   logger.debug("Integrity protection applied. count={}", count);
-  logger.debug("K_int: {}", k_128_int);
+  logger.debug("K_int: {}", format_redacted_key(k_128_int));
   logger.debug("MAC-I: {}", mac);
   logger.debug(buf.begin(), buf.end(), "Message output:");
 
@@ -105,7 +116,7 @@ security_status integrity_engine_generic::verify_integrity(byte_buffer& buf, uin
       if (std::equal(zero_mac.begin(), zero_mac.end(), m.begin(), m.end())) {
         // Integrity passed (as unprotected).
         logger.debug("Integrity check passed as unprotected with zero MAC-I. count={}", count);
-        logger.debug("K_int: {}", k_128_int);
+        logger.debug("K_int: {}", format_redacted_key(k_128_int));
         logger.debug(v.begin(), v.end(), "Message input:");
 
         // Trim MAC-I from PDU.
@@ -117,7 +128,7 @@ security_status integrity_engine_generic::verify_integrity(byte_buffer& buf, uin
     security::sec_mac mac_rx;
     std::copy(m.begin(), m.end(), mac_rx.begin());
     logger.warning("Integrity check failed. count={}", count);
-    logger.warning("K_int: {}", k_128_int);
+    logger.warning("K_int: {}", format_redacted_key(k_128_int));
     logger.warning("MAC-I received: {}", mac_rx);
     logger.warning("MAC-I expected: {}", mac);
     logger.warning(v.begin(), v.end(), "Message input:");
@@ -125,7 +136,7 @@ security_status integrity_engine_generic::verify_integrity(byte_buffer& buf, uin
   }
   // Integrity passed (as protected).
   logger.debug("Integrity check passed. count={}", count);
-  logger.debug("K_int: {}", k_128_int);
+  logger.debug("K_int: {}", format_redacted_key(k_128_int));
   logger.debug("MAC-I: {}", mac);
   logger.debug(v.begin(), v.end(), "Message input:");
 

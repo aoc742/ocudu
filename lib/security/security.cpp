@@ -6,6 +6,7 @@
 #include "ocudu/security/security.h"
 #include "ocudu/ran/pci.h"
 #include "ocudu/security/ssl.h"
+#include "ocudu/security/zeroize.h"
 #include "ocudu/support/error_handling.h"
 #include <arpa/inet.h>
 
@@ -13,16 +14,26 @@ using namespace ocudu;
 using namespace ocudu::security;
 
 bool security_context::select_algorithms(preferred_integrity_algorithms pref_inte_list,
-                                         preferred_ciphering_algorithms pref_ciph_list)
+                                         preferred_ciphering_algorithms pref_ciph_list,
+                                         const defense_crypto_policy&   policy)
 {
-  // Select preferred integrity algorithm.
+  sel_algos.algos_selected = false;
+
+  // Select preferred integrity algorithm subject to the active defense cryptographic policy.
   bool inte_algo_found = false;
   for (unsigned i = 0; i < nof_pref_algos; ++i) {
-    uint16_t algo_id = to_number(pref_inte_list[i]);
+    const integrity_algorithm algo    = pref_inte_list[i];
+    const uint16_t            algo_id = to_number(algo);
     if (algo_id == 0) {
-      // Do not allow NIA0
+      // Do not allow NIA0.
       logger.error("NIA0 selection not allowed");
       break;
+    }
+    if (!is_integrity_allowed(algo, policy)) {
+      logger.warning("Integrity algorithm NIA{} blocked by defense crypto policy (profile={})",
+                     algo_id,
+                     to_string(policy.profile));
+      continue;
     }
     if (supported_int_algos[algo_id - 1]) {
       inte_algo_found      = true;
@@ -31,14 +42,21 @@ bool security_context::select_algorithms(preferred_integrity_algorithms pref_int
     }
   }
   if (not inte_algo_found) {
-    logger.error("Could not select integrity protection algorithm");
+    logger.error("Could not select integrity protection algorithm (profile={})", to_string(policy.profile));
     return false;
   }
 
-  // Select preferred ciphering algorithm.
+  // Select preferred ciphering algorithm subject to the active defense cryptographic policy.
   bool ciph_algo_found = false;
   for (unsigned i = 0; i < nof_pref_algos; ++i) {
-    uint16_t algo_id = to_number(pref_ciph_list[i]);
+    const ciphering_algorithm algo    = pref_ciph_list[i];
+    const uint16_t            algo_id = to_number(algo);
+    if (!is_ciphering_allowed(algo, policy)) {
+      logger.warning("Ciphering algorithm NEA{} blocked by defense crypto policy (profile={})",
+                     algo_id,
+                     to_string(policy.profile));
+      continue;
+    }
     if (algo_id == 0) {
       ciph_algo_found       = true;
       sel_algos.cipher_algo = security::ciphering_algorithm::nea0;
@@ -51,7 +69,7 @@ bool security_context::select_algorithms(preferred_integrity_algorithms pref_int
     }
   }
   if (not ciph_algo_found) {
-    logger.error("Could not select ciphering algorithm");
+    logger.error("Could not select ciphering algorithm (profile={})", to_string(policy.profile));
     return false;
   }
   sel_algos.algos_selected = true;
@@ -61,31 +79,34 @@ bool security_context::select_algorithms(preferred_integrity_algorithms pref_int
 void security_context::generate_as_keys()
 {
   ocudu_sanity_check(sel_algos.algos_selected, "Tried to generate AS keys, but no algo is selected");
-  // Generate K_rrc_enc and K_rrc_int
+  // Generate K_rrc_enc and K_rrc_int.
   security::generate_k_rrc(as_keys.k_rrc_enc, as_keys.k_rrc_int, k, sel_algos.cipher_algo, sel_algos.integ_algo);
 
-  // Generate K_up_enc and K_up_int
+  // Generate K_up_enc and K_up_int.
   security::generate_k_up(as_keys.k_up_enc, as_keys.k_up_int, k, sel_algos.cipher_algo, sel_algos.integ_algo);
 
-  logger.info("K_gNB: {}", k);
-  logger.info("RRC Integrity Key: {}", as_keys.k_rrc_int);
-  logger.info("RRC Encryption Key: {}", as_keys.k_rrc_enc);
-  logger.info("UP Integrity Key: {}", as_keys.k_up_int);
-  logger.info("UP Encryption Key: {}", as_keys.k_up_enc);
+  // Never emit raw key bytes in INFO/WARNING logs (DEF-SEC-002).
+  logger.info("K_gNB: {}", format_redacted_key(k));
+  logger.info("RRC Integrity Key: {}", format_redacted_key(as_keys.k_rrc_int));
+  logger.info("RRC Encryption Key: {}", format_redacted_key(as_keys.k_rrc_enc));
+  logger.info("UP Integrity Key: {}", format_redacted_key(as_keys.k_up_int));
+  logger.info("UP Encryption Key: {}", format_redacted_key(as_keys.k_up_enc));
 }
 
 void security_context::horizontal_key_derivation(pci_t target_pci, unsigned target_ssb_arfcn)
 {
   logger.info("Regenerating KgNB with PCI={}, SSB-ARFCN={}", target_pci, target_ssb_arfcn);
-  logger.info("Old K_gNB: {}", k);
+  logger.info("Old K_gNB: {}", format_redacted_key(k));
 
-  // Generate K_NG-RAN*
+  // Generate K_NG-RAN*.
   sec_key k_ng_ran_star = {};
 
   generate_k_ng_ran_star(k_ng_ran_star, k, target_pci, target_ssb_arfcn);
 
-  // K_NG-RAN* becomes K_gNB
+  // Wipe old K_gNB before installing K_NG-RAN* and clear temporary buffer.
+  secure_zeroize(k);
   k = k_ng_ran_star;
+  secure_zeroize(k_ng_ran_star);
 
   generate_as_keys();
 }
@@ -251,6 +272,7 @@ void ocudu::security::generic_kdf(sec_key&                   key_out,
   s_it += sizeof(p1_len);
 
   sha256(key_in.data(), key_in.size(), s.data(), s.size(), key_out.data(), 0);
+  secure_zeroize(s.data(), s.size());
 }
 
 sec_128_key ocudu::security::truncate_key(const sec_key& key_in)

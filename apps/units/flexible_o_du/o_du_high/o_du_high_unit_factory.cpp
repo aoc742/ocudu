@@ -8,6 +8,7 @@
 #include "apps/helpers/metrics/metrics_helpers.h"
 #include "apps/services/metrics/metrics_channel.h"
 #include "du_high/commands/du_high_cmdline_commands.h"
+#include "apps/services/remote_control/emergency_zeroize_remote_command.h"
 #include "du_high/commands/du_high_remote_commands.h"
 #include "du_high/du_high_config_translators.h"
 #include "du_high/metrics/du_high_rlc_metrics.h"
@@ -232,6 +233,7 @@ static application_unit_commands create_application_unit_commands(
   commands.remote.push_back(std::make_unique<ssb_modify_remote_command>(configurator));
   commands.remote.push_back(std::make_unique<rrm_policy_ratio_remote_command>(configurator));
   commands.remote.push_back(std::make_unique<sib_update_remote_command>(configurator));
+  commands.remote.push_back(std::make_unique<emergency_zeroize_remote_command>());
 
   return commands;
 }

@@ -175,6 +175,18 @@ static void generate_config(ru_ofh_configuration&                            out
 
     // C-Plane PRACH FFT config.
     sector_cfg.c_plane_prach_fft_len = ofh_cell_cfg.cell.c_plane_prach_fft_len;
+
+    // L2 MACsec AES-256-GCM protection config.
+    sector_cfg.macsec_cfg.enabled            = ofh_cell_cfg.macsec_enabled;
+    sector_cfg.macsec_cfg.sci                = ofh_cell_cfg.macsec_sci;
+    sector_cfg.macsec_cfg.replay_window_size = ofh_cell_cfg.macsec_replay_window;
+    if (ofh_cell_cfg.macsec_enabled) {
+      auto sak_res = ether::parse_macsec_sak_hex(ofh_cell_cfg.macsec_sak_hex);
+      if (!sak_res.has_value()) {
+        report_error("Invalid OFH MACsec SAK for sector {}: {}\n", i, sak_res.error());
+      }
+      sector_cfg.macsec_cfg.sak = *sak_res;
+    }
   }
 
   if (!is_valid_ru_ofh_config(out_cfg)) {

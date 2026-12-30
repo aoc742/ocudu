@@ -19,10 +19,11 @@ public:
                            security_direction  direction_,
                            integrity_algorithm integ_algo_,
                            bool                allow_unprotected_);
-  ~integrity_engine_generic() = default;
+  ~integrity_engine_generic() override;
 
   security_status protect_integrity(byte_buffer& buf, uint32_t count) override;
   security_status verify_integrity(byte_buffer& buf, uint32_t count) override;
+  void            zeroize() noexcept override;
 
 private:
   sec_128_key         k_128_int;

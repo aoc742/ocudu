@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ciphering_engine_nea2.h"
+#include "ocudu/security/zeroize.h"
 
 using namespace ocudu;
 using namespace security;
@@ -14,6 +15,7 @@ ciphering_engine_nea2::ciphering_engine_nea2(sec_128_key        k_128_enc_,
                                              security_direction direction_) :
   bearer_id(bearer_id_), direction(direction_), k_128_enc(k_128_enc_), logger(ocudulog::fetch_basic_logger("SEC"))
 {
+  mbedtls_aes_init(&ctx);
   int ret = aes_setkey_enc(&ctx, k_128_enc.data(), 128);
   if (ret != 0) {
     ocudu_assertion_failure("Failure in aes_setkey_enc");
@@ -21,12 +23,24 @@ ciphering_engine_nea2::ciphering_engine_nea2(sec_128_key        k_128_enc_,
   }
 }
 
+ciphering_engine_nea2::~ciphering_engine_nea2()
+{
+  zeroize();
+}
+
+void ciphering_engine_nea2::zeroize() noexcept
+{
+  mbedtls_aes_free(&ctx);
+  secure_zeroize(&ctx, sizeof(ctx));
+  secure_zeroize(k_128_enc);
+}
+
 security_status ciphering_engine_nea2::apply_ciphering(byte_buffer& buf, size_t offset, uint32_t count)
 {
   byte_buffer_view msg{buf.begin() + offset, buf.end()};
 
   logger.debug("Applying ciphering. count={}", count);
-  logger.debug("K_enc: {}", k_128_enc);
+  logger.debug("K_enc: {}", format_redacted_key(k_128_enc));
   logger.debug(msg.begin(), msg.end(), "Ciphering input:");
 
   unsigned char stream_blk[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
@@ -46,9 +60,13 @@ security_status ciphering_engine_nea2::apply_ciphering(byte_buffer& buf, size_t 
     int ret =
         mbedtls_aes_crypt_ctr(&ctx, segment.size(), &nc_off, nonce_cnt, stream_blk, segment.data(), segment.data());
     if (ret != 0) {
+      secure_zeroize(stream_blk, sizeof(stream_blk));
+      secure_zeroize(nonce_cnt, sizeof(nonce_cnt));
       return security_status::ciphering_failure;
     }
   }
+  secure_zeroize(stream_blk, sizeof(stream_blk));
+  secure_zeroize(nonce_cnt, sizeof(nonce_cnt));
   logger.debug(msg.begin(), msg.end(), "Ciphering output:");
 
   return security_status::success;

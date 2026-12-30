@@ -6,9 +6,12 @@
 #pragma once
 
 #include "ocudu/security/ciphering_engine.h"
+#include "ocudu/security/emergency_zeroize.h"
 #include "ocudu/security/integrity_engine.h"
 #include "ocudu/security/security.h"
 #include "ocudu/security/security_engine.h"
+#include <atomic>
+#include <mutex>
 
 namespace ocudu::security {
 
@@ -20,14 +23,20 @@ public:
                        security_direction direction,
                        integrity_enabled  integrity_enabled,
                        ciphering_enabled  ciphering_enabled);
-  ~security_engine_impl() override = default;
+  ~security_engine_impl() override;
 
   security_status encrypt_and_protect_integrity(byte_buffer& buf, size_t offset, uint32_t count) override;
   security_status decrypt_and_verify_integrity(byte_buffer& buf, size_t offset, uint32_t count) override;
 
+  /// Deterministically wipes underlying ciphering and integrity engine key material and disables further operations.
+  void zeroize() noexcept;
+
 private:
+  mutable std::mutex                zeroize_mtx;
+  std::atomic<bool>                 is_zeroized{false};
   std::unique_ptr<integrity_engine> integ_eng;
   std::unique_ptr<ciphering_engine> cipher_eng;
+  scoped_zeroize_registration       zeroize_reg;
 
   ocudulog::basic_logger& logger;
 };

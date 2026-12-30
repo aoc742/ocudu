@@ -11,53 +11,74 @@ using namespace ocucp;
 ue_security_manager::ue_security_manager(const security_manager_config& cfg_) :
   cfg(cfg_), logger(ocudulog::fetch_basic_logger("CU-CP"))
 {
+  zeroize_reg = security::scoped_zeroize_registration(
+      security::emergency_zeroize_registry::instance(), "ue_security_manager", [this]() { zeroize(); });
+}
+
+ue_security_manager::~ue_security_manager()
+{
+  zeroize_reg.reset();
+  zeroize();
+}
+
+void ue_security_manager::zeroize() noexcept
+{
+  std::lock_guard<std::mutex> lock(sec_mtx);
+  sec_context.zeroize();
 }
 
 // up_ue_security_manager
 bool ue_security_manager::is_security_context_initialized() const
 {
+  std::lock_guard<std::mutex> lock(sec_mtx);
   return sec_context.sel_algos.algos_selected;
 }
 
 security::sec_as_config ue_security_manager::get_up_as_config() const
 {
+  std::lock_guard<std::mutex> lock(sec_mtx);
   return sec_context.get_as_config(security::sec_domain::up);
 }
 
 security::sec_128_as_config ue_security_manager::get_up_128_as_config() const
 {
+  std::lock_guard<std::mutex> lock(sec_mtx);
   return sec_context.get_128_as_config(security::sec_domain::up);
 }
 
 uint8_t ue_security_manager::get_ncc() const
 {
+  std::lock_guard<std::mutex> lock(sec_mtx);
   return sec_context.ncc;
 }
 
 // ngap_ue_security_manager
 bool ue_security_manager::init_security_context(const security::security_context& sec_ctxt)
 {
-  // Update the security context
+  std::lock_guard<std::mutex> lock(sec_mtx);
+
+  // Update the security context.
   sec_context = sec_ctxt;
 
-  // Select security algorithms
+  // Select security algorithms under the active defense cryptographic policy.
   logger.debug("Integrity protection algorithms preference list: {}", cfg.int_algo_pref_list);
   logger.debug("Ciphering algorithms preference list: {}", cfg.enc_algo_pref_list);
   logger.debug("Integrity protection algorithms supported list: {}", sec_context.supported_int_algos);
-  logger.debug("Ciphering algorithms preference list: {}", sec_context.supported_enc_algos);
-  if (not sec_context.select_algorithms(cfg.int_algo_pref_list, cfg.enc_algo_pref_list)) {
-    logger.error("Could not select security algorithm");
+  logger.debug("Ciphering algorithms supported list: {}", sec_context.supported_enc_algos);
+  if (not sec_context.select_algorithms(cfg.int_algo_pref_list, cfg.enc_algo_pref_list, cfg.crypto_policy)) {
+    logger.error("Could not select compliant security algorithm (profile={})",
+                 security::to_string(cfg.crypto_policy.profile));
+    sec_context.zeroize();
     return false;
   }
   logger.debug("Selected security algorithms integrity=NIA{} ciphering=NEA{}",
                sec_context.sel_algos.integ_algo,
                sec_context.sel_algos.cipher_algo);
 
-  // Generate K_rrc_enc and K_rrc_int
+  // Generate K_rrc_enc, K_rrc_int, K_up_enc, and K_up_int.
   sec_context.generate_as_keys();
 
-  // Set security state to partially enabled. It will be set to fully enabled when the UE confirms the security
-  // configuration.
+  // Set security state to partially enabled until the UE confirms via Security Mode Complete.
   sec_context.state = security::security_state::partially_enabled;
 
   return true;
@@ -75,14 +96,28 @@ bool ue_security_manager::init_handover_security_context(const security::securit
 bool ue_security_manager::init_retrieved_security_context(const security::security_context&                  sec_ctxt,
                                                           const std::optional<security::sec_selected_algos>& algos)
 {
+  std::lock_guard<std::mutex> lock(sec_mtx);
+
   sec_context = sec_ctxt;
 
-  // The UE keeps ciphering and integrity protecting with the algorithms it was given, so the ones the peer signalled
-  // are taken over. Without them, they are selected from the UE capabilities the peer reported.
+  // Validate peer-signalled algorithms against the active defense crypto policy to prevent Xn policy bypass.
   if (algos.has_value()) {
+    if (!algos->algos_selected ||
+        !security::is_integrity_allowed(algos->integ_algo, cfg.crypto_policy) ||
+        !security::is_ciphering_allowed(algos->cipher_algo, cfg.crypto_policy)) {
+      logger.error("Rejected retrieved security context algorithms integrity=NIA{} ciphering=NEA{} under defense "
+                   "crypto profile={}",
+                   algos->integ_algo,
+                   algos->cipher_algo,
+                   security::to_string(cfg.crypto_policy.profile));
+      sec_context.zeroize();
+      return false;
+    }
     sec_context.sel_algos = algos.value();
-  } else if (not sec_context.select_algorithms(cfg.int_algo_pref_list, cfg.enc_algo_pref_list)) {
-    logger.error("Could not select security algorithm for the retrieved security context");
+  } else if (not sec_context.select_algorithms(cfg.int_algo_pref_list, cfg.enc_algo_pref_list, cfg.crypto_policy)) {
+    logger.error("Could not select compliant security algorithm for the retrieved security context (profile={})",
+                 security::to_string(cfg.crypto_policy.profile));
+    sec_context.zeroize();
     return false;
   }
   logger.debug("Selected security algorithms integrity=NIA{} ciphering=NEA{}",
@@ -99,6 +134,7 @@ bool ue_security_manager::init_retrieved_security_context(const security::securi
 
 bool ue_security_manager::finalize_security_context()
 {
+  std::lock_guard<std::mutex> lock(sec_mtx);
   if (sec_context.state != security::security_state::partially_enabled) {
     logger.error("Attempted to finalize security context, but it is not in partially enabled state");
     return false;
@@ -110,6 +146,7 @@ bool ue_security_manager::finalize_security_context()
 
 bool ue_security_manager::is_security_enabled() const
 {
+  std::lock_guard<std::mutex> lock(sec_mtx);
   return sec_context.state == security::security_state::fully_enabled;
 }
 
@@ -117,38 +154,45 @@ bool ue_security_manager::is_security_enabled() const
 
 security::security_context ue_security_manager::get_security_context() const
 {
+  std::lock_guard<std::mutex> lock(sec_mtx);
   return sec_context;
 }
 
 security::security_context ue_security_manager::get_handover_security_context(pci_t    target_pci,
                                                                               unsigned target_ssb_arfcn) const
 {
-  security::security_context target_sec_context = sec_context;
+  std::lock_guard<std::mutex> lock(sec_mtx);
+  security::security_context  target_sec_context = sec_context;
   target_sec_context.horizontal_key_derivation(target_pci, target_ssb_arfcn);
   return target_sec_context;
 }
 
 security::sec_selected_algos ue_security_manager::get_security_algos() const
 {
+  std::lock_guard<std::mutex> lock(sec_mtx);
   return sec_context.sel_algos;
 }
 
 security::sec_as_config ue_security_manager::get_rrc_as_config() const
 {
+  std::lock_guard<std::mutex> lock(sec_mtx);
   return sec_context.get_as_config(security::sec_domain::rrc);
 }
 
 security::sec_128_as_config ue_security_manager::get_rrc_128_as_config() const
 {
+  std::lock_guard<std::mutex> lock(sec_mtx);
   return sec_context.get_128_as_config(security::sec_domain::rrc);
 }
 
 void ue_security_manager::update_security_context(const security::security_context& sec_ctxt)
 {
+  std::lock_guard<std::mutex> lock(sec_mtx);
   sec_context = sec_ctxt;
 }
 
 void ue_security_manager::perform_horizontal_key_derivation(pci_t target_pci, unsigned target_ssb_arfcn)
 {
+  std::lock_guard<std::mutex> lock(sec_mtx);
   sec_context.horizontal_key_derivation(target_pci, target_ssb_arfcn);
 }
