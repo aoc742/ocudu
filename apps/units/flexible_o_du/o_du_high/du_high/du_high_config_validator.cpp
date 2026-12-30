@@ -2761,6 +2761,37 @@ static bool validate_allowed_harq_mode_config(const du_high_unit_config& config)
   return true;
 }
 
+static bool validate_du_pnt_unit_config(const du_high_unit_pnt_config& config)
+{
+  if (config.local_oscillator != "csac" && config.local_oscillator != "ocxo" && config.local_oscillator != "tcxo") {
+    fmt::print("Invalid pnt.local_oscillator='{}'. Expected one of {{csac, ocxo, tcxo}}.\n", config.local_oscillator);
+    return false;
+  }
+  if (config.csac_drift_ppb < 0.0 || config.ocxo_drift_ppb < 0.0 || config.tcxo_drift_ppb < 0.0 ||
+      config.drift_aging_ppb_per_day < 0.0) {
+    fmt::print("Invalid pnt drift rate. Drift and aging parameters must be non-negative.\n");
+    return false;
+  }
+  if (config.phase_error_budget_ns <= 0.0) {
+    fmt::print("Invalid pnt.phase_error_budget_ns={}. Expected > 0.\n", config.phase_error_budget_ns);
+    return false;
+  }
+  if (config.max_phase_step_ns <= 0 || config.max_ota_phase_step_ns <= 0 || config.max_freq_slew_ppb_per_s <= 0.0) {
+    fmt::print("Invalid pnt anti-spoofing thresholds. Step and slew thresholds must be > 0.\n");
+    return false;
+  }
+  if (config.recovery_clean_samples == 0) {
+    fmt::print("Invalid pnt.recovery_clean_samples=0. Expected >= 1.\n");
+    return false;
+  }
+  if (config.guard_expand_threshold_ratio <= 0.0 || config.guard_expand_threshold_ratio > 1.0) {
+    fmt::print("Invalid pnt.guard_expand_threshold_ratio={}. Expected in (0.0, 1.0].\n",
+               config.guard_expand_threshold_ratio);
+    return false;
+  }
+  return true;
+}
+
 static bool validate_du_iab_unit_config(const du_high_unit_iab_config& config)
 {
   if (config.du_role != "access_du" && config.du_role != "donor_du" && config.du_role != "iab_du" &&
@@ -2929,6 +2960,10 @@ bool ocudu::validate_du_high_config(const du_high_unit_config& config)
   }
 
   if (!validate_ntn_satellite_refs(config.cells_cfg, config.ntn_satellites)) {
+    return false;
+  }
+
+  if (!validate_du_pnt_unit_config(config.pnt)) {
     return false;
   }
 

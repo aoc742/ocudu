@@ -7,6 +7,7 @@
 #include "apps/helpers/e2/e2_metric_connector_manager.h"
 #include "apps/helpers/metrics/metrics_helpers.h"
 #include "apps/services/metrics/metrics_channel.h"
+#include "du_high/commands/defense_pnt_remote_commands.h"
 #include "du_high/commands/du_high_cmdline_commands.h"
 #include "du_high/commands/du_high_remote_commands.h"
 #include "du_high/du_high_config_translators.h"
@@ -232,6 +233,11 @@ static application_unit_commands create_application_unit_commands(
   commands.remote.push_back(std::make_unique<ssb_modify_remote_command>(configurator));
   commands.remote.push_back(std::make_unique<rrm_policy_ratio_remote_command>(configurator));
   commands.remote.push_back(std::make_unique<sib_update_remote_command>(configurator));
+
+  if (auto* pnt_supervisor = o_du_hi.get_du_high().get_timing_sync_supervisor(); pnt_supervisor != nullptr) {
+    commands.remote.push_back(std::make_unique<pnt_status_remote_command>(*pnt_supervisor));
+    commands.remote.push_back(std::make_unique<pnt_source_override_remote_command>(*pnt_supervisor));
+  }
 
   return commands;
 }

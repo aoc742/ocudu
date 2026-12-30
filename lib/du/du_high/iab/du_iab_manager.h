@@ -13,9 +13,11 @@
 #include "ocudu/du/du_high/du_high_configuration.h"
 #include "ocudu/f1ap/common/f1ap_iab_types.h"
 #include "ocudu/ocudulog/logger.h"
+#include "ocudu/ran/defense/timing_sync_supervisor.h"
 #include "ocudu/scheduler/scheduler_iab_handler.h"
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -70,8 +72,17 @@ public:
   /// Registers the Radio Unit timing-sync actuator used to discipline lower_phy SFN0 fine offset.
   void set_ru_timing_sync_handler(iab_ru_timing_sync_handler* handler);
 
+  /// Registers the defense PNT timing supervisor gating OTA timing updates.
+  void set_timing_sync_supervisor(defense::timing_sync_supervisor* supervisor);
+
+  /// Returns the registered defense PNT timing supervisor, or nullptr when unset.
+  defense::timing_sync_supervisor* get_timing_sync_supervisor() const noexcept;
+
   /// Applies a TIMING_SYNC payload, clamping to ±1 subframe, slew-rate limiting, and updating RU SFN0 offset.
   void apply_timing_sync(const iab_ipc_timing_sync_t& sync);
+
+  /// Applies a TIMING_SYNC payload evaluated at an explicit monotonic timestamp.
+  void apply_timing_sync(const iab_ipc_timing_sync_t& sync, std::chrono::steady_clock::time_point now);
 
   int64_t get_current_sfn0_offset_samples() const noexcept
   {
@@ -194,6 +205,7 @@ private:
   hsna_update_handler_t                   hsna_update_handler;
   timing_sync_handler_t                   timing_sync_handler;
   iab_ru_timing_sync_handler*             ru_timing_sync_handler = nullptr;
+  defense::timing_sync_supervisor*        pnt_supervisor         = nullptr;
   std::atomic<int64_t>                    current_sfn0_offset_samples{0};
   tnl_ip_migration_handler_t              tnl_ip_migration_handler;
   scg_leg_handler_t                       scg_leg_handler;

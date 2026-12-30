@@ -35,4 +35,5 @@ target_link_libraries(ocudu_du_manager
         ocudu_du_iab
         ocudu_f1u_du
         ocudu_gtpu
-        ocudu_ntn_lib)
+        ocudu_ntn_lib
+        ocudu_ran)

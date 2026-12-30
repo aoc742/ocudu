@@ -108,7 +108,8 @@ du_high_impl::du_high_impl(const du_high_configuration& config_, const du_high_d
                          cfg.ran.cells,
                          cfg.ran.srbs,
                          cfg.ran.qos,
-                         cfg.ran.iab},
+                         cfg.ran.iab,
+                         cfg.ran.pnt},
                         {timers,
                          dependencies.exec_mapper->du_control_executor(),
                          dependencies.exec_mapper->ue_mapper(),
@@ -222,4 +223,9 @@ mac_subframe_time_mapper& du_high_impl::get_subframe_time_mapper()
 ocudu_ntn::ntn_configuration_manager* du_high_impl::get_ntn_configuration_manager()
 {
   return du_mng->get_ntn_configuration_manager();
+}
+
+defense::timing_sync_supervisor* du_high_impl::get_timing_sync_supervisor()
+{
+  return du_mng->get_timing_sync_supervisor();
 }

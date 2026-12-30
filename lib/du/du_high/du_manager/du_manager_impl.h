@@ -17,6 +17,7 @@
 #include "ocudu/du/du_high/du_manager/du_manager_mem_resources.h"
 #include "ocudu/du/du_high/du_manager/du_manager_params.h"
 #include "ocudu/ntn/ntn_configuration_manager.h"
+#include "ocudu/ran/defense/timing_sync_supervisor.h"
 #include "ocudu/rlc/rlc_window_seg_pool_factory.h"
 #include <unordered_set>
 
@@ -91,6 +92,8 @@ public:
 
   ocudu_ntn::ntn_configuration_manager* get_ntn_configuration_manager() override { return ntn_config_manager.get(); }
 
+  defense::timing_sync_supervisor* get_timing_sync_supervisor() override { return timing_supervisor.get(); }
+
   async_task<f1ap_iab_tnl_address_response>
   handle_iab_tnl_address_allocation(const f1ap_iab_tnl_address_request& request) override;
 
@@ -134,6 +137,7 @@ private:
   du_ran_resource_manager_impl                 cell_res_alloc;
   du_manager_metrics_aggregator_impl           metrics;
   du_ue_manager                                ue_mng;
+  std::unique_ptr<defense::timing_sync_supervisor> timing_supervisor;
   std::unique_ptr<du_iab_manager>              iab_mng;
   std::unique_ptr<f1ap_du_positioning_handler> positioning_handler;
   du_proc_context_view                         proc_ctxt;

@@ -1281,6 +1281,29 @@ static YAML::Node build_du_high_iab_section(const du_high_unit_iab_config& confi
   return node;
 }
 
+static YAML::Node build_du_high_pnt_section(const du_high_unit_pnt_config& config)
+{
+  YAML::Node node;
+  node["local_oscillator"]             = config.local_oscillator;
+  node["csac_available"]               = config.csac_available;
+  node["csac_drift_ppb"]               = config.csac_drift_ppb;
+  node["ocxo_drift_ppb"]               = config.ocxo_drift_ppb;
+  node["tcxo_drift_ppb"]               = config.tcxo_drift_ppb;
+  node["drift_aging_ppb_per_day"]      = config.drift_aging_ppb_per_day;
+  node["phase_error_budget_ns"]        = config.phase_error_budget_ns;
+  node["ota_residual_uncertainty_ns"]  = config.ota_residual_uncertainty_ns;
+  node["max_phase_step_ns"]            = config.max_phase_step_ns;
+  node["max_freq_slew_ppb_per_s"]      = config.max_freq_slew_ppb_per_s;
+  node["max_ota_phase_step_ns"]        = config.max_ota_phase_step_ns;
+  node["spoof_quarantine_ms"]          = config.spoof_quarantine_ms;
+  node["recovery_clean_samples"]       = config.recovery_clean_samples;
+  node["gnss_sample_timeout_ms"]       = config.gnss_sample_timeout_ms;
+  node["ota_sample_timeout_ms"]        = config.ota_sample_timeout_ms;
+  node["guard_expand_threshold_ratio"] = config.guard_expand_threshold_ratio;
+  node["blank_rf_on_budget_exceeded"]  = config.blank_rf_on_budget_exceeded;
+  return node;
+}
+
 void ocudu::fill_du_high_config_in_yaml_schema(YAML::Node& node, const du_high_parsed_config& parsed_cfg)
 {
   const du_high_unit_config& config = parsed_cfg.config;
@@ -1310,4 +1333,5 @@ void ocudu::fill_du_high_config_in_yaml_schema(YAML::Node& node, const du_high_p
   build_du_high_srb_section(node, config.srb_cfg);
   fill_ntn_satellites_in_yaml_schema(node, config.ntn_satellites);
   node["iab"] = build_du_high_iab_section(config.iab);
+  node["pnt"] = build_du_high_pnt_section(config.pnt);
 }

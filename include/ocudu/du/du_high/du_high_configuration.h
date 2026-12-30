@@ -19,6 +19,7 @@
 #include "ocudu/ntn/ntn_configuration_manager_config.h"
 #include "ocudu/pcap/dlt_pcap.h"
 #include "ocudu/pcap/rlc_pcap.h"
+#include "ocudu/ran/defense/timing_sync_supervisor.h"
 #include "ocudu/ran/gnb_du_id.h"
 #include "ocudu/rlc/rlc_metrics.h"
 #include "ocudu/rlc/rlc_resource_defaults.h"
@@ -108,8 +109,9 @@ struct du_high_ran_config {
   std::map<srb_id_t, du_srb_config>  srbs;
   std::map<five_qi_t, du_qos_config> qos;
   mac_expert_config                  mac_cfg;
-  scheduler_expert_config            sched_cfg;
-  du_iab_config                      iab;
+  scheduler_expert_config                sched_cfg;
+  du_iab_config                          iab;
+  defense::timing_sync_supervisor_config pnt;
 };
 
 /// Configuration passed to DU-High.

@@ -46,6 +46,8 @@ public:
 
   ocudu_ntn::ntn_configuration_manager* get_ntn_configuration_manager() override;
 
+  defense::timing_sync_supervisor* get_timing_sync_supervisor() override;
+
 private:
   class layer_connector;
 

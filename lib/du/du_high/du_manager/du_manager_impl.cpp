@@ -59,6 +59,7 @@ du_manager_impl::du_manager_impl(const du_manager_params& params_) :
   cell_res_alloc(params.ran.cells, params.mac.sched_cfg, params.ran.srbs, params.ran.qos, params.test_cfg),
   metrics(params.metrics, params.services.du_mng_exec, params.services.timers, params.f1ap.metrics),
   ue_mng(params, mem_resources, cell_res_alloc, cell_mng, metrics.get_proc_collector()),
+  timing_supervisor(std::make_unique<defense::timing_sync_supervisor>(params.ran.pnt, &logger)),
   iab_mng(params.ran.iab.role != du_iab_role::access_du
               ? std::make_unique<du_iab_manager>(
                     params.ran.iab,
@@ -76,6 +77,7 @@ du_manager_impl::du_manager_impl(const du_manager_params& params_) :
 {
   if (iab_mng != nullptr) {
     iab_mng->set_ru_timing_sync_handler(params.iab_timing_sync_handler);
+    iab_mng->set_timing_sync_supervisor(timing_supervisor.get());
     iab_mng->set_hsna_update_handler([this](const sched_cell_iab_hsna_update& upd) {
       handle_iab_hsna_scheduler_update(upd);
     });

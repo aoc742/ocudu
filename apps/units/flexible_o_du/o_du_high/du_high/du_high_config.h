@@ -1829,6 +1829,44 @@ struct du_high_unit_iab_config {
   std::vector<std::string> inter_du_bap_peers;
 };
 
+/// Defense GNSS-denied PNT timing holdover and anti-spoofing configuration.
+struct du_high_unit_pnt_config {
+  /// Local holdover oscillator class: {"csac", "ocxo", "tcxo"}.
+  std::string local_oscillator = "csac";
+  /// Indicates whether a CSAC or disciplined holdover oscillator is present.
+  bool csac_available = true;
+  /// CSAC oscillator drift rate in ppb (ns/s).
+  double csac_drift_ppb = 0.05;
+  /// OCXO oscillator drift rate in ppb (ns/s).
+  double ocxo_drift_ppb = 5.0;
+  /// TCXO freerun oscillator drift rate in ppb (ns/s).
+  double tcxo_drift_ppb = 50.0;
+  /// Linear oscillator aging rate in ppb per day.
+  double drift_aging_ppb_per_day = 0.0;
+  /// Cumulative TDD phase error budget in nanoseconds (TS 38.104 Section 6.5.3 default 1500 ns).
+  double phase_error_budget_ns = 1500.0;
+  /// Residual phase uncertainty in nanoseconds while synchronized over OTA IAB.
+  double ota_residual_uncertainty_ns = 250.0;
+  /// Maximum accepted GNSS/PTP phase step jump in nanoseconds before spoofing quarantine.
+  int64_t max_phase_step_ns = 500;
+  /// Maximum accepted GNSS/PTP frequency-offset slew rate in ppb/s before spoofing quarantine.
+  double max_freq_slew_ppb_per_s = 50.0;
+  /// Maximum accepted OTA IAB single-sample phase step jump in nanoseconds.
+  int64_t max_ota_phase_step_ns = 500;
+  /// Quarantine duration in milliseconds after GNSS/PTP spoofing detection.
+  uint32_t spoof_quarantine_ms = 60000;
+  /// Number of consecutive clean GNSS/PTP samples required after quarantine expiry to re-lock.
+  uint32_t recovery_clean_samples = 5;
+  /// GNSS/PTP sample timeout in milliseconds before declaring reference loss.
+  uint32_t gnss_sample_timeout_ms = 5000;
+  /// OTA IAB sample timeout in milliseconds before declaring OTA sync stale.
+  uint32_t ota_sample_timeout_ms = 5000;
+  /// Fraction of phase_error_budget_ns that triggers degraded mode and TDD guard expansion.
+  double guard_expand_threshold_ratio = 0.70;
+  /// Engages RF blanking in fault_blanked state when cumulative phase error exceeds budget.
+  bool blank_rf_on_budget_exceeded = true;
+};
+
 /// DU high configuration.
 struct du_high_unit_config {
   bool warn_on_drop = false;
@@ -1838,6 +1876,8 @@ struct du_high_unit_config {
   gnb_du_id_t gnb_du_id = gnb_du_id_t::min;
   /// DU-level IAB / Mobile-IAB configuration.
   du_high_unit_iab_config iab;
+  /// Defense PNT timing holdover and anti-spoofing configuration.
+  du_high_unit_pnt_config pnt;
   /// PCAPs.
   du_high_unit_pcap_config pcaps;
   /// Metrics.

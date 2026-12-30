@@ -47,8 +47,9 @@ struct du_manager_params {
     uint8_t                            rrc_version;
     std::vector<du_cell_config>        cells;
     std::map<srb_id_t, du_srb_config>  srbs;
-    std::map<five_qi_t, du_qos_config> qos;
-    du_iab_config                      iab;
+    std::map<five_qi_t, du_qos_config>     qos;
+    du_iab_config                          iab;
+    defense::timing_sync_supervisor_config pnt = {};
   };
 
   struct service_params {
