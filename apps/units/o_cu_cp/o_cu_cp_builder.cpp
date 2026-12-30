@@ -11,6 +11,7 @@
 #include "apps/units/o_cu_cp/cu_cp/metrics/cu_cp_metrics_producer.h"
 #include "apps/services/remote_control/emergency_zeroize_remote_command.h"
 #include "cu_cp/commands/cu_cp_remote_commands.h"
+#include "cu_cp/commands/mobile_revocation_remote_commands.h"
 #include "cu_cp/cu_cp_cmdline_commands.h"
 #include "cu_cp/cu_cp_config_translators.h"
 #include "e2/o_cu_cp_e2_config_translators.h"
@@ -233,6 +234,8 @@ o_cu_cp_unit ocudu::build_o_cu_cp(const o_cu_cp_unit_config& unit_cfg, const o_c
       ocucp.unit->get_cu_cp().get_command_handler(),
       std::chrono::milliseconds{cucp_unit_cfg.mobility_config.cho_timeout_ms}));
   ocucp.commands.remote.push_back(std::make_unique<emergency_zeroize_remote_command>());
+  ocucp.commands.remote.push_back(std::make_unique<revoke_node_remote_command>());
+  ocucp.commands.remote.push_back(std::make_unique<revocation_list_remote_command>());
 
   return ocucp;
 }

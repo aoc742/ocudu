@@ -14,6 +14,7 @@
 #include "du_high/commands/du_high_cmdline_commands.h"
 #include "apps/services/remote_control/emergency_zeroize_remote_command.h"
 #include "du_high/commands/du_high_remote_commands.h"
+#include "du_high/commands/mobile_ooda_remote_commands.h"
 #include "du_high/du_high_config_translators.h"
 #include "du_high/metrics/du_high_rlc_metrics.h"
 #include "du_high/metrics/du_high_rlc_metrics_consumers.h"
@@ -257,6 +258,10 @@ static application_unit_commands create_application_unit_commands(
   }
 
   commands.remote.push_back(std::make_unique<uac_barring_remote_command>(configurator));
+  register_mobile_ooda_and_sidelink_commands(o_du_hi.get_du_high().get_antijam_controller(),
+                                             o_du_hi.get_du_high().get_timing_sync_supervisor(),
+                                             o_du_hi.get_du_high().get_emcon_handler(),
+                                             commands.remote);
 
   return commands;
 }

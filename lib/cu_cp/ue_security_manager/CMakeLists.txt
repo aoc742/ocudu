@@ -9,5 +9,6 @@ set(SOURCES
 )
 
 add_library(ocudu_ue_security_manager STATIC ${SOURCES})
+target_link_libraries(ocudu_ue_security_manager PUBLIC ocudu_security)
 
 include_directories(${CMAKE_CURRENT_SOURCE_DIR})

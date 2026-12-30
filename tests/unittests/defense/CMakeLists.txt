@@ -24,3 +24,15 @@ target_link_libraries(defense_emcon_lpi_test
         gtest
         ocudu_gtest_main)
 gtest_discover_tests(defense_emcon_lpi_test)
+
+add_executable(mobile_ooda_sidelink_test mobile_ooda_sidelink_test.cpp)
+target_include_directories(mobile_ooda_sidelink_test PRIVATE ${CMAKE_SOURCE_DIR})
+target_link_libraries(mobile_ooda_sidelink_test
+        ocudu_du_high_unit_helpers
+        ocudu_sched
+        ocudu_ran
+        ocudu_app_services
+        ocudulog
+        gtest
+        ocudu_gtest_main)
+gtest_discover_tests(mobile_ooda_sidelink_test)
