@@ -55,6 +55,7 @@ add_library(ocudu_ran
         qos/five_qi_qos_mapping.cpp
         uci/uci_part2_size_calculator.cpp
         band_helper.cpp
+        tactical_bands.cpp
         sch/tbs_calculator.cpp
         resource_allocation/resource_allocation_frequency.cpp
         resource_allocation/vrb_to_prb.cpp

@@ -1896,6 +1896,8 @@ struct du_high_unit_config {
   std::vector<du_high_unit_cell_config> cells_cfg = {{}};
   /// User-defined non-standard NR frequency bands.
   std::vector<du_high_unit_custom_band_config> custom_freq_bands;
+  /// Pre-validated tactical/NATO/DoD spectrum band presets (e.g., "nato_band_iv", "dod_s_band").
+  std::vector<std::string> tactical_band_presets;
   /// QoS configuration.
   std::vector<du_high_unit_qos_config> qos_cfg;
   /// DU high expert execution settings.
