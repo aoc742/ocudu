@@ -1,0 +1,66 @@
+# OCUDU Defense Reference Configuration: Expeditionary Tactical EW/ISR DU
+# Satisfies: DEF-SPEC-001, DEF-DDIL-004, DEF-PNT-001..004, DEF-EW-001..004, DEF-AJ-001..004, DEF-SEC-004, DEF-OAM-001
+
+gnb_id: 411
+gnb_id_bit_length: 22
+gnb_du_id: 0
+
+# One-line NATO Band IV (4400-5000 MHz TDD, band 504) & DoD S-band (2200-2400 MHz TDD, band 502)
+tactical_band_presets:
+  - nato_band_iv
+  - dod_s_band
+
+f1ap:
+  cu_cp_addr: 10.53.1.10
+  bind_addr: 10.53.1.12
+
+f1u:
+  socket:
+    - bind_addr: 10.53.2.12
+      udp:
+        dscp: 46                        # DEF-SEC-004: EF DSCP preservation
+        csfc_mtu_clamp_bytes: 1280      # DEF-SEC-004: stay under outer CSfC IPsec/GRE MTU
+
+ru_sdr:
+  device_driver: zmq
+  device_args: tx_port=tcp://10.53.1.12:4556,rx_port=tcp://10.53.1.15:4656,base_srate=23.04e6
+  srate: 23.04
+  tx_gain: 0
+  rx_gain: 0
+
+cell_cfg:
+  dl_arfcn: 707000                      # 4605.00 MHz in NATO Band IV (band 504)
+  band: 504
+  channel_bandwidth_MHz: 20
+  common_scs: 30
+  plmn: "00101"
+  tac: 7
+  pci: 1
+  tdd_ul_dl_cfg:
+    preset: isr_ul_heavy_5ms            # DEF-DDIL-004: 2 DL + 1 S + 7 UL (72.9% UL duty cycle for ISR video)
+
+pnt:
+  local_oscillator: csac                # DEF-PNT-001: CSAC 0.05 ppb holdove
+  csac_available: true
+  phase_error_budget_ns: 1500.0         # 3GPP TS 38.104 Section 6.5.3 TDD +/-1.5 us budget
+  max_phase_step_ns: 500                # DEF-PNT-002: GNSS spoofing step-jump guard
+  max_freq_slew_ppb_per_s: 50.0         # DEF-PNT-002: GNSS meaconing slew guard
+  spoof_quarantine_ms: 60000
+  recovery_clean_samples: 5
+  guard_expand_threshold_ratio: 0.70    # DEF-PNT-003: warn & expand guard at 70% budget
+  blank_rf_on_budget_exceeded: true     # DEF-PNT-003: RF blank above 100% budget
+
+remote_control:
+  enabled: true
+  bind_addr: 127.0.0.1
+  port: 8001
+  auth_enabled: true                    # DEF-OAM-001: hardened OAM for emcon/lpi/antijam/pnt/uac/zeroize
+  max_timestamp_skew_ms: 30000
+  max_commands_per_second: 25
+  fail_closed_unmapped: true
+  audit_log_enabled: true
+  role_tokens:
+    - "tak-monitor:viewer:REPLACE_WITH_PROVISIONED_VIEWER_TOKEN"
+  role_hmac_secrets:
+    - "ew-officer:operator:REPLACE_WITH_PROVISIONED_OPERATOR_SECRET"
+    - "sec-admin:admin:REPLACE_WITH_PROVISIONED_ADMIN_SECRET"

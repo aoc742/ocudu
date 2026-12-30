@@ -67,8 +67,8 @@ cell_scheduler::cell_scheduler(const scheduler_expert_config&                  s
          event_logger,
          *cell_tracer,
          logger),
-  emcon_ctrl(emcon_ctrl_),
-  antijam_ctrl(cell_cfg)
+  antijam_ctrl(cell_cfg),
+  emcon_ctrl(emcon_ctrl_)
 {
   // The event manager consumes the UCI timeouts detected by the UCI indication handler.
   uci_timeout_fwd.connect(ev_mng);

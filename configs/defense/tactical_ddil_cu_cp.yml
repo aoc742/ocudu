@@ -1,0 +1,70 @@
+# OCUDU Defense Reference Configuration: Expeditionary Tactical DDIL CU-CP (SATCOM + IOPS + ARP Preemption)
+# Satisfies: DEF-SEC-001, DEF-SEC-002, DEF-DDIL-001, DEF-DDIL-002, DEF-DDIL-003, DEF-OAM-001
+
+gnb_id: 411
+gnb_id_bit_length: 22
+
+cu_cp:
+  max_nof_drbs_per_ue: 8
+
+  amf:
+    addr: 10.53.1.2
+    port: 38412
+    bind_addr: 10.53.1.10
+    supported_tracking_areas:
+      - tac: 7
+        plmn_list:
+          - plmn: "00101"
+            tai_slice_support_list:
+              - sst: 1
+                sd: 66051
+
+  # Co-located tactical micro-core / IOPS backup AMF for automatic N2 failove
+  extra_amfs:
+    - addr: 10.53.1.4
+      port: 38412
+      bind_addr: 10.53.1.10
+      supported_tracking_areas:
+        - tac: 7
+          plmn_list:
+            - plmn: "00101"
+              tai_slice_support_list:
+                - sst: 1
+                  sd: 66051
+
+  e1ap:
+    bind_addr: 10.53.1.10
+
+  f1ap:
+    bind_addr: 10.53.1.10
+
+  security:
+    crypto_profile: fips_140_3
+    redact_keys_in_logs: true
+    integrity: required
+    confidentiality: required
+    nea_pref_list: nea2
+    nia_pref_list: nia2
+
+  ddil:
+    amf_holdover_enabled: true          # DEF-DDIL-001: keep active PDU sessions alive on N2 drop
+    amf_holdover_timeout_ms: 120000     # 2-minute autonomous edge holdover window
+    preserve_active_sessions_on_amf_loss: true
+    bar_new_registrations_during_holdover: true
+    failover_to_backup_amf: true
+    transport_profile: geo_satcom       # DEF-DDIL-002: GEO SATCOM 600+ ms RTT SCTP/RAN timer scaling
+    arp_preemption_enabled: true        # DEF-DDIL-003: Mission Priority ARP bearer preemption
+    max_total_drbs_per_cell: 64
+
+remote_control:
+  enabled: true
+  bind_addr: 127.0.0.1
+  port: 8000
+  auth_enabled: true
+  max_timestamp_skew_ms: 30000
+  max_commands_per_second: 20
+  fail_closed_unmapped: true
+  audit_log_enabled: true
+  role_hmac_secrets:
+    - "tactical-ops:operator:REPLACE_WITH_PROVISIONED_OPERATOR_SECRET"
+    - "tactical-admin:admin:REPLACE_WITH_PROVISIONED_ADMIN_SECRET"

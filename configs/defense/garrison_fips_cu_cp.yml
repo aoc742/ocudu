@@ -1,0 +1,50 @@
+# OCUDU Defense Reference Configuration: Garrison / Base Private 5G CU-CP (CNSA 2.0 / FIPS 140-3)
+# Satisfies: DEF-SEC-001, DEF-SEC-002, DEF-SEC-004, DEF-OAM-001
+
+gnb_id: 411
+gnb_id_bit_length: 22
+
+cu_cp:
+  inactivity_timer: 7200
+
+  amf:
+    addr: 10.53.1.2
+    port: 38412
+    bind_addr: 10.53.1.10
+    supported_tracking_areas:
+      - tac: 7
+        plmn_list:
+          - plmn: "00101"
+            tai_slice_support_list:
+              - sst: 1
+                sd: 66051
+
+  e1ap:
+    bind_addr: 10.53.1.10
+
+  f1ap:
+    bind_addr: 10.53.1.10
+
+  security:
+    crypto_profile: cnsa_2_0            # Enforces AES-only (NEA2/NIA2); blocks ZUC, SNOW3G, NEA0/NIA0
+    redact_keys_in_logs: true           # Mandatory key log redaction (DEF-SEC-002)
+    integrity: required                 # Mandatory DRB user-plane integrity
+    confidentiality: required           # Mandatory DRB user-plane confidentiality
+    nea_pref_list: nea2
+    nia_pref_list: nia2
+
+remote_control:
+  enabled: true
+  bind_addr: 127.0.0.1
+  port: 8000
+  auth_enabled: true                    # DEF-OAM-001: fail-closed auth + RBAC + SIEM audit
+  default_role: viewer
+  max_timestamp_skew_ms: 30000
+  max_commands_per_second: 20
+  fail_closed_unmapped: true
+  audit_log_enabled: true
+  role_tokens:
+    - "tak-monitor:viewer:REPLACE_WITH_PROVISIONED_VIEWER_TOKEN"
+  role_hmac_secrets:
+    - "noc-operator:operator:REPLACE_WITH_PROVISIONED_OPERATOR_SECRET"
+    - "sec-admin:admin:REPLACE_WITH_PROVISIONED_ADMIN_SECRET"
