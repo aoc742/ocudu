@@ -6,6 +6,8 @@
 #pragma once
 
 #include "ocudu/cu_cp/security_manager_config.h"
+#include "ocudu/security/emergency_zeroize.h"
+#include <mutex>
 
 namespace ocudu::ocucp {
 
@@ -14,7 +16,13 @@ class ue_security_manager
 {
 public:
   ue_security_manager(const security_manager_config& cfg_);
-  ~ue_security_manager() = default;
+  ~ue_security_manager();
+
+  ue_security_manager(const ue_security_manager&)            = delete;
+  ue_security_manager& operator=(const ue_security_manager&) = delete;
+
+  /// Deterministically wipes the UE security context key material and resets security state.
+  void zeroize() noexcept;
 
   // up_ue_security_manager
   [[nodiscard]] bool                        is_security_context_initialized() const;
@@ -66,8 +74,10 @@ public:
   void perform_horizontal_key_derivation(pci_t target_pci, unsigned target_ssb_arfcn);
 
 private:
-  security_manager_config    cfg;
-  security::security_context sec_context;
+  security_manager_config               cfg;
+  mutable std::mutex                    sec_mtx;
+  security::security_context            sec_context;
+  security::scoped_zeroize_registration zeroize_reg;
 
   ocudulog::basic_logger& logger;
 };

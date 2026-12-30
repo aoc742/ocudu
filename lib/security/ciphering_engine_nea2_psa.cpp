@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ciphering_engine_nea2_psa.h"
+#include "ocudu/security/zeroize.h"
 
 using namespace ocudu;
 using namespace security;
@@ -26,12 +27,34 @@ ciphering_engine_nea2_psa::ciphering_engine_nea2_psa(sec_128_key        k_128_en
   }
 }
 
+ciphering_engine_nea2_psa::~ciphering_engine_nea2_psa()
+{
+  zeroize();
+}
+
+void ciphering_engine_nea2_psa::zeroize() noexcept
+{
+  if (ctx.cmac_key_id != 0) {
+    psa_destroy_key(ctx.cmac_key_id);
+    ctx.cmac_key_id = 0;
+  }
+  if (ctx.ecb_key_id != 0) {
+    psa_destroy_key(ctx.ecb_key_id);
+    ctx.ecb_key_id = 0;
+  }
+  if (ctx.ctr_key_id != 0) {
+    psa_destroy_key(ctx.ctr_key_id);
+    ctx.ctr_key_id = 0;
+  }
+  secure_zeroize(k_128_enc);
+}
+
 security_status ciphering_engine_nea2_psa::apply_ciphering(byte_buffer& buf, size_t offset, uint32_t count)
 {
   byte_buffer_view msg{buf.begin() + offset, buf.end()};
 
   logger.debug("Applying ciphering. count={}", count);
-  logger.debug("K_enc: {}", k_128_enc);
+  logger.debug("K_enc: {}", format_redacted_key(k_128_enc));
   logger.debug(msg.begin(), msg.end(), "Ciphering input:");
 
   unsigned char nonce_cnt[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};

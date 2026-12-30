@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ru_ofh_config_validator.h"
+#include "ocudu/ofh/ethernet/macsec_config.h"
 #include "ocudu/adt/format.h"
 #include "ocudu/ofh/compression/compression_params.h"
 #include "ocudu/ofh/compression/compression_validator.h"
@@ -226,6 +227,26 @@ static bool validate_ru_ofh_unit_config(span<const ru_ofh_unit_cell_config>     
 
     if (!validate_scaling_params(ofh_cell.cell.iq_scaling_config)) {
       return false;
+    }
+
+    if (ofh_cell.macsec_enabled) {
+      auto sak_res = ether::parse_macsec_sak_hex(ofh_cell.macsec_sak_hex);
+      if (!sak_res.has_value()) {
+        fmt::print("Invalid RU OFH MACsec SAK for cell: {}\n", sak_res.error());
+        return false;
+      }
+      if (ofh_cell.macsec_replay_window == 0 || ofh_cell.macsec_replay_window > ether::MACSEC_MAX_REPLAY_WINDOW) {
+        fmt::print("Invalid RU OFH MACsec replay window={}: expected range [1, {}]\n",
+                   ofh_cell.macsec_replay_window,
+                   ether::MACSEC_MAX_REPLAY_WINDOW);
+        return false;
+      }
+      if (ofh_cell.mtu_size.value() <= ether::MACSEC_OVERHEAD_BYTES + 64u) {
+        fmt::print("RU OFH MTU={} is too small for MACsec overhead ({} bytes)\n",
+                   ofh_cell.mtu_size.value(),
+                   ether::MACSEC_OVERHEAD_BYTES);
+        return false;
+      }
     }
   }
 

@@ -136,6 +136,7 @@ cu_cp_impl::cu_cp_impl(const cu_cp_configuration& config_, const cu_cp_dependenc
                            .max_nof_drbs_per_ue = cfg.admission.max_nof_drbs_per_ue,
                            .int_algo_pref_list  = cfg.security.int_algo_pref_list,
                            .enc_algo_pref_list  = cfg.security.enc_algo_pref_list,
+                           .crypto_policy       = cfg.security.crypto_policy,
                            .enable_rrc_metrics  = cfg.metrics.layers_cfg.enable_rrc_metrics,
                            .ue                  = cfg.ue},
          ue_manager_dependencies{.timers         = dependencies.timers,

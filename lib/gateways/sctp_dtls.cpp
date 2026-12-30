@@ -41,6 +41,14 @@ openssl_dtls_context::~openssl_dtls_context()
 
 bool openssl_dtls_context::init(int socket)
 {
+  // Validate DTLS policy before creating OpenSSL state.
+  if (auto policy_res = security::validate_dtls_config(cfg); !policy_res.has_value()) {
+    logger.error("DTLS configuration rejected by defense crypto policy. session={} cause={}",
+                 cfg.session_id,
+                 policy_res.error());
+    return false;
+  }
+
   // Create SSL context. We will decide later if a particular SSL
   // session will act as server or client.
   ssl_ctx = SSL_CTX_new(DTLS_method());
@@ -49,6 +57,39 @@ bool openssl_dtls_context::init(int socket)
                  cfg.session_id,
                  openssl_error{ERR_get_error()});
     return false;
+  }
+
+  // Enforce minimum DTLS 1.2 protocol version (RFC 6347 / NIST SP 800-52 Rev. 2).
+  int min_proto = DTLS1_2_VERSION;
+  if (cfg.min_version == dtls_protocol_version::dtls_1_0 &&
+      cfg.crypto_profile == security::defense_crypto_profile::standard) {
+    min_proto = DTLS1_VERSION;
+  }
+  if (!SSL_CTX_set_min_proto_version(ssl_ctx, min_proto)) {
+    logger.error("Could not initialize DTLS context. Cause: failure to set minimum DTLS version. session={} err={}",
+                 cfg.session_id,
+                 openssl_error{ERR_get_error()});
+    return false;
+  }
+
+  // Enforce FIPS 140-3 / CNSA 2.0 cipher suite allowlist and ECDH curves when configured.
+  if (!cfg.cipher_list.empty()) {
+    if (!SSL_CTX_set_cipher_list(ssl_ctx, cfg.cipher_list.c_str())) {
+      logger.error("Could not initialize DTLS context. Cause: invalid cipher list '{}'. session={} err={}",
+                   cfg.cipher_list,
+                   cfg.session_id,
+                   openssl_error{ERR_get_error()});
+      return false;
+    }
+  }
+  if (!cfg.ecdh_curves.empty()) {
+    if (!SSL_CTX_set1_groups_list(ssl_ctx, cfg.ecdh_curves.c_str())) {
+      logger.error("Could not initialize DTLS context. Cause: invalid ECDH curve list '{}'. session={} err={}",
+                   cfg.ecdh_curves,
+                   cfg.session_id,
+                   openssl_error{ERR_get_error()});
+      return false;
+    }
   }
 
   // Set session ID of DTLS context.
@@ -95,8 +136,11 @@ bool openssl_dtls_context::init(int socket)
     return false;
   }
 
-  // Set verify callback.
+  // Set verify callback and certificate chain depth limit.
   SSL_CTX_set_verify(ssl_ctx, SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nullptr);
+  if (cfg.max_verify_depth > 0) {
+    SSL_CTX_set_verify_depth(ssl_ctx, static_cast<int>(cfg.max_verify_depth));
+  }
 
   // Create BIO to set all necessary socket options required for DTLS, e.g. SCTP-AUTH.
   // This BIO will not be used.

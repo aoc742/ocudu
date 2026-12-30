@@ -383,6 +383,15 @@ static void configure_cli11_ru_ofh_cells_args(CLI::App& app, ru_ofh_unit_cell_co
   add_option(app, "--prach_port_id", config.ru_prach_port_id, "RU PRACH port identifier")->capture_default_str();
   add_option(app, "--dl_port_id", config.ru_dl_port_id, "RU downlink port identifier")->capture_default_str();
   add_option(app, "--ul_port_id", config.ru_ul_port_id, "RU uplink port identifier")->capture_default_str();
+
+  add_option(app, "--macsec_enabled", config.macsec_enabled, "Enable L2 MACsec AES-256-GCM OFH frame protection")
+      ->capture_default_str();
+  add_option(app, "--macsec_sak_hex", config.macsec_sak_hex, "64-hex-char 256-bit MACsec SAK");
+  add_option(app, "--macsec_sci", config.macsec_sci, "64-bit MACsec Secure Channel Identifier (SCI)")
+      ->capture_default_str();
+  add_option(app, "--macsec_replay_window", config.macsec_replay_window, "MACsec anti-replay sliding window size")
+      ->capture_default_str()
+      ->range(1u, 1024u);
 }
 
 static void configure_cli11_ru_ofh_args(CLI::App& app, ru_ofh_unit_parsed_config& config)

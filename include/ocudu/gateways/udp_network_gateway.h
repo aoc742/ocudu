@@ -27,8 +27,10 @@ struct udp_network_gateway_config : common_network_gateway_config {
   unsigned               tx_max_segments          = 256;
   float                  pool_occupancy_threshold = 0.9;
   std::optional<uint8_t> dscp;
-  std::string            ext_bind_addr = "auto";
-  bool                   warn_on_drop  = false; ///< Log a warning instead of an info message whenever a PDU is dropped.
+  /// Optional maximum outbound UDP payload length in bytes to stay below CSfC outer IPsec/GRE/ESP tunnel MTU.
+  std::optional<uint32_t> csfc_mtu_clamp_bytes;
+  std::string             ext_bind_addr = "auto";
+  bool                    warn_on_drop  = false; ///< Log a warning instead of an info message whenever a PDU is dropped.
 };
 
 /// Per-PDU QoS parameters for UDP socket ancillary transmission (DSCP and IPv6 Flow Label).

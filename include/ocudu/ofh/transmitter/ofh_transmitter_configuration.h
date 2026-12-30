@@ -91,6 +91,8 @@ struct transmitter_config {
   bool enable_log_warnings_for_lates;
   /// Downlink beamforming configuration. Unset value means Category A.
   std::optional<transmitter_beamforming_config> beamforming;
+  /// Enables accounting for IEEE 802.1AE MACsec L2 frame overhead (+32 bytes) when sizing frame pools.
+  bool is_macsec_enabled = false;
 };
 
 } // namespace ofh

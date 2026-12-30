@@ -21,10 +21,11 @@ public:
                                  uint8_t            bearer_id_,
                                  security_direction direction_,
                                  bool               allow_unprotected_);
-  ~integrity_engine_nia2_ipsec_mb();
+  ~integrity_engine_nia2_ipsec_mb() override;
 
   security_status protect_integrity(byte_buffer& buf, uint32_t count) override;
   security_status verify_integrity(byte_buffer& buf, uint32_t count) override;
+  void            zeroize() noexcept override;
 
 private:
   security_status compute_mac(security::sec_mac& mac, const byte_buffer_view v, uint32_t count);

@@ -174,13 +174,20 @@ void udp_network_gateway_impl::handle_pdu_impl(span<udp_tx_pdu_t> pdus)
     return;
   }
 
+  const uint32_t effective_max_len = config.csfc_mtu_clamp_bytes.has_value()
+                                         ? std::min(*config.csfc_mtu_clamp_bytes, network_gateway_udp_max_len)
+                                         : network_gateway_udp_max_len;
+
   unsigned msg_index     = 0;
   unsigned segment_index = 0;
   for (auto& pdu : pdus) {
-    if (pdu.pdu.length() > network_gateway_udp_max_len) {
-      logger.log_error(
-          "PDU of {} bytes exceeds maximum length of {} bytes", pdu.pdu.length(), network_gateway_udp_max_len);
-      break;
+    if (pdu.pdu.length() > effective_max_len) {
+      logger.log_warning(
+          "Dropping outbound PDU of {} bytes exceeding effective max length of {} bytes (csfc_mtu_clamp={})",
+          pdu.pdu.length(),
+          effective_max_len,
+          config.csfc_mtu_clamp_bytes.has_value() ? *config.csfc_mtu_clamp_bytes : 0u);
+      continue;
     }
     for (span segment : pdu.pdu.segments()) {
       const unsigned char* data                      = segment.begin();
@@ -220,9 +227,12 @@ void udp_network_gateway_impl::handle_pdu_impl(span<udp_tx_pdu_t> pdus)
     }
   }
 
-  int ret = ::sendmmsg(sock_fd.value(), tx_ctx.mmsg.data(), msg_index, 0);
-  if (ret < 0) {
-    logger.log_error("Could not send {} packets to socket. ret={} error={}", msg_index, ret, ::strerror(errno));
+  int ret = 0;
+  if (msg_index > 0) {
+    ret = ::sendmmsg(sock_fd.value(), tx_ctx.mmsg.data(), msg_index, 0);
+    if (ret < 0) {
+      logger.log_error("Could not send {} packets to socket. ret={} error={}", msg_index, ret, ::strerror(errno));
+    }
   }
 
   // sendmmsg() returns the number of messages sent, which are the first ones of the batch. The remaining ones were
@@ -588,7 +598,11 @@ bool udp_network_gateway_impl::set_dscp()
   if (not config.dscp.has_value()) {
     return true; // No DSCP code to set.
   }
-  uint8_t option = config.dscp.value() << 2; // DSCP is the only the 6 most significant bits.
+  if (config.dscp.value() > 63u) {
+    logger.log_error("Invalid DSCP value {} (must be in range [0, 63])", config.dscp.value());
+    return false;
+  }
+  int option = static_cast<int>((config.dscp.value() & 0x3fu) << 2u); // DSCP occupies the 6 MSBs of TOS/TCLASS.
   if (local_addr.ss_family == AF_INET) {
     if (::setsockopt(sock_fd.value(), IPPROTO_IP, IP_TOS, &option, sizeof(option))) {
       logger.log_error("Couldn't set DSCP for socket: {}", ::strerror(errno));
@@ -605,7 +619,7 @@ bool udp_network_gateway_impl::set_dscp()
     logger.log_debug("Set DSCP for socket. dscp={}", config.dscp.value());
     return true;
   }
-  logger.log_error("Unknown socket familly when setting DSCP");
+  logger.log_error("Unknown socket family when setting DSCP");
   return false;
 }
 

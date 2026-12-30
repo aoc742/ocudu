@@ -26,6 +26,11 @@ static void configure_cli11_udp_args(CLI::App& app, udp_appconfig& udp_params)
   add_option(app, "--dscp", udp_params.dscp, "Differentiated Services Code Point value.")
       ->capture_default_str()
       ->range(0, 63);
+  add_option(app,
+             "--csfc_mtu_clamp_bytes",
+             udp_params.csfc_mtu_clamp_bytes,
+             "Maximum outbound UDP payload length in bytes below CSfC outer IPsec/GRE tunnel overhead.")
+      ->range(68u, 9100u);
 }
 
 void ocudu::configure_cli11_with_udp_config_schema(CLI::App& app, udp_appconfig& config)

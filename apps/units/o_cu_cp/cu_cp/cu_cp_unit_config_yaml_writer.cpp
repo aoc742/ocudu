@@ -381,10 +381,12 @@ static YAML::Node build_cu_cp_security_section(const cu_cp_unit_security_config&
 {
   YAML::Node node;
 
-  node["integrity"]       = to_string(config.integrity_protection);
-  node["confidentiality"] = to_string(config.confidentiality_protection);
-  node["nea_pref_list"]   = to_string(config.nea_preference_list);
-  node["nia_pref_list"]   = to_string(config.nia_preference_list);
+  node["integrity"]           = to_string(config.integrity_protection);
+  node["confidentiality"]     = to_string(config.confidentiality_protection);
+  node["nea_pref_list"]       = to_string(config.nea_preference_list);
+  node["nia_pref_list"]       = to_string(config.nia_preference_list);
+  node["crypto_profile"]      = security::to_string(config.crypto_profile);
+  node["redact_keys_in_logs"] = config.redact_keys_in_logs;
 
   return node;
 }

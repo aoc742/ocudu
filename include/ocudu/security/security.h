@@ -12,6 +12,8 @@
 #include "ocudu/adt/span.h"
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/ran/pci.h"
+#include "ocudu/security/defense_crypto_policy.h"
+#include "ocudu/security/zeroize.h"
 #include "ocudu/support/ocudu_assert.h"
 #include "fmt/format.h"
 #include <array>
@@ -181,13 +183,31 @@ inline const char* format_as(sec_domain domain)
 }
 
 struct sec_128_as_config {
-  sec_domain domain;
+  sec_domain domain{};
   /// Optional in E1AP, see TS 38.463 Sec. 9.4.5.
   std::optional<sec_128_key> k_128_int;
-  sec_128_key                k_128_enc;
+  sec_128_key                k_128_enc = {};
   /// Optional in E1AP, see TS 38.463 Sec. 9.4.5.
   std::optional<integrity_algorithm> integ_algo;
-  ciphering_algorithm                cipher_algo;
+  ciphering_algorithm                cipher_algo = ciphering_algorithm::nea0;
+
+  sec_128_as_config()                                    = default;
+  sec_128_as_config(const sec_128_as_config&)            = default;
+  sec_128_as_config& operator=(const sec_128_as_config&) = default;
+  sec_128_as_config(sec_128_as_config&&) noexcept        = default;
+  sec_128_as_config& operator=(sec_128_as_config&&) noexcept = default;
+
+  ~sec_128_as_config() noexcept { zeroize(); }
+
+  /// Deterministically wipes 128-bit encryption and integrity key material from memory.
+  void zeroize() noexcept
+  {
+    if (k_128_int.has_value()) {
+      secure_zeroize(*k_128_int);
+      k_128_int.reset();
+    }
+    secure_zeroize(k_128_enc);
+  }
 
   bool operator==(const sec_128_as_config& rhs) const
   {
@@ -211,26 +231,61 @@ struct sec_128_as_config {
 };
 
 struct sec_as_config {
-  sec_domain domain;
+  sec_domain domain{};
   /// Optional in E1AP, see TS 38.463 Sec. 9.4.5.
   std::optional<sec_key> k_int;
-  sec_key                k_enc;
+  sec_key                k_enc = {};
   /// Optional in E1AP, see TS 38.463 Sec. 9.4.5.
   std::optional<integrity_algorithm> integ_algo;
-  ciphering_algorithm                cipher_algo;
+  ciphering_algorithm                cipher_algo = ciphering_algorithm::nea0;
+
+  sec_as_config()                                = default;
+  sec_as_config(const sec_as_config&)            = default;
+  sec_as_config& operator=(const sec_as_config&) = default;
+  sec_as_config(sec_as_config&&) noexcept        = default;
+  sec_as_config& operator=(sec_as_config&&) noexcept = default;
+
+  ~sec_as_config() noexcept { zeroize(); }
+
+  /// Deterministically wipes 256-bit encryption and integrity key material from memory.
+  void zeroize() noexcept
+  {
+    if (k_int.has_value()) {
+      secure_zeroize(*k_int);
+      k_int.reset();
+    }
+    secure_zeroize(k_enc);
+  }
 };
 
 struct sec_selected_algos {
   bool                algos_selected = false;
-  integrity_algorithm integ_algo;
-  ciphering_algorithm cipher_algo;
+  integrity_algorithm integ_algo     = integrity_algorithm::nia0;
+  ciphering_algorithm cipher_algo    = ciphering_algorithm::nea0;
 };
 
 struct sec_as_keys {
-  sec_key k_rrc_int;
-  sec_key k_rrc_enc;
-  sec_key k_up_int;
-  sec_key k_up_enc;
+  sec_key k_rrc_int = {};
+  sec_key k_rrc_enc = {};
+  sec_key k_up_int  = {};
+  sec_key k_up_enc  = {};
+
+  sec_as_keys()                              = default;
+  sec_as_keys(const sec_as_keys&)            = default;
+  sec_as_keys& operator=(const sec_as_keys&) = default;
+  sec_as_keys(sec_as_keys&&) noexcept        = default;
+  sec_as_keys& operator=(sec_as_keys&&) noexcept = default;
+
+  ~sec_as_keys() noexcept { zeroize(); }
+
+  /// Deterministically wipes all derived RRC and UP AS keys from memory.
+  void zeroize() noexcept
+  {
+    secure_zeroize(k_rrc_int);
+    secure_zeroize(k_rrc_enc);
+    secure_zeroize(k_up_int);
+    secure_zeroize(k_up_enc);
+  }
 };
 
 using sec_short_mac_i = std::array<uint8_t, 2>;
@@ -246,6 +301,8 @@ struct security_context {
   security_state                 state               = security_state::not_enabled;
 
   security_context() = default;
+
+  ~security_context() noexcept { zeroize(); }
 
   security_context(const security_context& sec_ctxt) :
     k(sec_ctxt.k),
@@ -273,7 +330,49 @@ struct security_context {
     return *this;
   }
 
-  bool select_algorithms(preferred_integrity_algorithms pref_inte_list, preferred_ciphering_algorithms pref_ciph_list);
+  security_context(security_context&& sec_ctxt) noexcept :
+    k(sec_ctxt.k),
+    ncc(sec_ctxt.ncc),
+    supported_int_algos(sec_ctxt.supported_int_algos),
+    supported_enc_algos(sec_ctxt.supported_enc_algos),
+    sel_algos(sec_ctxt.sel_algos),
+    as_keys(sec_ctxt.as_keys),
+    state(sec_ctxt.state)
+  {
+    sec_ctxt.zeroize();
+  }
+
+  security_context& operator=(security_context&& sec_ctxt) noexcept
+  {
+    if (this == &sec_ctxt) {
+      return *this;
+    }
+    k                   = sec_ctxt.k;
+    ncc                 = sec_ctxt.ncc;
+    supported_int_algos = sec_ctxt.supported_int_algos;
+    supported_enc_algos = sec_ctxt.supported_enc_algos;
+    sel_algos           = sec_ctxt.sel_algos;
+    as_keys             = sec_ctxt.as_keys;
+    state               = sec_ctxt.state;
+    sec_ctxt.zeroize();
+    return *this;
+  }
+
+  /// Deterministically wipes root K_gNB, derived AS keys, and resets security state.
+  void zeroize() noexcept
+  {
+    secure_zeroize(k);
+    as_keys.zeroize();
+    ncc                      = 0;
+    sel_algos.algos_selected = false;
+    sel_algos.integ_algo     = integrity_algorithm::nia0;
+    sel_algos.cipher_algo    = ciphering_algorithm::nea0;
+    state                    = security_state::not_enabled;
+  }
+
+  bool select_algorithms(preferred_integrity_algorithms pref_inte_list,
+                         preferred_ciphering_algorithms pref_ciph_list,
+                         const defense_crypto_policy&   policy = {});
   void generate_as_keys();
   [[nodiscard]] sec_as_config     get_as_config(sec_domain domain) const;
   [[nodiscard]] sec_128_as_config get_128_as_config(sec_domain domain) const;
@@ -408,6 +507,9 @@ struct formatter<ocudu::security::sec_128_key> {
   template <typename FormatContext>
   auto format(const ocudu::security::sec_128_key& key, FormatContext& ctx) const
   {
+    if (ocudu::security::is_key_log_redaction_enabled()) {
+      return format_to(ctx.out(), "{}", ocudu::security::format_redacted_key(key));
+    }
     return format_to(ctx.out(), "\n\t{:02x}", fmt::join(key, " "));
   }
 };
@@ -423,6 +525,9 @@ struct formatter<ocudu::security::sec_key> {
   template <typename FormatContext>
   auto format(const ocudu::security::sec_key& key, FormatContext& ctx) const
   {
+    if (ocudu::security::is_key_log_redaction_enabled()) {
+      return format_to(ctx.out(), "{}", ocudu::security::format_redacted_key(key));
+    }
     format_to(ctx.out(), "\n\t{:02x}", fmt::join(key.begin(), key.begin() + 16, " "));
     return format_to(ctx.out(), "\n\t{:02x}", fmt::join(key.begin() + 16, key.end(), " "));
   }

@@ -486,12 +486,18 @@ static ocucp::cu_cp_configuration::bearer_configuration generate_bearers_conf(sp
 static ocucp::cu_cp_configuration::security_configuration
 generate_security_conf(const cu_cp_unit_security_config& security_config)
 {
+  security::defense_crypto_policy policy = security::make_defense_crypto_policy(security_config.crypto_profile);
+  policy.redact_keys_in_logs =
+      (security_config.crypto_profile != security::defense_crypto_profile::standard) || security_config.redact_keys_in_logs;
+  security::set_key_log_redaction_enabled(policy.redact_keys_in_logs);
+
   return ocucp::cu_cp_configuration::security_configuration{
-      .int_algo_pref_list = security_config.nia_preference_list,
-      .enc_algo_pref_list = security_config.nea_preference_list,
+      .int_algo_pref_list = security::filter_integrity_preferences(security_config.nia_preference_list, policy),
+      .enc_algo_pref_list = security::filter_ciphering_preferences(security_config.nea_preference_list, policy),
       .default_security_indication =
           security_indication_t{.integrity_protection_ind       = security_config.integrity_protection,
-                                .confidentiality_protection_ind = security_config.confidentiality_protection}};
+                                .confidentiality_protection_ind = security_config.confidentiality_protection},
+      .crypto_policy = policy};
 }
 
 /// Generates the UE configuration and returns it.

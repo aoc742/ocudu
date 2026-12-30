@@ -721,6 +721,32 @@ static void configure_cli11_security_args(CLI::App& app, cu_cp_unit_security_con
         }
         return {};
       });
+
+  add_option_function<std::string>(
+      app,
+      "--crypto_profile",
+      [&config](const std::string& value) {
+        auto parsed = security::parse_defense_crypto_profile(value);
+        report_error_if_not(parsed.has_value(), "Invalid --crypto_profile argument.");
+        config.crypto_profile = *parsed;
+        if (config.crypto_profile != security::defense_crypto_profile::standard) {
+          config.redact_keys_in_logs = true;
+        }
+      },
+      "Defense cryptographic compliance profile [standard, fips_140_3, cnsa_2_0]")
+      ->default_str(security::to_string(config.crypto_profile))
+      ->check([](const std::string& value) -> std::string {
+        if (security::parse_defense_crypto_profile(value).has_value()) {
+          return {};
+        }
+        return "Crypto profile not supported. Accepted values [standard, fips_140_3, cnsa_2_0]";
+      });
+
+  add_option(app,
+             "--redact_keys_in_logs",
+             config.redact_keys_in_logs,
+             "Redact raw cryptographic key material from log output (always enabled in fips_140_3 and cnsa_2_0)")
+      ->capture_default_str();
 }
 
 /// Configures the CLI11 reference time reporting arguments.

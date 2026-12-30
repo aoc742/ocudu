@@ -214,3 +214,31 @@ TEST(cu_cp_unit_config_validator_test, several_amfs_may_serve_the_same_plmn)
 
   ASSERT_TRUE(validate_cu_cp_unit_config(cfg));
 }
+
+TEST(cu_cp_unit_config_validator_test, defense_crypto_profile_enforces_aes_only_and_up_protection)
+{
+  cu_cp_unit_config cfg;
+  cfg.security_config.crypto_profile = security::defense_crypto_profile::fips_140_3;
+
+  // Default NEA/NIA preference lists include NEA0/NEA1/NEA3 and NIA1/NIA3 and integrity=not_needed -> must fail.
+  EXPECT_FALSE(validate_cu_cp_unit_config(cfg));
+
+  // Configure AES-only lists + required UP integrity & confidentiality -> must pass.
+  cfg.security_config.integrity_protection       = integrity_protection_indication_t::required;
+  cfg.security_config.confidentiality_protection = confidentiality_protection_indication_t::required;
+  cfg.security_config.nea_preference_list        = {security::ciphering_algorithm::nea2,
+                                                    security::ciphering_algorithm::nea2,
+                                                    security::ciphering_algorithm::nea2,
+                                                    security::ciphering_algorithm::nea2};
+  cfg.security_config.nia_preference_list        = {security::integrity_algorithm::nia2,
+                                                    security::integrity_algorithm::nia0,
+                                                    security::integrity_algorithm::nia0,
+                                                    security::integrity_algorithm::nia0};
+  cfg.security_config.redact_keys_in_logs        = true;
+  EXPECT_TRUE(validate_cu_cp_unit_config(cfg));
+
+  // Disabling key log redaction in CNSA 2.0 / FIPS 140-3 must fail.
+  cfg.security_config.crypto_profile      = security::defense_crypto_profile::cnsa_2_0;
+  cfg.security_config.redact_keys_in_logs = false;
+  EXPECT_FALSE(validate_cu_cp_unit_config(cfg));
+}

@@ -14,4 +14,4 @@ set(SOURCES sctp_cli11_schema.cpp
 
 add_library(ocudu_network_app_helpers STATIC ${SOURCES})
 target_include_directories(ocudu_network_app_helpers PRIVATE ${CMAKE_SOURCE_DIR})
-target_link_libraries(ocudu_network_app_helpers PRIVATE ocudu_metrics_app_helpers ocudu::yaml-cpp)
+target_link_libraries(ocudu_network_app_helpers PRIVATE ocudu_metrics_app_helpers ocudu_security ocudu::yaml-cpp)

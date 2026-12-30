@@ -18,6 +18,11 @@ target_include_directories(ethernet_frame_pool_test PRIVATE ${CMAKE_SOURCE_DIR})
 target_link_libraries(ethernet_frame_pool_test ocudu_ofh_ethernet ocudulog GTest::gtest ocudu_gtest_main)
 gtest_discover_tests(ethernet_frame_pool_test)
 
+add_executable(macsec_protector_test macsec_protector_test.cpp)
+target_include_directories(macsec_protector_test PRIVATE ${CMAKE_SOURCE_DIR})
+target_link_libraries(macsec_protector_test ocudu_ofh_ethernet ocudu_security ocudu_support ocudulog GTest::gtest GTest::gtest_main)
+gtest_discover_tests(macsec_protector_test)
+
 if (DPDK_FOUND)
     add_subdirectory(dpdk)
 endif (DPDK_FOUND)

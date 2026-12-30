@@ -154,6 +154,10 @@ static YAML::Node build_ru_ofh_cell_section(const ru_ofh_unit_cell_config& confi
   node["ul_port_id"] = config.ru_ul_port_id;
   node["ul_port_id"].SetStyle(YAML::EmitterStyle::Flow);
 
+  node["macsec_enabled"]       = config.macsec_enabled;
+  node["macsec_sci"]           = config.macsec_sci;
+  node["macsec_replay_window"] = config.macsec_replay_window;
+
   return node;
 }
 

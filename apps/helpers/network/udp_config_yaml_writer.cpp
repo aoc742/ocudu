@@ -20,4 +20,7 @@ void ocudu::fill_udp_config_in_yaml_schema(YAML::Node node, const udp_appconfig&
   if (config.dscp.has_value()) {
     node["dscp"] = *config.dscp;
   }
+  if (config.csfc_mtu_clamp_bytes.has_value()) {
+    node["csfc_mtu_clamp_bytes"] = *config.csfc_mtu_clamp_bytes;
+  }
 }

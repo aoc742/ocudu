@@ -6,6 +6,7 @@
 #include "ocudu/security/iab_ipsec_xfrm.h"
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/security/ssl.h"
+#include "ocudu/security/zeroize.h"
 #include "ocudu/support/ocudu_assert.h"
 #include <arpa/inet.h>
 #include <cctype>
@@ -27,10 +28,12 @@ namespace ocudu::security {
 
 namespace {
 
-constexpr uint8_t ipproto_sctp_num = 132;
-constexpr uint16_t f1u_gtpu_port = 2152;
-constexpr char     kdf_tag_f1c[] = "IAB-F1C-GCM";
-constexpr char     kdf_tag_f1u[] = "IAB-F1U-GCM";
+constexpr uint8_t  ipproto_sctp_num  = 132;
+constexpr uint16_t f1u_gtpu_port     = 2152;
+constexpr char     kdf_tag_f1c[]     = "IAB-F1C-GCM";
+constexpr char     kdf_tag_f1u[]     = "IAB-F1U-GCM";
+constexpr char     kdf_tag_f1c_256[] = "IAB-F1C-GCM256";
+constexpr char     kdf_tag_f1u_256[] = "IAB-F1U-GCM256";
 
 template <typename T>
 size_t align_nl(size_t len)
@@ -120,16 +123,18 @@ std::vector<uint8_t> build_newsa_msg(uint32_t                      seq,
   sa.flags                 = XFRM_STATE_NOPMTUDISC;
   std::memcpy(msg.data() + NLMSG_HDRLEN, &sa, sizeof(sa));
 
-  const auto           combined = kdf.combined();
+  auto                 combined = kdf.combined_bytes();
   std::vector<uint8_t> aead_buf(sizeof(xfrm_algo_aead) + combined.size(), 0);
   xfrm_algo_aead       aead{};
   std::strncpy(aead.alg_name, "rfc4106(gcm(aes))", sizeof(aead.alg_name) - 1);
-  aead.alg_key_len = static_cast<uint32_t>(combined.size() * 8u); // 160 bits
-  aead.alg_icv_len = 128u;                                        // 128 bits
+  aead.alg_key_len = static_cast<uint32_t>(combined.size() * 8u); // 160 bits (AES-128) or 288 bits (AES-256).
+  aead.alg_icv_len = 128u;                                        // 128 bits.
   std::memcpy(aead_buf.data(), &aead, sizeof(aead));
   std::memcpy(aead_buf.data() + sizeof(xfrm_algo_aead), combined.data(), combined.size());
 
   append_nla(msg, XFRMA_ALG_AEAD, aead_buf.data(), aead_buf.size());
+  secure_zeroize(combined.data(), combined.size());
+  secure_zeroize(aead_buf.data(), aead_buf.size());
   finalize_nlmsg_len(msg);
   return msg;
 }
@@ -371,8 +376,48 @@ std::string format_ipv4_be(uint32_t ipv4_be)
 iab_ipsec_kdf_material derive_iab_ipsec_kdf(const std::array<uint8_t, 32>& psk_raw,
                                             uint32_t                       src_ipv4_be,
                                             uint32_t                       dst_ipv4_be,
-                                            bool                           is_f1u)
+                                            bool                           is_f1u,
+                                            iab_ipsec_aead_cipher          cipher)
 {
+  auto compute_sha256 = [](const uint8_t* data, size_t len, std::array<uint8_t, 32>& digest) {
+#if OCUDU_MBEDTLS_PSA
+    ocudu_assert(crypto_init() == 0, "Failure initializing PSA crypto");
+    size_t out_len = 0;
+    psa_hash_compute(PSA_ALG_SHA_256, data, len, digest.data(), digest.size(), &out_len);
+#else
+    mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), data, len, digest.data());
+#endif
+  };
+
+  iab_ipsec_kdf_material out{};
+
+  if (cipher == iab_ipsec_aead_cipher::aes_256_gcm) {
+    const char*  tag     = is_f1u ? kdf_tag_f1u_256 : kdf_tag_f1c_256;
+    const size_t tag_len = 14u;
+
+    // Derive 256-bit key (counter=0x01) and 32-bit salt (counter=0x02) for RFC 4106 AES-256-GCM.
+    std::array<uint8_t, 32 + 4 + 4 + 14 + 1> input{};
+    std::memcpy(input.data(), psk_raw.data(), 32);
+    std::memcpy(input.data() + 32, &src_ipv4_be, 4);
+    std::memcpy(input.data() + 36, &dst_ipv4_be, 4);
+    std::memcpy(input.data() + 40, tag, tag_len);
+
+    std::array<uint8_t, 32> digest{};
+    input[54] = 0x01u;
+    compute_sha256(input.data(), input.size(), digest);
+    std::memcpy(out.key_256.data(), digest.data(), 32);
+    std::memcpy(out.key.data(), digest.data(), 16);
+
+    input[54] = 0x02u;
+    compute_sha256(input.data(), input.size(), digest);
+    std::memcpy(out.salt.data(), digest.data(), 4);
+    out.key_len = 32u;
+
+    secure_zeroize(input);
+    secure_zeroize(digest);
+    return out;
+  }
+
   const char*  tag     = is_f1u ? kdf_tag_f1u : kdf_tag_f1c;
   const size_t tag_len = 11u;
 
@@ -383,17 +428,15 @@ iab_ipsec_kdf_material derive_iab_ipsec_kdf(const std::array<uint8_t, 32>& psk_r
   std::memcpy(input.data() + 40, tag, tag_len);
 
   std::array<uint8_t, 32> digest{};
-#if OCUDU_MBEDTLS_PSA
-  ocudu_assert(crypto_init() == 0, "Failure initializing PSA crypto");
-  size_t out_len = 0;
-  psa_hash_compute(PSA_ALG_SHA_256, input.data(), input.size(), digest.data(), digest.size(), &out_len);
-#else
-  mbedtls_md(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), input.data(), input.size(), digest.data());
-#endif
+  compute_sha256(input.data(), input.size(), digest);
 
-  iab_ipsec_kdf_material out{};
   std::memcpy(out.key.data(), digest.data(), 16);
+  std::memcpy(out.key_256.data(), digest.data(), 16);
   std::memcpy(out.salt.data(), digest.data() + 16, 4);
+  out.key_len = 16u;
+
+  secure_zeroize(input);
+  secure_zeroize(digest);
   return out;
 }
 
@@ -423,7 +466,7 @@ build_iab_xfrm_tunnel_pair_messages(const iab_ipsec_xfrm_config& cfg,
   if (!psk_res.has_value()) {
     return make_unexpected(psk_res.error());
   }
-  const auto& psk_raw = psk_res.value();
+  auto psk_raw = psk_res.value();
 
   const bool out_donor_to_iab = spec.local_is_donor;
   const bool in_donor_to_iab  = !spec.local_is_donor;
@@ -431,8 +474,9 @@ build_iab_xfrm_tunnel_pair_messages(const iab_ipsec_xfrm_config& cfg,
   const uint32_t out_spi = derive_iab_ipsec_spi(cfg.spi_base, spec.iab_du_ipv4_be, spec.is_f1u, out_donor_to_iab);
   const uint32_t in_spi  = derive_iab_ipsec_spi(cfg.spi_base, spec.iab_du_ipv4_be, spec.is_f1u, in_donor_to_iab);
 
-  const auto out_kdf = derive_iab_ipsec_kdf(psk_raw, spec.local_ipv4_be, spec.remote_ipv4_be, spec.is_f1u);
-  const auto in_kdf  = derive_iab_ipsec_kdf(psk_raw, spec.remote_ipv4_be, spec.local_ipv4_be, spec.is_f1u);
+  const auto out_kdf = derive_iab_ipsec_kdf(psk_raw, spec.local_ipv4_be, spec.remote_ipv4_be, spec.is_f1u, cfg.cipher);
+  const auto in_kdf  = derive_iab_ipsec_kdf(psk_raw, spec.remote_ipv4_be, spec.local_ipv4_be, spec.is_f1u, cfg.cipher);
+  secure_zeroize(psk_raw);
 
   std::vector<std::vector<uint8_t>> msgs;
   msgs.reserve(4);
@@ -454,7 +498,25 @@ build_iab_xfrm_tunnel_pair_messages(const iab_ipsec_xfrm_config& cfg,
   return msgs;
 }
 
-iab_ipsec_xfrm_manager::iab_ipsec_xfrm_manager(iab_ipsec_xfrm_config cfg) : cfg_(std::move(cfg)) {}
+iab_ipsec_xfrm_manager::iab_ipsec_xfrm_manager(iab_ipsec_xfrm_config cfg) : cfg_(std::move(cfg))
+{
+  zeroize_reg_ = scoped_zeroize_registration(
+      emergency_zeroize_registry::instance(), "iab_ipsec_xfrm_manager", [this]() { zeroize(); });
+}
+
+iab_ipsec_xfrm_manager::~iab_ipsec_xfrm_manager()
+{
+  zeroize_reg_.reset();
+  zeroize();
+}
+
+void iab_ipsec_xfrm_manager::zeroize() noexcept
+{
+  if (!cfg_.psk_hex.empty()) {
+    secure_zeroize(cfg_.psk_hex.data(), cfg_.psk_hex.size());
+    cfg_.psk_hex.clear();
+  }
+}
 
 expected<iab_ipsec_provision_result, std::string>
 iab_ipsec_xfrm_manager::provision_tunnel_pair(const iab_ipsec_tunnel_spec& spec)
@@ -563,8 +625,9 @@ expected<void, std::string> iab_ipsec_xfrm_manager::write_strongswan_config(cons
     return make_unexpected(std::string("Failed to open strongswan config file: ") + cfg_.strongswan_conf_path);
   }
 
-  const auto out_comb = res.outbound_kdf.combined();
-  const auto in_comb  = res.inbound_kdf.combined();
+  auto        out_comb      = res.outbound_kdf.combined_bytes();
+  auto        in_comb       = res.inbound_kdf.combined_bytes();
+  const char* esp_proposals = (cfg_.cipher == iab_ipsec_aead_cipher::aes_256_gcm) ? "aes256gcm16" : "aes128gcm16";
 
   if (!existed_non_empty) {
     ofs << "# Auto-generated by OCUDU IAB NDS/IP strongSwan backend\n";
@@ -587,7 +650,7 @@ expected<void, std::string> iab_ipsec_xfrm_manager::write_strongswan_config(cons
       << "        mode = tunnel\n"
       << "        local_ts = " << local_ip << "/32[" << proto_str << "]\n"
       << "        remote_ts = " << remote_ip << "/32[" << proto_str << "]\n"
-      << "        esp_proposals = aes128gcm16\n"
+      << "        esp_proposals = " << esp_proposals << "\n"
       << "        # Derived XFRM metadata: out_spi=0x" << std::hex << res.outbound_spi << " in_spi=0x" << res.inbound_spi
       << std::dec << "\n"
       << "        # out_key_salt=0x" << bytes_to_hex(out_comb.data(), out_comb.size()) << "\n"
@@ -603,6 +666,8 @@ expected<void, std::string> iab_ipsec_xfrm_manager::write_strongswan_config(cons
       << "    secret = 0x" << cfg_.psk_hex << "\n"
       << "  }\n"
       << "}\n";
+  secure_zeroize(out_comb.data(), out_comb.size());
+  secure_zeroize(in_comb.data(), in_comb.size());
   ofs.flush();
   ofs.close();
 

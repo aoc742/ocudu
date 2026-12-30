@@ -27,6 +27,7 @@
 #include "ocudu/ran/s_nssai.h"
 #include "ocudu/ran/supported_tracking_area.h"
 #include "ocudu/ran/tac.h"
+#include "ocudu/security/defense_crypto_policy.h"
 #include "ocudu/security/security.h"
 #include <algorithm>
 #include <chrono>
@@ -282,6 +283,10 @@ struct cu_cp_unit_security_config {
   security::preferred_integrity_algorithms nia_preference_list = {security::integrity_algorithm::nia2,
                                                                   security::integrity_algorithm::nia1,
                                                                   security::integrity_algorithm::nia3};
+  /// Defense cryptographic compliance profile ("standard", "fips_140_3", "cnsa_2_0").
+  security::defense_crypto_profile crypto_profile = security::defense_crypto_profile::standard;
+  /// Redacts raw cryptographic key bytes from logs (enforced true in fips_140_3 and cnsa_2_0 profiles).
+  bool redact_keys_in_logs = true;
 };
 
 /// Converts a ciphering algorithm preference list to its "nea0,nea1,..." string representation.

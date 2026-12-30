@@ -5,6 +5,7 @@
 
 #include "ciphering_engine_nea3.h"
 #include "ocudu/security/ciphering.h"
+#include "ocudu/security/zeroize.h"
 
 using namespace ocudu;
 using namespace security;
@@ -16,12 +17,22 @@ ciphering_engine_nea3::ciphering_engine_nea3(sec_128_key        k_128_enc_,
 {
 }
 
+ciphering_engine_nea3::~ciphering_engine_nea3()
+{
+  zeroize();
+}
+
+void ciphering_engine_nea3::zeroize() noexcept
+{
+  secure_zeroize(k_128_enc);
+}
+
 security_status ciphering_engine_nea3::apply_ciphering(byte_buffer& buf, size_t offset, uint32_t count)
 {
   byte_buffer_view msg{buf.begin() + offset, buf.end()};
 
   logger.debug("Applying ciphering. count={}", count);
-  logger.debug("K_enc: {}", k_128_enc);
+  logger.debug("K_enc: {}", format_redacted_key(k_128_enc));
   logger.debug(msg.begin(), msg.end(), "Ciphering input:");
   security_nea3(k_128_enc, count, bearer_id, direction, msg);
   logger.debug(msg.begin(), msg.end(), "Ciphering output:");
