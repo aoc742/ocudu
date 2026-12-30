@@ -254,7 +254,7 @@ TEST_F(defense_watchdog_test, defense_health_remote_command_returns_snapshot_wit
   EXPECT_EQ(result["counters"]["alarms_raised"], 1U);
 }
 
-TEST(defense_watchdog_test, cli11_schema_and_yaml_writer_toggle_roundtrip)
+TEST_F(defense_watchdog_test, cli11_schema_and_yaml_writer_toggle_roundtrip)
 {
   defense_watchdog_appconfig cfg;
   EXPECT_FALSE(cfg.enabled);
