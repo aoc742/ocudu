@@ -15,6 +15,7 @@
 #include "ocudu/du/du_high/du_manager/cbs/cbs_encoder.h"
 #include "ocudu/ran/band_helper.h"
 #include "ocudu/ran/sib/system_info_config.h"
+#include "ocudu/ran/sib/uac_barring_config.h"
 #include "ocudu/support/enum_utils.h"
 #include <algorithm>
 
@@ -558,6 +559,81 @@ static asn1::rrc_nr::sib1_s make_asn1_rrc_cell_sib1(const du_cell_config& du_cfg
 
   ret = asn1::number_to_enum(sib1.ue_timers_and_consts.t319, du_cfg.si.ue_timers_and_constants.t319.count());
   ocudu_assert(ret, "Invalid value for T319: {}", du_cfg.si.ue_timers_and_constants.t319.count());
+
+  // Unified Access Control (UAC) barring info, as per TS 38.331, Section 6.3.1.
+  if (du_cfg.uac_barring.enabled) {
+    auto map_barring_factor = [](uac_barring_factor_t factor) {
+      using opts = uac_barr_info_set_s::uac_barr_factor_opts;
+      switch (factor) {
+        case uac_barring_factor_t::p00:
+          return opts::p00;
+        case uac_barring_factor_t::p05:
+          return opts::p05;
+        case uac_barring_factor_t::p10:
+          return opts::p10;
+        case uac_barring_factor_t::p15:
+          return opts::p15;
+        case uac_barring_factor_t::p20:
+          return opts::p20;
+        case uac_barring_factor_t::p25:
+          return opts::p25;
+        case uac_barring_factor_t::p30:
+          return opts::p30;
+        case uac_barring_factor_t::p40:
+          return opts::p40;
+        case uac_barring_factor_t::p50:
+          return opts::p50;
+        case uac_barring_factor_t::p60:
+          return opts::p60;
+        case uac_barring_factor_t::p70:
+          return opts::p70;
+        case uac_barring_factor_t::p75:
+          return opts::p75;
+        case uac_barring_factor_t::p80:
+          return opts::p80;
+        case uac_barring_factor_t::p85:
+          return opts::p85;
+        case uac_barring_factor_t::p90:
+          return opts::p90;
+        case uac_barring_factor_t::p95:
+          return opts::p95;
+      }
+      return opts::p00;
+    };
+
+    sib1.uac_barr_info_present = true;
+
+    std::vector<uac_barring_info_set_config> sets = du_cfg.uac_barring.info_sets;
+    if (sets.empty()) {
+      sets.push_back(uac_barring_info_set_config{
+          .uac_barring_factor              = du_cfg.uac_barring.uac_barring_factor,
+          .uac_barring_time_s              = du_cfg.uac_barring.uac_barring_time_s,
+          .uac_barring_for_access_identity = du_cfg.uac_barring.uac_barring_for_access_identity});
+    }
+
+    for (const uac_barring_info_set_config& set_cfg : sets) {
+      uac_barr_info_set_s asn1_set;
+      asn1_set.uac_barr_factor.value = map_barring_factor(set_cfg.uac_barring_factor);
+      bool time_ok                   = asn1::number_to_enum(asn1_set.uac_barr_time, set_cfg.uac_barring_time_s);
+      ocudu_assert(time_ok, "Invalid uac_barring_time_s: {}", set_cfg.uac_barring_time_s);
+      asn1_set.uac_barr_for_access_id.from_number(set_cfg.uac_barring_for_access_identity & UAC_AI_MASK_VALID_BITS);
+      sib1.uac_barr_info.uac_barr_info_set_list.push_back(asn1_set);
+    }
+
+    std::vector<uac_barring_per_cat_config> cats = du_cfg.uac_barring.per_cat_list;
+    if (cats.empty()) {
+      // Default tactical barring covers MO signalling (category 3) and MO data (category 7) using set 1.
+      cats.push_back(uac_barring_per_cat_config{.access_category = 3, .uac_barring_info_set_index = 1});
+      cats.push_back(uac_barring_per_cat_config{.access_category = 7, .uac_barring_info_set_index = 1});
+    }
+
+    for (const uac_barring_per_cat_config& cat_cfg : cats) {
+      uac_barr_per_cat_s asn1_cat;
+      asn1_cat.access_category       = cat_cfg.access_category;
+      asn1_cat.uac_barr_info_set_idx = cat_cfg.uac_barring_info_set_index;
+      sib1.uac_barr_info.uac_barr_for_common.push_back(asn1_cat);
+    }
+  }
 
   if (du_cfg.ran.init_bwp.paging.edrx_enabled) {
     sib1.non_crit_ext_present                           = true;

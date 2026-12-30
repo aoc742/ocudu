@@ -751,6 +751,28 @@ ocucp::cu_cp_configuration ocudu::generate_cu_cp_config(const cu_cp_unit_config&
   out_cfg.iab.scg_default_bap_address  = cu_cfg.iab.scg_default_bap_address;
   out_cfg.iab.scg_tnl_ip_prefix        = cu_cfg.iab.scg_tnl_ip_prefix;
 
+  // DDIL survivability, SATCOM transport profile, and mission ARP preemption configuration.
+  out_cfg.ddil.amf_holdover_enabled                 = cu_cfg.ddil.amf_holdover_enabled;
+  out_cfg.ddil.amf_holdover_timeout                 = std::chrono::milliseconds{cu_cfg.ddil.amf_holdover_timeout_ms};
+  out_cfg.ddil.preserve_active_sessions_on_amf_loss = cu_cfg.ddil.preserve_active_sessions_on_amf_loss;
+  out_cfg.ddil.bar_new_registrations_during_holdover = cu_cfg.ddil.bar_new_registrations_during_holdover;
+  out_cfg.ddil.failover_to_backup_amf               = cu_cfg.ddil.failover_to_backup_amf;
+  out_cfg.ddil.arp_preemption_enabled               = cu_cfg.ddil.arp_preemption_enabled;
+  if (cu_cfg.ddil.max_total_drbs_per_cell > 0) {
+    out_cfg.ddil.max_total_drbs_per_cell = cu_cfg.ddil.max_total_drbs_per_cell;
+  }
+  const ddil_transport_profile transport_profile =
+      parse_ddil_transport_profile(cu_cfg.ddil.transport_profile).value_or(ddil_transport_profile::terrestrial);
+  out_cfg.ddil.transport_profile = transport_profile;
+
+  if (transport_profile != ddil_transport_profile::terrestrial) {
+    const ddil_ran_timer_profile preset = get_ddil_transport_preset(transport_profile).ran_timers;
+    out_cfg.ngap.procedure_timeout      = std::max(out_cfg.ngap.procedure_timeout, preset.ngap_procedure_timeout);
+    out_cfg.f1ap.proc_timeout           = std::max(out_cfg.f1ap.proc_timeout, preset.f1ap_procedure_timeout);
+    out_cfg.e1ap.proc_timeout           = std::max(out_cfg.e1ap.proc_timeout, preset.e1ap_procedure_timeout);
+    out_cfg.xnap.procedure_timeout      = std::max(out_cfg.xnap.procedure_timeout, preset.xnap_procedure_timeout);
+  }
+
   if (cu_cfg.eps_fallback_config.enabled) {
     out_cfg.eps_fallback = generate_eps_fallback_conf(cu_cfg);
   }
@@ -772,7 +794,8 @@ ocucp::n2_connection_client_config ocudu::generate_n2_client_config(bool        
                                                                     const cu_cp_unit_amf_config_item& amf_cfg,
                                                                     dlt_pcap&                         pcap_writer,
                                                                     io_broker&                        broker,
-                                                                    task_executor&                    io_rx_executor)
+                                                                    task_executor&                    io_rx_executor,
+                                                                    ddil_transport_profile            transport_profile)
 {
   using no_core_mode_t = ocucp::n2_connection_client_config::no_core;
   using network_mode_t = ocucp::n2_connection_client_config::network;
@@ -789,6 +812,23 @@ ocucp::n2_connection_client_config ocudu::generate_n2_client_config(bool        
     nw_mode.sctp.bind_interface    = amf_cfg.bind_interface;
     nw_mode.sctp.ppid              = NGAP_PPID;
     fill_sctp_network_gateway_config_socket_params(nw_mode.sctp, amf_cfg.sctp);
+    if (transport_profile != ddil_transport_profile::terrestrial) {
+      const ddil_sctp_profile preset = get_ddil_transport_preset(transport_profile).sctp;
+      auto                    raise  = [](auto& opt_val, const auto& floor_val) {
+        if (!opt_val.has_value() || *opt_val < floor_val) {
+          opt_val = floor_val;
+        }
+      };
+      raise(nw_mode.sctp.rto_min, preset.rto_min);
+      raise(nw_mode.sctp.rto_initial, preset.rto_initial);
+      raise(nw_mode.sctp.rto_max, preset.rto_max);
+      raise(nw_mode.sctp.init_max_attempts, preset.init_max_attempts);
+      raise(nw_mode.sctp.max_init_timeo, preset.max_init_timeo);
+      raise(nw_mode.sctp.assoc_max_rxt, preset.assoc_max_rtx);
+      if (!nw_mode.sctp.hb_interval.has_value()) {
+        nw_mode.sctp.hb_interval = preset.hb_interval;
+      }
+    }
   }
 
   return ocucp::n2_connection_client_config{pcap_writer, mode};

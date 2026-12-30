@@ -11,6 +11,7 @@
 #include "ocudu/ran/ntn.h"
 #include "ocudu/ran/rrm.h"
 #include "ocudu/ran/sib/system_info_config.h"
+#include "ocudu/ran/sib/uac_barring_config.h"
 #include "ocudu/ran/slot_point.h"
 #include "ocudu/support/async/async_task.h"
 
@@ -58,6 +59,8 @@ struct du_cell_param_config_request {
   std::vector<rrm_policy_ratio_group> rrm_policy_ratio_list;
   /// SIB update. When present, triggers SIB1 systemInfoValueTag increment.
   std::optional<sib_info> new_sys_info;
+  /// UAC barring update. When present, updates SIB1 uac-BarringInfo and repacks SIB1 without restarting the cell.
+  std::optional<uac_barring_config> uac_barring;
 };
 
 /// Parameters of the DU that need to be configured during operation.

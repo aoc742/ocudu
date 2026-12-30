@@ -68,6 +68,7 @@ add_library(ocudu_ran
         ssb/ssb_helper.cpp
         ssb/ssb_mapping.cpp
         tdd_ul_dl_config.cpp
+        tdd/tdd_tactical_presets.cpp
         drx_config.cpp
         ntn_location_mapping.cpp)
 target_link_libraries(ocudu_ran ocudulog ocuduvec)

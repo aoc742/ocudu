@@ -130,14 +130,16 @@ cu_cp_impl::cu_cp_impl(const cu_cp_configuration& config_, const cu_cp_dependenc
   cu_cp_executor(dependencies.cu_cp_executor),
   timers(dependencies.timers),
   metrics_notifier(dependencies.metrics_notifier),
-  ue_mng(ue_manager_config{.gnb_id              = cfg.node.gnb_id,
-                           .max_nof_ues         = cfg.admission.max_nof_ues,
-                           .drb_config          = cfg.bearers.drb_config,
-                           .max_nof_drbs_per_ue = cfg.admission.max_nof_drbs_per_ue,
-                           .int_algo_pref_list  = cfg.security.int_algo_pref_list,
-                           .enc_algo_pref_list  = cfg.security.enc_algo_pref_list,
-                           .enable_rrc_metrics  = cfg.metrics.layers_cfg.enable_rrc_metrics,
-                           .ue                  = cfg.ue},
+  ue_mng(ue_manager_config{.gnb_id                  = cfg.node.gnb_id,
+                           .max_nof_ues             = cfg.admission.max_nof_ues,
+                           .drb_config              = cfg.bearers.drb_config,
+                           .max_nof_drbs_per_ue     = cfg.admission.max_nof_drbs_per_ue,
+                           .int_algo_pref_list      = cfg.security.int_algo_pref_list,
+                           .enc_algo_pref_list      = cfg.security.enc_algo_pref_list,
+                           .enable_rrc_metrics      = cfg.metrics.layers_cfg.enable_rrc_metrics,
+                           .ue                      = cfg.ue,
+                           .arp_preemption_enabled  = cfg.ddil.arp_preemption_enabled,
+                           .max_total_drbs_per_cell = cfg.ddil.max_total_drbs_per_cell},
          ue_manager_dependencies{.timers         = dependencies.timers,
                                  .cu_cp_executor = dependencies.cu_cp_executor,
                                  .logger         = ocudulog::fetch_basic_logger("CU-UEMNG")}),
@@ -368,6 +370,10 @@ void cu_cp_impl::stop()
   while (!cu_cp_executor.execute([this, token = ev.get_token()]() {
     // Stop statistics gathering.
     statistics_report_timer.stop();
+    for (auto& [amf_idx, timer] : amf_holdover_timers) {
+      timer.stop();
+    }
+    amf_holdover_timers.clear();
     if (metrics_session != nullptr) {
       metrics_session->stop();
     }
@@ -1578,13 +1584,83 @@ cu_cp_impl::handle_new_pdu_session_resource_setup_request(ngap_pdu_session_resou
   auto& bearer_ctxt_mng = cu_up_db.find_cu_up_processor(ue->get_cu_up_index())->get_e1ap_bearer_context_manager();
   auto& du_f1ap_handler = du_db.get_du_processor(ue->get_du_index()).get_f1ap_handler();
 
+  // Enforce optional cell-level DRB admission cap and cross-UE ARP preemption (DEF-DDIL-003).
+  std::optional<ngap_pdu_session_resource_release_command> cross_ue_victim_release;
+  if (cfg.ddil.max_total_drbs_per_cell.has_value() && !request.pdu_session_res_setup_items.empty()) {
+    size_t           needed_drbs         = 0;
+    bool             incoming_may_preempt = false;
+    arp_prio_level_t best_incoming_prio  = 15;
+    five_qi_t        incoming_five_qi    = five_qi_t::invalid;
+    for (const auto& item : request.pdu_session_res_setup_items) {
+      for (const auto& flow : item.qos_flow_setup_request_items) {
+        needed_drbs++;
+        const auto& arp = flow.qos_flow_level_qos_params.alloc_retention_prio;
+        if (arp.may_trigger_preemption) {
+          incoming_may_preempt = true;
+          if (arp.prio_level_arp <= best_incoming_prio) {
+            best_incoming_prio = arp.prio_level_arp;
+            incoming_five_qi   = flow.qos_flow_level_qos_params.qos_desc.get_5qi();
+          }
+        }
+      }
+    }
+
+    const size_t current_cell_drbs = ue_mng.get_total_nof_drbs_in_cell(ue->get_du_index(), ue->get_pci());
+    if (current_cell_drbs + needed_drbs > *cfg.ddil.max_total_drbs_per_cell) {
+      bool admitted_via_preemption = false;
+      if (cfg.ddil.arp_preemption_enabled && incoming_may_preempt) {
+        auto victim = ue_mng.find_cross_ue_preemptable_victim(
+            ue->get_du_index(), ue->get_pci(), request.ue_index, best_incoming_prio);
+        if (victim.has_value()) {
+          logger.warning("ARP cross-UE preemption audit: evicting victim [ue={}, pdu_session_id={}, drb_id={}, "
+                         "arp_prio={}, 5qi={}] to admit incoming [ue={}, arp_prio={}, 5qi={}] (cell_drbs={}/{})",
+                         victim->ue_index,
+                         victim->pdu_session_id,
+                         victim->drb_id,
+                         victim->prio_level_arp,
+                         victim->five_qi,
+                         request.ue_index,
+                         best_incoming_prio,
+                         incoming_five_qi,
+                         current_cell_drbs,
+                         *cfg.ddil.max_total_drbs_per_cell);
+
+          ngap_pdu_session_resource_release_command       rel_cmd;
+          rel_cmd.ue_index = victim->ue_index;
+          ngap_pdu_session_res_to_release_item_rel_cmd rel_item;
+          rel_item.pdu_session_id                              = victim->pdu_session_id;
+          rel_item.pdu_session_res_release_cmd_transfer.cause = ngap_cause_radio_network_t::radio_res_not_available;
+          rel_cmd.pdu_session_res_to_release_list_rel_cmd.emplace(rel_item.pdu_session_id, rel_item);
+          cross_ue_victim_release = std::move(rel_cmd);
+          admitted_via_preemption = true;
+        }
+      }
+
+      if (!admitted_via_preemption) {
+        logger.warning("ue={}: Rejecting PDUSessionResourceSetupRequest: cell DRB cap reached ({}/{}) and no eligible "
+                       "preemptable victim exists",
+                       request.ue_index,
+                       current_cell_drbs,
+                       *cfg.ddil.max_total_drbs_per_cell);
+        ngap_pdu_session_resource_setup_response rejected;
+        for (const auto& item : request.pdu_session_res_setup_items) {
+          ngap_pdu_session_res_setup_failed_item failed_item;
+          failed_item.pdu_session_id              = item.pdu_session_id;
+          failed_item.unsuccessful_transfer.cause = ngap_cause_radio_network_t::radio_res_not_available;
+          rejected.pdu_session_res_failed_to_setup_items.emplace(failed_item.pdu_session_id, failed_item);
+        }
+        return launch_no_op_task(std::move(rejected));
+      }
+    }
+  }
+
   std::optional<async_task<ngap_pdu_session_resource_setup_response>> pdu_setup_task;
   if (request.pdu_session_res_setup_items.empty()) {
     // Pass the NAS PDU of the request to the UE (TS 38.413 sections 8.2.1.2 and 8.3.1.2).
     if (!request.nas_pdu.empty() and ue->get_rrc_ue() != nullptr) {
       ue->get_rrc_ue()->handle_dl_nas_transport_message(request.nas_pdu.copy());
     }
-  } else {
+  } else if (!cross_ue_victim_release.has_value()) {
     pdu_setup_task = launch_async<pdu_session_resource_setup_routine>(request,
                                                                       ue_mng.get_ue_config(),
                                                                       ue->get_security_manager().get_up_as_config(),
@@ -1602,12 +1678,38 @@ cu_cp_impl::handle_new_pdu_session_resource_setup_request(ngap_pdu_session_resou
   return launch_async([this,
                        ue_index = request.ue_index,
                        drbs_before,
+                       deferred_request      = cross_ue_victim_release.has_value()
+                                                   ? std::optional<ngap_pdu_session_resource_setup_request>(request)
+                                                   : std::nullopt,
+                       victim_release        = std::move(cross_ue_victim_release),
                        setup_task            = std::move(pdu_setup_task),
                        eps_fallback_redirect = std::move(eps_fallback_redirect),
                        rejections            = std::move(rejections)](
                           coro_context<async_task<ngap_pdu_session_resource_setup_response>>& ctx) mutable {
     ngap_pdu_session_resource_setup_response setup_response;
     CORO_BEGIN(ctx);
+    if (victim_release.has_value()) {
+      CORO_AWAIT(handle_new_pdu_session_resource_release_command(*victim_release));
+      if (cu_cp_ue* current_ue = ue_mng.find_du_ue(ue_index);
+          current_ue != nullptr && current_ue->get_cu_up_index() != cu_cp_cu_up_index_t::invalid &&
+          deferred_request.has_value()) {
+        auto& cu_up_bearer_mng =
+            cu_up_db.find_cu_up_processor(current_ue->get_cu_up_index())->get_e1ap_bearer_context_manager();
+        auto& du_f1ap_mng = du_db.get_du_processor(current_ue->get_du_index()).get_f1ap_handler();
+        setup_task        = launch_async<pdu_session_resource_setup_routine>(*deferred_request,
+                                                                      ue_mng.get_ue_config(),
+                                                                      current_ue->get_security_manager().get_up_as_config(),
+                                                                      cfg.security.default_security_indication,
+                                                                      cu_up_bearer_mng,
+                                                                      du_f1ap_mng,
+                                                                      current_ue->get_rrc_ue(),
+                                                                      get_cu_cp_rrc_ue_interface(),
+                                                                      get_cu_cp_mobility_manager_handler(),
+                                                                      current_ue->get_task_sched(),
+                                                                      current_ue->get_up_resource_manager(),
+                                                                      logger);
+      }
+    }
     if (setup_task.has_value()) {
       CORO_AWAIT_VALUE(setup_response, std::move(*setup_task));
     }
@@ -2358,7 +2460,81 @@ void cu_cp_impl::handle_n2_disconnection(cu_cp_amf_index_t amf_index)
   logger.warning("Handling N2 disconnection of amf_index={}", amf_index);
 
   common_task_sched.schedule(launch_async<amf_connection_loss_routine>(
-      amf_index, cfg, std::move(plmns), du_db, cell_ctrl.cells(), *this, ue_mng, controller, logger));
+      amf_index,
+      cfg,
+      std::move(plmns),
+      du_db,
+      cell_ctrl.cells(),
+      *this,
+      ue_mng,
+      controller,
+      logger,
+      [this](cu_cp_amf_index_t holdover_amf, std::vector<plmn_identity> /*lost_plmns*/) {
+        start_amf_holdover_timer(holdover_amf);
+      }));
+}
+
+void cu_cp_impl::start_amf_holdover_timer(cu_cp_amf_index_t amf_index)
+{
+  auto& timer = amf_holdover_timers[amf_index];
+  if (!timer.is_valid()) {
+    timer = timer_factory{timers, cu_cp_executor}.create_timer();
+  }
+  timer.stop();
+  timer.set(cfg.ddil.amf_holdover_timeout, [this, amf_index]() { on_amf_holdover_timeout(amf_index); });
+  timer.run();
+}
+
+void cu_cp_impl::on_amf_holdover_timeout(cu_cp_amf_index_t amf_index)
+{
+  if (stopped.load(std::memory_order_relaxed)) {
+    return;
+  }
+
+  std::optional<std::vector<plmn_identity>> lost_plmns =
+      controller.amf_connection_handler().expire_amf_holdover(amf_index);
+  if (!lost_plmns.has_value()) {
+    return;
+  }
+
+  logger.warning("DDIL AMF holdover expired for amf_index={} after {}ms: releasing UEs and deactivating cells",
+                 amf_index,
+                 cfg.ddil.amf_holdover_timeout.count());
+
+  if (!lost_plmns->empty()) {
+    ue_mng.add_blocked_plmns(*lost_plmns);
+  }
+
+  std::set<plmn_identity> connected_plmns;
+  for (const amf_candidate& candidate : controller.amf_connection_handler().get_amf_candidates()) {
+    if (candidate.connected) {
+      connected_plmns.insert(candidate.plmns.begin(), candidate.plmns.end());
+    }
+  }
+
+  std::vector<cell_lifecycle_target> targets = resolve_deactivation_targets(du_db, *lost_plmns, connected_plmns);
+  std::vector<cu_cp_ue_index_t>      ues     = collect_ues_for_amf(ue_mng, amf_index);
+
+  bool scheduled = common_task_sched.schedule(launch_async(
+      [this, targets = std::move(targets), ues = std::move(ues)](coro_context<async_task<void>>& ctx) mutable {
+        CORO_BEGIN(ctx);
+        CORO_AWAIT(launch_async<cell_deactivation_routine>(
+            cell_deactivation_routine_configuration{
+                .ran_node_name   = cfg.node.ran_node_name,
+                .targets         = std::move(targets),
+                .ues_to_release  = std::move(ues),
+                .release_cause   = ngap_cause_t{ngap_cause_transport_t::transport_res_unavailable},
+                .bar_cells_first = false},
+            cell_deactivation_routine_dependencies{.du_db              = du_db,
+                                                   .logical_cells      = cell_ctrl.cells(),
+                                                   .ue_release_handler = *this,
+                                                   .ue_mng             = ue_mng,
+                                                   .logger             = logger}));
+        CORO_RETURN();
+      }));
+  if (!scheduled) {
+    logger.warning("Failed to schedule graceful deactivation after AMF holdover expiry for amf_index={}", amf_index);
+  }
 }
 
 async_task<ngap_write_replace_warning_response>
@@ -2653,6 +2829,18 @@ void cu_cp_impl::handle_amf_reconnection(cu_cp_amf_index_t amf_index)
   }
 
   std::vector<plmn_identity> served_plmns = ngap_db.find_ngap(amf_index)->get_ngap_context().get_supported_plmns();
+
+  // Resolve any active DDIL holdover episodes restored by this AMF or backup AMF failover.
+  std::vector<cu_cp_amf_index_t> resolved_holdovers =
+      controller.amf_connection_handler().resolve_amf_holdover_on_recovery(
+          amf_index, served_plmns, cfg.ddil.failover_to_backup_amf);
+  for (cu_cp_amf_index_t resolved_amf : resolved_holdovers) {
+    if (auto it = amf_holdover_timers.find(resolved_amf); it != amf_holdover_timers.end()) {
+      it->second.stop();
+      amf_holdover_timers.erase(it);
+    }
+    logger.info("DDIL AMF holdover resolved for amf_index={} upon recovery of amf_index={}", resolved_amf, amf_index);
+  }
 
   // The AMF serves its PLMNs again, so accept new UEs for them. This runs after every successful reconnection,
   // including an AMF that connects for the first time through the background retry (e.g. an AMF of the pool that was

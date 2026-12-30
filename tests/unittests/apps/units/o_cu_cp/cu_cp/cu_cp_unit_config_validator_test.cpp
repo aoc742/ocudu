@@ -214,3 +214,29 @@ TEST(cu_cp_unit_config_validator_test, several_amfs_may_serve_the_same_plmn)
 
   ASSERT_TRUE(validate_cu_cp_unit_config(cfg));
 }
+
+TEST(cu_cp_unit_config_validator_test, ddil_satcom_profiles_and_holdover_config_validation)
+{
+  cu_cp_unit_config cfg;
+  cfg.ddil.amf_holdover_enabled                 = true;
+  cfg.ddil.amf_holdover_timeout_ms              = 60000;
+  cfg.ddil.transport_profile                    = "geo_satcom";
+  cfg.ddil.arp_preemption_enabled               = true;
+  cfg.ddil.max_total_drbs_per_cell              = 64;
+  EXPECT_TRUE(validate_cu_cp_unit_config(cfg));
+
+  cfg.ddil.transport_profile = "leo_satcom";
+  EXPECT_TRUE(validate_cu_cp_unit_config(cfg));
+
+  cfg.ddil.transport_profile = "meo_satcom";
+  EXPECT_TRUE(validate_cu_cp_unit_config(cfg));
+
+  // Invalid transport profile string is rejected.
+  cfg.ddil.transport_profile = "lunar_relay";
+  EXPECT_FALSE(validate_cu_cp_unit_config(cfg));
+
+  // Zero holdover timeout when enabled is rejected.
+  cfg.ddil.transport_profile       = "terrestrial";
+  cfg.ddil.amf_holdover_timeout_ms = 0;
+  EXPECT_FALSE(validate_cu_cp_unit_config(cfg));
+}

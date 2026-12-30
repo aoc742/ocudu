@@ -307,6 +307,10 @@ public:
   cu_configurator&                       get_cu_configurator() override { return cu_cp_cfgtr; }
   iab_topology_manager*                  get_iab_topology_manager() override { return iab_topo_mng.get(); }
   const iab_topology_manager*            get_iab_topology_manager() const { return iab_topo_mng.get(); }
+  amf_holdover_metrics                   get_amf_holdover_metrics() const override
+  {
+    return controller.amf_connection_handler().get_holdover_metrics();
+  }
 
 private:
   // Handling of DU events.
@@ -381,6 +385,9 @@ private:
   handle_inter_cu_handover_request(const cu_cp_inter_cu_handover_request& request);
 
   void on_statistics_report_timer_expired();
+
+  void start_amf_holdover_timer(cu_cp_amf_index_t amf_index);
+  void on_amf_holdover_timeout(cu_cp_amf_index_t amf_index);
 
   void schedule_iab_route_update();
   void schedule_iab_e1_up_tnl_update();
@@ -494,6 +501,9 @@ private:
   metrics_handler_impl metrics_hdlr;
 
   unique_timer statistics_report_timer;
+
+  /// Per-AMF DDIL holdover expiry timers.
+  std::unordered_map<cu_cp_amf_index_t, unique_timer> amf_holdover_timers;
 
   std::atomic<bool> stopped{false};
 

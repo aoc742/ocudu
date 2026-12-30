@@ -89,6 +89,8 @@ struct cu_cp_test_env_params {
   std::optional<eps_fallback_configuration> eps_fallback;
   /// E-UTRA bands that the UEs report in their UE capabilities.
   std::vector<uint16_t> ue_supported_eutra_bands;
+  /// DDIL survivability, SATCOM transport, and mission ARP preemption configuration.
+  defense_ddil_config ddil;
 };
 
 class cu_cp_test_environment

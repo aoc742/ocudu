@@ -6,6 +6,7 @@
 #include "cu_cp_unit_config_validator.h"
 #include "ocudu/adt/format.h"
 #include "ocudu/adt/span.h"
+#include "ocudu/gateways/satcom_ddil_profile.h"
 #include "ocudu/ran/i_rnti.h"
 #include "ocudu/ran/nr_cgi.h"
 #include "ocudu/ran/pdcp/pdcp_t_reordering.h"
@@ -935,6 +936,46 @@ static bool validate_cu_cp_iab_appconfig(const cu_cp_unit_iab_config& config)
   return true;
 }
 
+static bool validate_cu_cp_ddil_appconfig(const cu_cp_unit_config& config)
+{
+  if (config.ddil.amf_holdover_enabled && config.ddil.amf_holdover_timeout_ms == 0U) {
+    fmt::print("Invalid cu_cp.ddil.amf_holdover_timeout_ms=0: must be > 0 when amf_holdover_enabled is true.\n");
+    return false;
+  }
+
+  auto profile = parse_ddil_transport_profile(config.ddil.transport_profile);
+  if (!profile.has_value()) {
+    fmt::print("Invalid cu_cp.ddil.transport_profile='{}'. Expected one of: terrestrial, leo_satcom, meo_satcom, "
+               "geo_satcom.\n",
+               config.ddil.transport_profile);
+    return false;
+  }
+
+  // Validate effective DDIL SATCOM SCTP and RAN timer profile when a non-terrestrial preset is selected.
+  if (*profile != ddil_transport_profile::terrestrial) {
+    ddil_transport_preset effective = get_ddil_transport_preset(*profile);
+    effective.ran_timers.ngap_procedure_timeout =
+        std::max(effective.ran_timers.ngap_procedure_timeout,
+                 std::chrono::milliseconds{config.amf_config.procedure_timeout});
+    effective.ran_timers.f1ap_procedure_timeout =
+        std::max(effective.ran_timers.f1ap_procedure_timeout,
+                 std::chrono::milliseconds{config.f1ap_config.procedure_timeout});
+    effective.ran_timers.e1ap_procedure_timeout =
+        std::max(effective.ran_timers.e1ap_procedure_timeout,
+                 std::chrono::milliseconds{config.e1ap_config.procedure_timeout});
+    effective.ran_timers.xnap_procedure_timeout =
+        std::max(effective.ran_timers.xnap_procedure_timeout,
+                 std::chrono::milliseconds{config.xnap_config.procedure_timeout});
+
+    if (auto res = validate_satcom_ddil_profile(effective.sctp, effective.ran_timers, *profile); !res.has_value()) {
+      fmt::print("Invalid DDIL SATCOM transport profile: {}.\n", res.error());
+      return false;
+    }
+  }
+
+  return true;
+}
+
 static bool validate_cu_cp_appconfig(const gnb_id_t gnb_id, const cu_cp_unit_config& config)
 {
   // validate AMF config
@@ -986,6 +1027,10 @@ static bool validate_cu_cp_appconfig(const gnb_id_t gnb_id, const cu_cp_unit_con
   }
 
   if (!validate_cu_cp_iab_appconfig(config.iab)) {
+    return false;
+  }
+
+  if (!validate_cu_cp_ddil_appconfig(config)) {
     return false;
   }
 

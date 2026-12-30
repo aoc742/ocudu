@@ -9,6 +9,7 @@
 #include "../logical_cell_manager.h"
 #include "../ue_manager/ue_manager_impl.h"
 #include "ocudu/support/async/async_task.h"
+#include <functional>
 #include <set>
 #include <utility>
 
@@ -18,6 +19,8 @@ namespace ocudu::ocucp {
 class amf_connection_loss_routine
 {
 public:
+  using holdover_started_callback = std::function<void(cu_cp_amf_index_t, std::vector<plmn_identity>)>;
+
   amf_connection_loss_routine(cu_cp_amf_index_t                 amf_index_,
                               const cu_cp_configuration&        cu_cp_cfg_,
                               std::vector<plmn_identity>        plmns_,
@@ -26,7 +29,8 @@ public:
                               cu_cp_ue_context_release_handler& ue_release_handler_,
                               ue_manager&                       ue_mng_,
                               cu_cp_controller&                 controller_,
-                              ocudulog::basic_logger&           logger_);
+                              ocudulog::basic_logger&           logger_,
+                              holdover_started_callback         on_holdover_started_ = {});
 
   static std::string name() { return "AMF Connection Loss Routine"; }
 
@@ -47,6 +51,7 @@ private:
   ue_manager&                       ue_mng;
   cu_cp_controller&                 controller;
   ocudulog::basic_logger&           logger;
+  holdover_started_callback         on_holdover_started;
 };
 
 } // namespace ocudu::ocucp

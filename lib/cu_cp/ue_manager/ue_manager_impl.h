@@ -22,6 +22,8 @@ struct ue_manager_config {
   security::preferred_ciphering_algorithms        enc_algo_pref_list;
   bool                                            enable_rrc_metrics;
   ue_configuration                                ue;
+  bool                                            arp_preemption_enabled = false;
+  std::optional<uint32_t>                         max_total_drbs_per_cell;
 };
 
 /// Dependencies of the UE manager.
@@ -66,6 +68,16 @@ public:
   /// \param[in] pci PCI of the cell.
   /// \return Vector of pointers to the found UEs.
   std::vector<cu_cp_ue*> find_ues(cu_cp_du_index_t du_index, pci_t pci);
+
+  /// Returns the total number of active DRBs across all UEs served on the given cell.
+  size_t get_total_nof_drbs_in_cell(cu_cp_du_index_t du_index, pci_t pci) const;
+
+  /// Selects the lowest-priority preemptable DRB across other UEs on the given cell with ARP priority strictly
+  /// below \p incoming_prio_level, as per TS 23.501, Section 5.7.2.2.
+  std::optional<arp_preemption_victim> find_cross_ue_preemptable_victim(cu_cp_du_index_t du_index,
+                                                                        pci_t            pci,
+                                                                        cu_cp_ue_index_t exclude_ue_index,
+                                                                        arp_prio_level_t incoming_prio_level) const;
 
   /// \brief Get the UE index of the UE.
   /// \param[in] pci The PCI of the cell the UE is/was connected to.

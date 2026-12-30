@@ -58,6 +58,19 @@ target_link_libraries(sib_test
 target_include_directories(sib_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(sib_test)
 
+add_executable(defense_uac_sib_test defense_uac_sib_test.cpp)
+target_link_libraries(defense_uac_sib_test
+        du_manager_test_helpers
+        ocudu_du_manager
+        ocudu_du_high_unit_helpers
+        ocudu_app_services
+        ocudu_support
+        ocudulog
+        gtest
+        ocudu_gtest_main)
+target_include_directories(defense_uac_sib_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(defense_uac_sib_test)
+
 add_executable(serving_cell_config_converter_test ../du_manager/serving_cell_config_converter_test.cpp)
 target_link_libraries(serving_cell_config_converter_test ocudu_du_manager ocudu_support asn1_utils rrc_nr_asn1 ocudulog gtest ocudu_gtest_main)
 gtest_discover_tests(serving_cell_config_converter_test)

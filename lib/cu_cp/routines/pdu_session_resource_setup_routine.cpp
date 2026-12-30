@@ -183,6 +183,11 @@ void pdu_session_resource_setup_routine::operator()(
       ue_context_mod_request.cu_to_du_rrc_info->ie_exts.emplace().location_meas_info = std::move(location_meas_info);
     }
 
+    // Release any intra-UE DRBs evicted via ARP preemption.
+    for (drb_id_t drb_id : next_config.drb_to_remove_list) {
+      ue_context_mod_request.drbs_to_be_released_list.push_back(drb_id);
+    }
+
     // DRB setup have already added above.
     CORO_AWAIT_VALUE(ue_context_modification_response,
                      f1ap_ue_ctxt_mng.handle_ue_context_modification_request(ue_context_mod_request));
@@ -260,7 +265,7 @@ void pdu_session_resource_setup_routine::operator()(
       if (!fill_rrc_reconfig_args(rrc_reconfig_args,
                                   ue_context_mod_request.srbs_to_be_setup_mod_list,
                                   next_config.pdu_sessions_to_setup_list,
-                                  {} /* No extra DRB to be removed */,
+                                  next_config.drb_to_remove_list,
                                   ue_context_modification_response.du_to_cu_rrc_info,
                                   nas_pdus,
                                   next_config.initial_context_creation ? rrc_ue->generate_meas_config(std::nullopt)
@@ -741,6 +746,12 @@ pdu_session_resource_setup_routine::handle_pdu_session_resource_setup_result(boo
     for (const auto& pdu_session_to_add : next_config.pdu_sessions_to_setup_list) {
       result.pdu_sessions_added_list.push_back(pdu_session_to_add.second);
     }
+    for (const auto& pdu_session_to_mod : next_config.pdu_sessions_to_modify_list) {
+      result.pdu_sessions_modified_list.push_back(pdu_session_to_mod.second);
+    }
+    for (pdu_session_id_t pdu_session_to_rem : next_config.pdu_sessions_to_remove_list) {
+      result.pdu_sessions_removed_list.push_back(pdu_session_to_rem);
+    }
     up_resource_mng.apply_config_update(result);
   } else {
     logger.info("ue={}: \"{}\" failed", setup_msg.ue_index, name());
@@ -815,5 +826,16 @@ void pdu_session_resource_setup_routine::fill_initial_e1ap_bearer_context_modifi
   // Remove PDU sessions.
   for (const auto& pdu_session_id : next_config.pdu_sessions_to_remove_list) {
     e1ap_bearer_context_mod.pdu_session_res_to_rem_list.push_back(pdu_session_id);
+  }
+
+  // Remove preempted DRBs belonging to multi-DRB PDU sessions.
+  for (const auto& [psi, mod_ctxt] : next_config.pdu_sessions_to_modify_list) {
+    if (mod_ctxt.drb_to_remove.empty()) {
+      continue;
+    }
+    e1ap_pdu_session_res_to_modify_item mod_item;
+    mod_item.pdu_session_id = psi;
+    fill_drb_to_remove_list(mod_item.drb_to_rem_list_ng_ran, mod_ctxt.drb_to_remove);
+    e1ap_bearer_context_mod.pdu_session_res_to_modify_list.emplace(psi, std::move(mod_item));
   }
 }

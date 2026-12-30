@@ -810,6 +810,8 @@ struct tdd_ul_dl_pattern_unit_config {
 
 /// TDD configuration. See TS 38.331, \c TDD-UL-DL-ConfigCommon.
 struct du_high_unit_tdd_ul_dl_config {
+  /// Optional named tactical TDD preset ("isr_ul_heavy_5ms", "isr_ul_heavy_2p5ms", "balanced_tactical_5ms").
+  std::optional<std::string>                   preset;
   tdd_ul_dl_pattern_unit_config                pattern1;
   std::optional<tdd_ul_dl_pattern_unit_config> pattern2;
 };

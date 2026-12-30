@@ -12,7 +12,9 @@
 #include "ocudu/ran/rb_id.h"
 #include "ocudu/ran/rlc_mode.h"
 #include "ocudu/ran/up_transport_layer_info.h"
+#include <cstdint>
 #include <map>
+#include <optional>
 
 namespace ocudu::ocucp {
 
@@ -21,6 +23,20 @@ struct up_resource_manager_cfg {
   /// Configuration for available 5QI.
   std::unordered_map<five_qi_t, cu_cp_qos_config> five_qi_config;
   uint8_t                                         max_nof_drbs_per_ue;
+  /// Enables ARP preemption when DRB admission limits are reached, as per TS 23.501, Section 5.7.2.2.
+  bool arp_preemption_enabled = false;
+  /// Optional cell-level DRB admission cap enforced before intra-UE allocation.
+  std::optional<uint32_t> max_total_drbs_per_cell;
+};
+
+/// Identifies a preemptable DRB selected for eviction by ARP admission control (TS 23.501, Section 5.7.2.2).
+struct arp_preemption_victim {
+  cu_cp_ue_index_t ue_index                  = cu_cp_ue_index_t::invalid;
+  pdu_session_id_t pdu_session_id            = pdu_session_id_t::invalid;
+  drb_id_t         drb_id                    = drb_id_t::invalid;
+  arp_prio_level_t prio_level_arp            = 15;
+  five_qi_t        five_qi                   = five_qi_t::invalid;
+  bool             is_only_drb_in_pdu_session = false;
 };
 
 struct up_qos_flow_context {

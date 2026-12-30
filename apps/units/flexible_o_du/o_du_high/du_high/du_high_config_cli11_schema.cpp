@@ -20,6 +20,7 @@
 #include "ocudu/ran/prs/prs_constants.h"
 #include "ocudu/ran/pucch/pucch_mapping.h"
 #include "ocudu/ran/slot_point_extended.h"
+#include "ocudu/ran/tdd/tdd_tactical_presets.h"
 #include "ocudu/scheduler/config/scheduler_expert_config.h"
 #include "ocudu/scheduler/sched_consts.h"
 #include "ocudu/support/cli11_utils.h"
@@ -649,6 +650,11 @@ static void configure_cli11_tdd_ul_dl_pattern_args(CLI::App& app, tdd_ul_dl_patt
 
 static void configure_cli11_tdd_ul_dl_args(CLI::App& app, du_high_unit_tdd_ul_dl_config& tdd_ul_dl_params)
 {
+  add_option(app,
+             "--preset",
+             tdd_ul_dl_params.preset,
+             "Named tactical TDD UL/DL preset (isr_ul_heavy_5ms, isr_ul_heavy_2p5ms, balanced_tactical_5ms)")
+      ->check(CLI::IsMember({"isr_ul_heavy_5ms", "isr_ul_heavy_2p5ms", "balanced_tactical_5ms"}));
   configure_cli11_tdd_ul_dl_pattern_args(app, tdd_ul_dl_params.pattern1);
   // TDD pattern 2.
   // NOTE: As the pattern2 can be configured in the common cell and not in the cell, use a different variable to parse
@@ -3460,8 +3466,22 @@ static void derive_cell_auto_params(du_high_unit_base_cell_config& cell_cfg)
     cell_cfg.scheduler_cfg.policy_cfg.emplace(time_qos_scheduler_config{});
   }
 
-  // If in TDD mode, and pattern was not set, generate a pattern DDDDDDXUUU.
+  // If in TDD mode and a named tactical preset was specified, expand it into pattern1.
   const duplex_mode dplx_mode = band_helper::get_duplex_mode(cell_cfg.band.value());
+  if (dplx_mode == duplex_mode::TDD and cell_cfg.tdd_ul_dl_cfg.has_value() and
+      cell_cfg.tdd_ul_dl_cfg->preset.has_value()) {
+    if (auto preset = parse_tactical_tdd_preset(*cell_cfg.tdd_ul_dl_cfg->preset); preset.has_value()) {
+      const tdd_ul_dl_config_common preset_cfg            = make_tactical_tdd_config(*preset, cell_cfg.common_scs);
+      cell_cfg.tdd_ul_dl_cfg->pattern1.dl_ul_period_slots = preset_cfg.pattern1.dl_ul_tx_period_nof_slots;
+      cell_cfg.tdd_ul_dl_cfg->pattern1.nof_dl_slots       = preset_cfg.pattern1.nof_dl_slots;
+      cell_cfg.tdd_ul_dl_cfg->pattern1.nof_dl_symbols     = preset_cfg.pattern1.nof_dl_symbols;
+      cell_cfg.tdd_ul_dl_cfg->pattern1.nof_ul_slots       = preset_cfg.pattern1.nof_ul_slots;
+      cell_cfg.tdd_ul_dl_cfg->pattern1.nof_ul_symbols     = preset_cfg.pattern1.nof_ul_symbols;
+      cell_cfg.tdd_ul_dl_cfg->pattern2.reset();
+    }
+  }
+
+  // If in TDD mode, and pattern was not set, generate a pattern DDDDDDXUUU.
   if (dplx_mode == duplex_mode::TDD and not cell_cfg.tdd_ul_dl_cfg.has_value()) {
     cell_cfg.tdd_ul_dl_cfg.emplace();
     cell_cfg.tdd_ul_dl_cfg->pattern1.dl_ul_period_slots = 10;

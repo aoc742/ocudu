@@ -246,7 +246,8 @@ public:
   du_cell_index_t get_pcell_index() const { return pcell_index; }
 
   // See interface for documentation.
-  up_resource_manager& get_up_resource_manager() override { return up_mng; }
+  up_resource_manager&       get_up_resource_manager() override { return up_mng; }
+  const up_resource_manager& get_up_resource_manager() const { return up_mng; }
 
   // See interface for documentation.
   ue_task_scheduler& get_task_sched() override { return task_sched; }
