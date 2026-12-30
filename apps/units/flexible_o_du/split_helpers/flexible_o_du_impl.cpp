@@ -4,6 +4,9 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "flexible_o_du_impl.h"
+#include "ocudu/du/du_high/defense_emcon_config.h"
+#include "ocudu/du/du_high/du_high.h"
+#include "ocudu/du/du_high/o_du_high.h"
 #include "ocudu/du/du_low/du_low.h"
 #include "ocudu/du/du_low/o_du_low.h"
 #include "ocudu/du/o_du.h"
@@ -26,6 +29,11 @@ flexible_o_du_impl::~flexible_o_du_impl()
 {
   // Detach from the RU here as well as in stop(): the RU is destroyed before the DU, whose NTN update timers can
   // still reach this adapter. Covers the paths that destroy the O-DU without stopping it first.
+  if (du != nullptr) {
+    if (auto* emcon_handler = du->get_o_du_high().get_du_high().get_emcon_handler(); emcon_handler != nullptr) {
+      emcon_handler->detach_ru_controllers();
+    }
+  }
   ru_doppler_adapt.disconnect();
   ru_iab_timing_sync_adapt.disconnect();
 }
@@ -43,6 +51,11 @@ void flexible_o_du_impl::start()
 void flexible_o_du_impl::stop()
 {
   // Detach from the RU before any member is destroyed.
+  if (du != nullptr) {
+    if (auto* emcon_handler = du->get_o_du_high().get_du_high().get_emcon_handler(); emcon_handler != nullptr) {
+      emcon_handler->detach_ru_controllers();
+    }
+  }
   ru_doppler_adapt.disconnect();
   ru_iab_timing_sync_adapt.disconnect();
   ru->get_controller().get_operation_controller().stop();

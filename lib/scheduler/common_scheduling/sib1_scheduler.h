@@ -10,9 +10,13 @@
 #include "ocudu/ran/slot_point.h"
 #include "ocudu/scheduler/config/scheduler_expert_config.h"
 #include "ocudu/scheduler/sched_consts.h"
+#include <chrono>
+#include <cstdint>
+#include <optional>
 
 namespace ocudu {
 
+class emcon_controller;
 struct cell_slot_resource_allocator;
 enum class ssb_pattern_case;
 
@@ -28,6 +32,33 @@ public:
 
   /// \brief Update the SIB1 PDU version.
   void handle_sib1_update_indication(unsigned version, units::bytes sib1_payload_size);
+
+  /// Attaches an optional runtime EMCON controller for silence gating and LPI/LPD overrides.
+  void set_emcon_controller(emcon_controller* ctrl) { emcon_ctrl = ctrl; }
+
+  /// Sets an optional runtime LPI SIB1 retransmission periodicity override.
+  void set_lpi_sib1_rtx_period_override(std::optional<std::chrono::milliseconds> period_ms);
+
+  /// Returns the locally configured LPI SIB1 retransmission periodicity override, if any.
+  std::optional<std::chrono::milliseconds> get_lpi_sib1_rtx_period_override() const
+  {
+    return lpi_sib1_rtx_period_override;
+  }
+
+  /// Enables or disables on-demand SIB1 suppression for minimal-beacon LPI operation.
+  void set_on_demand_sib1_only(bool enabled) { on_demand_sib1_only = enabled; }
+
+  /// Returns true if periodic SIB1 transmissions are suppressed unless triggered on demand.
+  bool is_on_demand_sib1_only() const { return on_demand_sib1_only; }
+
+  /// Triggers a single on-demand SIB1 broadcast occasion when on-demand suppression is active.
+  void trigger_on_demand_sib1() { on_demand_sib1_pending = true; }
+
+  /// Sets a 64-bit tactical beam bitmask restricting SIB1 scheduling to selected SSB beams.
+  void set_lpi_ssb_beam_mask(uint64_t beam_mask) { lpi_ssb_beam_mask = beam_mask; }
+
+  /// Returns the locally configured 64-bit LPI SSB beam bitmask.
+  uint64_t get_lpi_ssb_beam_mask() const { return lpi_ssb_beam_mask; }
 
   /// Called when cell is deactivated.
   void stop();
@@ -83,6 +114,17 @@ private:
   /// Pending new SIB1 PDU to be applied.
   unsigned     pending_version = 0;
   units::bytes pending_sib1_len;
+
+  /// Optional EMCON controller driving RF silence and LPI/LPD overrides.
+  emcon_controller* emcon_ctrl = nullptr;
+  /// Optional local LPI SIB1 retransmission periodicity override.
+  std::optional<std::chrono::milliseconds> lpi_sib1_rtx_period_override;
+  /// Suppresses periodic SIB1 transmissions unless triggered on demand when true.
+  bool on_demand_sib1_only = false;
+  /// Pending one-shot trigger for an on-demand SIB1 transmission.
+  bool on_demand_sib1_pending = false;
+  /// Local 64-bit LPI SSB tactical beam enable bitmask.
+  uint64_t lpi_ssb_beam_mask = ~uint64_t{0};
 };
 
 } // end of namespace ocudu

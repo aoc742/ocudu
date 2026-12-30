@@ -72,6 +72,9 @@ public:
   void handle_positioning_measurement_request(const positioning_measurement_request& req) override;
   void handle_positioning_measurement_stop(const positioning_measurement_stop_request& req) override;
 
+  // Defense EMCON/LPI/stealth runtime control.
+  defense_emcon_handler* get_emcon_handler() override { return emcon_ctrl.get(); }
+
 private:
   const scheduler_expert_config expert_params;
 
@@ -85,6 +88,9 @@ private:
 
   /// Container of DU Cell-specific resources.
   slotted_id_table<du_cell_index_t, std::unique_ptr<cell_scheduler>, MAX_NOF_DU_CELLS> cells;
+
+  /// Shared runtime EMCON/LPI/stealth controller for all cells managed by this scheduler.
+  std::unique_ptr<emcon_controller> emcon_ctrl;
 };
 
 } // namespace ocudu

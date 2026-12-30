@@ -20,7 +20,8 @@ generate_ru_config(const std::variant<ru_sdr_unit_config, ru_ofh_unit_parsed_con
   if (const auto* ru = std::get_if<ru_sdr_unit_config>(&ru_cfg)) {
     return flexible_o_du_unit_config::ru_config{.config            = ru->metrics_cfg.metrics_cfg,
                                                 .enable_ru_metrics = ru->metrics_cfg.enable_ru_metrics,
-                                                .rx_gain_dB        = static_cast<float>(ru->rx_gain_dB)};
+                                                .rx_gain_dB        = static_cast<float>(ru->rx_gain_dB),
+                                                .tx_gain_dB        = static_cast<float>(ru->tx_gain_dB)};
   }
 
   if (const auto* ru = std::get_if<ru_dummy_unit_config>(&ru_cfg)) {

@@ -15,6 +15,7 @@
 
 namespace ocudu {
 
+class emcon_controller;
 struct si_scheduling_update_request;
 
 /// Class responsible for scheduling SIB1 and SI-messages given the cell configuration.
@@ -33,6 +34,13 @@ public:
 
   /// \note Must be called from the cell scheduler executor.
   void handle_pws_si_update_request(const pws_si_scheduling_update_request& req);
+
+  /// Attaches an optional runtime EMCON controller for silence gating and LPI/LPD overrides.
+  void set_emcon_controller(emcon_controller* ctrl)
+  {
+    emcon_ctrl = ctrl;
+    sib1_sched.set_emcon_controller(ctrl);
+  }
 
   void stop();
 
@@ -117,7 +125,8 @@ private:
   /// paging occasion. \c std::nullopt if no notification is currently pending.
   std::optional<slot_point_extended> pws_notif_until_slot;
 
-  slot_point last_sl_tx;
+  slot_point        last_sl_tx;
+  emcon_controller* emcon_ctrl = nullptr;
 };
 
 } // namespace ocudu

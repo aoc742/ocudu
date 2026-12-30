@@ -10,7 +10,10 @@
 using namespace ocudu;
 
 scheduler_impl::scheduler_impl(const scheduler_config& sched_cfg_) :
-  expert_params(sched_cfg_.expert_params), logger(ocudulog::fetch_basic_logger("SCHED")), cfg_mng(sched_cfg_)
+  expert_params(sched_cfg_.expert_params),
+  logger(ocudulog::fetch_basic_logger("SCHED")),
+  cfg_mng(sched_cfg_),
+  emcon_ctrl(std::make_unique<emcon_controller>())
 {
 }
 
@@ -29,7 +32,8 @@ bool scheduler_impl::handle_cell_configuration_request(const sched_cell_configur
 
   // Create a new cell scheduler instance.
   cells.emplace(msg.cell_index,
-                std::make_unique<cell_scheduler>(expert_params, msg, *cell_cfg, *groups[msg.cell_group_index]));
+                std::make_unique<cell_scheduler>(
+                    expert_params, msg, *cell_cfg, *groups[msg.cell_group_index], emcon_ctrl.get()));
 
   return true;
 }

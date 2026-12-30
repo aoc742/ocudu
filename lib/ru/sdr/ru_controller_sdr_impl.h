@@ -135,6 +135,29 @@ public:
   double  get_sampling_rate_hz() const override { return srate_hz; }
 };
 
+/// SDR Radio Unit EMCON transmit-mute controller implementation.
+class ru_emcon_controller_sdr_impl : public ru_emcon_controller
+{
+  std::vector<lower_phy_sector*> phy_sectors;
+
+public:
+  ru_emcon_controller_sdr_impl() = default;
+
+  explicit ru_emcon_controller_sdr_impl(std::vector<lower_phy_sector*> phy_sectors_) :
+    phy_sectors(std::move(phy_sectors_))
+  {
+  }
+
+  // See interface for documentation.
+  bool set_emcon_tx_mute(bool mute) override;
+
+  // See interface for documentation.
+  bool is_emcon_tx_muted() const override;
+
+  // See interface for documentation.
+  uint64_t get_emcon_muted_tx_slots() const override;
+};
+
 /// SDR Radio Unit controller implementation.
 class ru_controller_sdr_impl : public ru_controller, public ru_operation_controller
 {
@@ -166,6 +189,9 @@ public:
   ru_timing_sync_controller* get_timing_sync_controller() override { return &timing_sync_controller; }
 
   // See interface for documentation.
+  ru_emcon_controller* get_emcon_controller() override { return &emcon_controller; }
+
+  // See interface for documentation.
   void start() override;
 
   // See interface for documentation.
@@ -187,6 +213,7 @@ private:
   ru_center_frequency_controller_sdr_impl              center_freq_controller;
   ru_tx_time_offset_controller_sdr_impl                tx_time_offset_controller;
   ru_timing_sync_controller_sdr_impl                   timing_sync_controller;
+  ru_emcon_controller_sdr_impl                         emcon_controller;
 };
 
 } // namespace ocudu

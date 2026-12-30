@@ -39,6 +39,25 @@ public:
   /// Compute the TPC command for the PUSCH with the objective set to reach the target SINR.
   uint8_t compute_tpc_command(slot_point pusch_slot);
 
+  /// Sets runtime stealth UL SINR target backoff in dB (non-negative).
+  void set_stealth_power_backoff_db(float backoff_db);
+
+  /// Returns the currently active stealth UL SINR target backoff in dB.
+  float get_stealth_power_backoff_db() const { return stealth_power_backoff_db; }
+
+  /// Sets an optional runtime stealth upper cap on closed-loop adjustment f_cl_pw_control in dB.
+  void set_stealth_power_cap_db(std::optional<float> cap_db);
+
+  /// Returns the optional stealth upper cap on closed-loop adjustment f_cl_pw_control in dB.
+  std::optional<float> get_stealth_power_cap_db() const { return stealth_power_cap_db; }
+
+  /// Returns the latest closed-loop adjustment f_cl_pw_control if initialized.
+  std::optional<int> get_latest_f_cl_pw_control() const
+  {
+    return latest_pusch_pw_control.has_value() ? std::optional<int>{latest_pusch_pw_control->f_cl_pw_control}
+                                               : std::nullopt;
+  }
+
 private:
   /// This variable defines how many PUSCH PRB allocations needs to be stored in the internal ring-buffer; it is the
   /// maximum expected delay (in slots) between the for which slot the PUSCH is scheduled and the slot at which the PHR
@@ -111,6 +130,11 @@ private:
   };
   /// \brief Ring of PUSCH power allocation parameters indexed by slot.
   circular_array<pusch_pw_ctrl_data, get_allocator_ring_size_gt_min(MAX_PHR_IND_DELAY_SLOTS)> pusch_pw_ctrl_grid;
+
+  /// Runtime stealth UL SINR target backoff in dB.
+  float stealth_power_backoff_db = 0.0f;
+  /// Optional runtime stealth cap on closed-loop power control adjustment f_cl_pw_control in dB.
+  std::optional<float> stealth_power_cap_db;
 
   ocudulog::basic_logger& logger;
 };

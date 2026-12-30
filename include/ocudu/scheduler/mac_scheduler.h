@@ -17,6 +17,8 @@
 
 namespace ocudu {
 
+class defense_emcon_handler;
+
 class mac_scheduler : public scheduler_configurator,
                       public scheduler_ue_configurator,
                       public scheduler_rach_handler,
@@ -30,6 +32,9 @@ class mac_scheduler : public scheduler_configurator,
 {
 public:
   virtual ~mac_scheduler() = default;
+
+  /// Returns the runtime defense EMCON/LPI/stealth handler or nullptr if unsupported.
+  virtual defense_emcon_handler* get_emcon_handler() { return nullptr; }
 };
 
 } // namespace ocudu

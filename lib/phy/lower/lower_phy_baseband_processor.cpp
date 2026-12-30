@@ -139,6 +139,17 @@ void lower_phy_baseband_processor::dl_process(baseband_gateway_timestamp bb_time
       downlink_processor.process(apply_timestamp_sfn0_ref(bb_timestamp, /*fine_off=*/0));
   ocudu_assert(result.buffer, "The buffer must be valid.");
 
+  // Enforce zero-emission EMCON TX mute while preserving downlink TTI cadence and uplink receive processing.
+  if (OCUDU_UNLIKELY(emcon_tx_muted.load(std::memory_order_acquire))) {
+    baseband_gateway_buffer_writer& writer = result.buffer->get_writer();
+    for (unsigned ch = 0, nof_ch = writer.get_nof_channels(); ch != nof_ch; ++ch) {
+      span<ci16_t> samples = writer.get_channel_buffer(ch);
+      std::fill(samples.begin(), samples.end(), ci16_t{0, 0});
+    }
+    result.metadata.is_empty = true;
+    emcon_muted_tx_slots.fetch_add(1U, std::memory_order_relaxed);
+  }
+
   const unsigned bb_nof_samples = result.buffer->get_nof_samples();
   if (result.metadata.is_empty) {
     dl_non_empty_streak = 0;

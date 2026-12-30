@@ -14,6 +14,8 @@
 
 namespace ocudu {
 
+class defense_emcon_handler;
+
 /// \brief Interface from MAC to a scheduler implementation.
 class mac_scheduler_adapter : public mac_scheduler_configurator,
                               public mac_scheduler_ce_info_handler,
@@ -32,6 +34,9 @@ public:
   /// \brief Gets the positioning measurement handler.
   /// \return Positioning measurement handler.
   virtual mac_positioning_measurement_handler& get_positioning_handler() = 0;
+
+  /// Returns the runtime defense EMCON/LPI/stealth handler or nullptr if unsupported.
+  virtual defense_emcon_handler* get_emcon_handler() { return nullptr; }
 };
 
 } // namespace ocudu

@@ -114,6 +114,8 @@ public:
 
   mac_positioning_measurement_handler& get_positioning_handler() override { return *pos_handler; }
 
+  defense_emcon_handler* get_emcon_handler() override { return sched_impl->get_emcon_handler(); }
+
   void handle_slice_reconfiguration_request(const du_cell_slice_reconfig_request& req) override;
 
   void handle_ntn_ul_ta_update(const sched_cell_ntn_ul_ta_update& req) override;

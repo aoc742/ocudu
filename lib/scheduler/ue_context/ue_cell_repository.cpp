@@ -75,6 +75,18 @@ void ue_cell_repository::deactivate()
   cell_harqs.stop();
 }
 
+void ue_cell_repository::apply_stealth_power_control(float ul_sinr_backoff_db, std::optional<float> ul_power_cap_db)
+{
+  stealth_ul_sinr_backoff_db = ul_sinr_backoff_db;
+  stealth_ul_power_cap_db    = ul_power_cap_db;
+  for (auto& ue_ptr : ues) {
+    ue_ptr->get_pusch_power_controller().set_stealth_power_backoff_db(ul_sinr_backoff_db);
+    ue_ptr->get_pusch_power_controller().set_stealth_power_cap_db(ul_power_cap_db);
+    ue_ptr->get_pucch_power_controller().set_stealth_power_backoff_db(ul_sinr_backoff_db);
+    ue_ptr->get_pucch_power_controller().set_stealth_power_cap_db(ul_power_cap_db);
+  }
+}
+
 ue_cell& ue_cell_repository::add_ue(const ue_configuration& ue_cfg,
                                     serv_cell_index_t       serv_cell_index,
                                     ue_pcell_state*         ue_pcell_fsm,
@@ -97,6 +109,10 @@ ue_cell& ue_cell_repository::add_ue(const ue_configuration& ue_cfg,
   components.ue_mcs_calculator    = mcs_calculator_pool.get(ue_cell_cfg.cell_cfg_common, *components.channel_state);
   components.pusch_pwr_controller = pusch_pwr_controller_pool.get(ue_cell_cfg, *components.channel_state, logger);
   components.pucch_pwr_controller = pucch_pwr_controller_pool.get(ue_cell_cfg, logger);
+  components.pusch_pwr_controller->set_stealth_power_backoff_db(stealth_ul_sinr_backoff_db);
+  components.pusch_pwr_controller->set_stealth_power_cap_db(stealth_ul_power_cap_db);
+  components.pucch_pwr_controller->set_stealth_power_backoff_db(stealth_ul_sinr_backoff_db);
+  components.pucch_pwr_controller->set_stealth_power_cap_db(stealth_ul_power_cap_db);
   components.config_grant_state   = cg_state_pool.get();
 
   // Add UE in the repository.

@@ -10,6 +10,8 @@
 #include "ocudu/ran/pucch/pucch_info.h"
 #include "ocudu/scheduler/result/pucch_info.h"
 #include "ocudu/support/format/fmt_to_c_str.h"
+#include <algorithm>
+#include <cmath>
 
 using namespace ocudu;
 
@@ -113,6 +115,22 @@ static float compute_delta_tf(pucch_format   format,
   return delta_tf;
 }
 
+void pucch_power_controller::set_stealth_power_backoff_db(float backoff_db)
+{
+  if (!std::isfinite(backoff_db)) {
+    return;
+  }
+  stealth_power_backoff_db = std::max(0.0f, backoff_db);
+}
+
+void pucch_power_controller::set_stealth_power_cap_db(std::optional<float> cap_db)
+{
+  if (cap_db.has_value() && !std::isfinite(*cap_db)) {
+    return;
+  }
+  stealth_power_cap_db = cap_db;
+}
+
 uint8_t pucch_power_controller::get_tpc(float sinr_to_target_diff)
 {
   static constexpr uint8_t default_tpc = 1;
@@ -121,11 +139,21 @@ uint8_t pucch_power_controller::get_tpc(float sinr_to_target_diff)
   }
 
   // [Implementation-defined] We aim at keeping the power control adjustment within the limits given in \ref
-  // g_cl_pw_control_bounds.
-  const int max_g_cl_pw_control_increment =
-      g_cl_pw_control_bounds.stop() - latest_pucch_pw_control.value().g_cl_pw_control;
-  const int max_g_cl_pw_control_decrement =
-      latest_pucch_pw_control.value().g_cl_pw_control - g_cl_pw_control_bounds.start();
+  // g_cl_pw_control_bounds, further bounded by any active stealth power cap.
+  int effective_upper_bound = g_cl_pw_control_bounds.stop();
+  if (stealth_power_cap_db.has_value()) {
+    effective_upper_bound = std::min(effective_upper_bound, static_cast<int>(std::floor(*stealth_power_cap_db)));
+    effective_upper_bound = std::max(effective_upper_bound, g_cl_pw_control_bounds.start());
+  }
+
+  const int current_g_cl                  = latest_pucch_pw_control.value().g_cl_pw_control;
+  const int max_g_cl_pw_control_increment = effective_upper_bound - current_g_cl;
+  const int max_g_cl_pw_control_decrement = current_g_cl - g_cl_pw_control_bounds.start();
+
+  // Step UE PUCCH TX power down when current adjustment exceeds the active stealth cap.
+  if (current_g_cl > effective_upper_bound and max_g_cl_pw_control_decrement >= 1) {
+    return 0U;
+  }
 
   // [Implementation-defined] In the following, we compute the TPC command based on the SINR difference, to approximate
   // the mapping in Table 7.2.1-1, TS 38.213. The mapping we use is the following:
@@ -373,14 +401,16 @@ uint8_t pucch_power_controller::compute_tpc_command(slot_point pucch_slot)
     return default_tpc;
   }
 
-  // The TPC command should be computed based on the largest SINR-to-target difference among the considered Formats.
-  // This should ensure that both SINRs aren't below their respective targets.
+  // The TPC command should be computed based on the largest SINR-to-target difference among the considered Formats,
+  // lowered by the active stealth UL SINR target backoff.
   float max_sinr_to_target_diff = std::numeric_limits<float>::lowest();
   if (res_params.format_01() != pucch_format::FORMAT_1) {
-    max_sinr_to_target_diff = std::max(max_sinr_to_target_diff, target_sinr_dB_01 - sinr_dB_01.average());
+    max_sinr_to_target_diff =
+        std::max(max_sinr_to_target_diff, (target_sinr_dB_01 - stealth_power_backoff_db) - sinr_dB_01.average());
   }
   if (res_params.format_234() != pucch_format::FORMAT_4) {
-    max_sinr_to_target_diff = std::max(max_sinr_to_target_diff, target_sinr_dB_234 - sinr_dB_234.average());
+    max_sinr_to_target_diff =
+        std::max(max_sinr_to_target_diff, (target_sinr_dB_234 - stealth_power_backoff_db) - sinr_dB_234.average());
   }
   uint8_t tpc = get_tpc(max_sinr_to_target_diff);
 
