@@ -105,3 +105,16 @@ if (ZEROMQ_FOUND AND ENABLE_ZEROMQ)
     target_link_libraries(defense_antijam_test ocudu_radio_zmq ocudu_radio)
 endif (ZEROMQ_FOUND AND ENABLE_ZEROMQ)
 gtest_discover_tests(defense_antijam_test)
+
+add_executable(mobile_sync_hop_test mobile_sync_hop_test.cpp)
+target_link_libraries(mobile_sync_hop_test
+        ocudu_sched
+        sched_config
+        scheduler_test_suite
+        sched_test_doubles
+        sched_rrm
+        ocudu_du_config_validators
+        ocudu_du_high_unit_helpers
+        gtest
+        ocudu_gtest_main)
+gtest_discover_tests(mobile_sync_hop_test)

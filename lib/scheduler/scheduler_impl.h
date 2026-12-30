@@ -84,6 +84,13 @@ public:
                                          span<const float> prb_power_dbm) override;
   void configure_antijam(du_cell_index_t cell_index, const antijam_config& cfg) override;
 
+  // Synchronized bubble frequency hop control.
+  expected<sync_hop_status, std::string> schedule_sync_hop(du_cell_index_t         cell_index,
+                                                           const sync_hop_request& req) override;
+  sync_hop_status                        get_sync_hop_status(du_cell_index_t cell_index) const override;
+  expected<sync_hop_status, std::string> abort_sync_hop(du_cell_index_t  cell_index,
+                                                        std::string_view reason = "operator_abort") override;
+
 private:
   const scheduler_expert_config expert_params;
 

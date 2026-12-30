@@ -12,6 +12,7 @@
 #include "ocudu/ran/resource_allocation/rb_bitmap.h"
 #include "ocudu/ran/resource_block.h"
 #include "ocudu/ran/slot_point.h"
+#include "ocudu/scheduler/synchronized_freq_hop.h"
 #include <chrono>
 #include <cstdint>
 #include <optional>
@@ -240,8 +241,8 @@ struct antijam_escape_command {
   bool                   force = false;
 };
 
-/// Runtime control interface for cell anti-jam notching, status queries, and escape-channel retuning.
-class scheduler_antijam_handler
+/// Runtime control interface for cell anti-jam notching, status queries, escape-channel retuning, and synchronized hopping.
+class scheduler_antijam_handler : public scheduler_sync_hop_handler
 {
 public:
   virtual ~scheduler_antijam_handler() = default;

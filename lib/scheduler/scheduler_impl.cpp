@@ -387,3 +387,31 @@ void scheduler_impl::configure_antijam(du_cell_index_t cell_index, const antijam
   }
   cells[cell_index]->configure_antijam(cfg);
 }
+
+expected<sync_hop_status, std::string> scheduler_impl::schedule_sync_hop(du_cell_index_t         cell_index,
+                                                                         const sync_hop_request& req)
+{
+  if (not cells.contains(cell_index)) {
+    return make_unexpected(fmt::format("Cell index {} does not exist", fmt::underlying(cell_index)));
+  }
+  return cells[cell_index]->schedule_sync_hop(req);
+}
+
+sync_hop_status scheduler_impl::get_sync_hop_status(du_cell_index_t cell_index) const
+{
+  if (not cells.contains(cell_index)) {
+    sync_hop_status status;
+    status.cell_index = cell_index;
+    return status;
+  }
+  return cells[cell_index]->get_sync_hop_status();
+}
+
+expected<sync_hop_status, std::string> scheduler_impl::abort_sync_hop(du_cell_index_t  cell_index,
+                                                                      std::string_view reason)
+{
+  if (not cells.contains(cell_index)) {
+    return make_unexpected(fmt::format("Cell index {} does not exist", fmt::underlying(cell_index)));
+  }
+  return cells[cell_index]->abort_sync_hop(reason);
+}
