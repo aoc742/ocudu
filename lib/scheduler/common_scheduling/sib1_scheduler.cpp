@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "sib1_scheduler.h"
+#include "../defense/emcon_controller.h"
 #include "../support/dci_builder.h"
 #include "../support/dmrs_helpers.h"
 #include "../support/pdcch/pdcch_type0_helpers.h"
@@ -64,6 +65,15 @@ void sib1_scheduler::handle_sib1_update_indication(unsigned version, units::byte
   pending_sib1_len = new_sib1_payload_size;
 }
 
+void sib1_scheduler::set_lpi_sib1_rtx_period_override(std::optional<std::chrono::milliseconds> period_ms)
+{
+  if (period_ms.has_value() && !is_valid_lpi_sib1_period(*period_ms)) {
+    logger.warning("Ignoring invalid LPI SIB1 retransmission periodicity override={} ms.", period_ms->count());
+    return;
+  }
+  lpi_sib1_rtx_period_override = period_ms;
+}
+
 void sib1_scheduler::run_slot(cell_slot_resource_allocator& res_grid)
 {
   // NOTE:
@@ -81,19 +91,55 @@ void sib1_scheduler::run_slot(cell_slot_resource_allocator& res_grid)
     return;
   }
 
+  // Resolve effective SIB1 retransmission period, on-demand suppression, and beam mask.
+  std::chrono::milliseconds effective_sib1_rtx_period = sib1_rtx_period;
+  if (emcon_ctrl != nullptr) {
+    if (const auto ctrl_override = emcon_ctrl->get_lpi_sib1_rtx_period_override(); ctrl_override.has_value()) {
+      effective_sib1_rtx_period = *ctrl_override;
+    } else if (lpi_sib1_rtx_period_override.has_value()) {
+      effective_sib1_rtx_period = *lpi_sib1_rtx_period_override;
+    }
+  } else if (lpi_sib1_rtx_period_override.has_value()) {
+    effective_sib1_rtx_period = *lpi_sib1_rtx_period_override;
+  }
+
+  const bool is_emcon_silent = (emcon_ctrl != nullptr && emcon_ctrl->is_rx_only_silent());
+  const bool effective_on_demand_only =
+      on_demand_sib1_only || (emcon_ctrl != nullptr && emcon_ctrl->is_on_demand_sib1_only());
+  uint64_t effective_beam_mask = lpi_ssb_beam_mask;
+  if (emcon_ctrl != nullptr) {
+    effective_beam_mask &= emcon_ctrl->get_lpi_ssb_beam_mask();
+  }
+
   // The sib1_rtx_period_slots is expressed in unit of slots.
   slot_point     sl_point                = res_grid.slot;
-  const unsigned sib1_rtx_period_slots   = sib1_rtx_period.count() * sl_point.nof_slots_per_subframe();
+  const unsigned sib1_rtx_period_slots   = effective_sib1_rtx_period.count() * sl_point.nof_slots_per_subframe();
   const unsigned sib1_newtx_period_slots = sib1_newtx_period.count() * sl_point.nof_slots_per_subframe();
+
+  bool scheduled_any_on_demand = false;
 
   // For each SSB candidate, check if the SIB1 needs to be allocated in this slot.
   for (unsigned ssb_idx = 0; ssb_idx != L_max; ++ssb_idx) {
-    // Do not schedule the SIB1 for the SSB indices that are not used.
-    if (not cell_cfg.params.ssb_cfg.ssb_beams.is_transmitted(ssb_idx)) {
+    // Do not schedule the SIB1 for the SSB indices that are not used or masked by LPI beam control.
+    if (not cell_cfg.params.ssb_cfg.ssb_beams.is_transmitted(ssb_idx) or ssb_idx >= 64U or
+        (((effective_beam_mask >> ssb_idx) & 1ULL) == 0ULL)) {
       continue;
     }
 
-    if (sl_point.count() % sib1_rtx_period_slots == sib1_type0_pdcch_css_slots[ssb_idx].count()) {
+    if (sl_point.count() % sib1_rtx_period_slots ==
+        sib1_type0_pdcch_css_slots[ssb_idx].count() % sib1_rtx_period_slots) {
+      if (is_emcon_silent) {
+        emcon_ctrl->record_suppressed_sib1();
+        continue;
+      }
+
+      if (effective_on_demand_only and not on_demand_sib1_pending) {
+        if (emcon_ctrl != nullptr) {
+          emcon_ctrl->record_suppressed_sib1();
+        }
+        continue;
+      }
+
       // Ensure slot for SIB1 has DL enabled.
       if (not cell_cfg.is_dl_enabled(sl_point)) {
         logger.error("Could not allocate SIB1 for SSB index {} as slot is not DL enabled.", ssb_idx);
@@ -138,10 +184,17 @@ void sib1_scheduler::run_slot(cell_slot_resource_allocator& res_grid)
           break;
         }
       }
+      if (is_sib1_scheduled and effective_on_demand_only) {
+        scheduled_any_on_demand = true;
+      }
       if (not is_sib1_scheduled) {
         logger.error("No valid PDSCH time domain resource exists to schedule SIB1");
       }
     }
+  }
+
+  if (scheduled_any_on_demand) {
+    on_demand_sib1_pending = false;
   }
 }
 

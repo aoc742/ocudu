@@ -98,6 +98,9 @@ public:
   {
     controller->set_rf_frontend_blanking_controller(ctrl);
   }
+  void     set_emcon_tx_mute(bool mute) override { controller->set_emcon_tx_mute(mute); }
+  bool     is_emcon_tx_muted() const override { return controller->is_emcon_tx_muted(); }
+  uint64_t get_emcon_muted_tx_slots() const override { return controller->get_emcon_muted_tx_slots(); }
   uint64_t get_late_tx_deadlines() const override { return controller->get_late_tx_deadlines(); }
   uint64_t get_tx_slot_count() const override { return controller->get_tx_slot_count(); }
   uint64_t get_ul_late_packets() const override { return controller->get_ul_late_packets(); }

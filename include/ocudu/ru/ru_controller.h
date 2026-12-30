@@ -140,6 +140,22 @@ public:
   virtual double get_sampling_rate_hz() const = 0;
 };
 
+/// Radio Unit EMCON downlink transmit-mute control interface.
+class ru_emcon_controller
+{
+public:
+  virtual ~ru_emcon_controller() = default;
+
+  /// Enables or disables instant EMCON TX mute across all sectors.
+  virtual bool set_emcon_tx_mute(bool mute) = 0;
+
+  /// Returns true if EMCON TX mute is active across all sectors.
+  virtual bool is_emcon_tx_muted() const = 0;
+
+  /// Returns the total number of EMCON-muted TX slots across all sectors.
+  virtual uint64_t get_emcon_muted_tx_slots() const = 0;
+};
+
 /// \brief Radio Unit - control interface.
 ///
 /// Allows starting and stopping the Radio Unit.
@@ -171,6 +187,9 @@ public:
 
   /// Returns the timing synchronization controller of this Radio Unit or nullptr if unsupported.
   virtual ru_timing_sync_controller* get_timing_sync_controller() { return nullptr; }
+
+  /// Returns the EMCON controller of this Radio Unit or nullptr if unsupported.
+  virtual ru_emcon_controller* get_emcon_controller() { return nullptr; }
 };
 
 } // namespace ocudu

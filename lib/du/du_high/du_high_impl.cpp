@@ -223,3 +223,8 @@ ocudu_ntn::ntn_configuration_manager* du_high_impl::get_ntn_configuration_manage
 {
   return du_mng->get_ntn_configuration_manager();
 }
+
+defense_emcon_handler* du_high_impl::get_emcon_handler()
+{
+  return mac != nullptr ? mac->get_emcon_handler() : nullptr;
+}

@@ -15,6 +15,8 @@
 
 namespace ocudu {
 
+class defense_emcon_handler;
+
 class mac_interface : public mac_manager
 {
 public:
@@ -38,6 +40,9 @@ public:
 
   /// Returns Paging handler.
   virtual mac_paging_information_handler& get_cell_paging_info_handler() = 0;
+
+  /// Returns the runtime defense EMCON/LPI/stealth handler or nullptr if unsupported.
+  virtual defense_emcon_handler* get_emcon_handler() { return nullptr; }
 };
 
 } // namespace ocudu

@@ -118,6 +118,7 @@ void ru_controller_sdr_impl::set_lower_phy_sectors(std::vector<lower_phy_sector*
                                                                    capabilities.get<radio_rx_frequency_control>());
   tx_time_offset_controller = ru_tx_time_offset_controller_sdr_impl(lower_phy_sectors);
   timing_sync_controller    = ru_timing_sync_controller_sdr_impl(lower_phy_sectors, srate_MHz * 1e6);
+  emcon_controller          = ru_emcon_controller_sdr_impl(lower_phy_sectors);
 }
 
 bool ru_gain_controller_sdr_impl::set_tx_gain(unsigned port_id, double gain_dB)
@@ -204,4 +205,37 @@ int64_t ru_timing_sync_controller_sdr_impl::get_sfn0_fine_offset(unsigned sector
     return phy_sectors[sector_id]->get_controller().get_sfn0_fine_offset();
   }
   return 0;
+}
+
+bool ru_emcon_controller_sdr_impl::set_emcon_tx_mute(bool mute)
+{
+  if (phy_sectors.empty()) {
+    return false;
+  }
+  for (lower_phy_sector* sector : phy_sectors) {
+    sector->get_controller().set_emcon_tx_mute(mute);
+  }
+  return true;
+}
+
+bool ru_emcon_controller_sdr_impl::is_emcon_tx_muted() const
+{
+  if (phy_sectors.empty()) {
+    return false;
+  }
+  for (lower_phy_sector* sector : phy_sectors) {
+    if (!sector->get_controller().is_emcon_tx_muted()) {
+      return false;
+    }
+  }
+  return true;
+}
+
+uint64_t ru_emcon_controller_sdr_impl::get_emcon_muted_tx_slots() const
+{
+  uint64_t total = 0;
+  for (lower_phy_sector* sector : phy_sectors) {
+    total += sector->get_controller().get_emcon_muted_tx_slots();
+  }
+  return total;
 }

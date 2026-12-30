@@ -62,6 +62,9 @@ public:
   /// Stop all UE-related operations in this cell repository.
   void deactivate();
 
+  /// Applies runtime stealth UL SINR backoff and optional closed-loop power cap to all UEs in this cell.
+  void apply_stealth_power_control(float ul_sinr_backoff_db, std::optional<float> ul_power_cap_db);
+
 private:
   friend class ue_repository;
 
@@ -112,6 +115,11 @@ private:
 
   // Mapping of RNTIs to UE indexes.
   flat_map<rnti_t, du_ue_index_t> rnti_to_ue_index_lookup;
+
+  /// Active cell-wide stealth UL SINR target backoff applied to existing and newly added UEs.
+  float stealth_ul_sinr_backoff_db = 0.0f;
+  /// Active optional cell-wide stealth UL closed-loop power cap applied to existing and newly added UEs.
+  std::optional<float> stealth_ul_power_cap_db;
 };
 
 } // namespace ocudu

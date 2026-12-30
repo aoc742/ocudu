@@ -15,6 +15,8 @@
 
 namespace ocudu {
 
+class defense_emcon_handler;
+
 namespace ocudu_ntn {
 class ntn_configuration_manager;
 } // namespace ocudu_ntn
@@ -65,6 +67,9 @@ public:
 
   /// Returns the NTN configuration manager of this DU, or nullptr when no NTN cell is configured.
   virtual ocudu_ntn::ntn_configuration_manager* get_ntn_configuration_manager() = 0;
+
+  /// Returns the runtime defense EMCON/LPI/stealth handler of this DU, or nullptr if unsupported.
+  virtual defense_emcon_handler* get_emcon_handler() { return nullptr; }
 };
 
 } // namespace odu

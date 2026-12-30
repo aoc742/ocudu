@@ -10,7 +10,8 @@ using namespace ocudu;
 cell_scheduler::cell_scheduler(const scheduler_expert_config&                  sched_cfg,
                                const sched_cell_configuration_request_message& msg,
                                const cell_configuration&                       cell_cfg_,
-                               ue_scheduler&                                   ue_sched_) :
+                               ue_scheduler&                                   ue_sched_,
+                               emcon_controller*                               emcon_ctrl_) :
   cell_cfg(cell_cfg_),
   res_grid(cell_cfg),
   event_logger(cell_cfg.cell_index, cell_cfg.params.pci),
@@ -18,7 +19,7 @@ cell_scheduler::cell_scheduler(const scheduler_expert_config&                  s
   result_logger(sched_cfg.log_broadcast_messages, cell_cfg.params.pci),
   cell_tracer(schedtrace::create_cell_tracer(cell_cfg)),
   logger(ocudulog::fetch_basic_logger("SCHED")),
-  ssb_sch(cell_cfg),
+  ssb_sch(cell_cfg, emcon_ctrl_),
   pdcch_sch(cell_cfg),
   si_sch(cell_cfg, pdcch_sch, msg),
   csi_sch(cell_cfg),
@@ -65,10 +66,14 @@ cell_scheduler::cell_scheduler(const scheduler_expert_config&                  s
          metrics,
          event_logger,
          *cell_tracer,
-         logger)
+         logger),
+  emcon_ctrl(emcon_ctrl_)
 {
   // The event manager consumes the UCI timeouts detected by the UCI indication handler.
   uci_timeout_fwd.connect(ev_mng);
+  if (emcon_ctrl != nullptr) {
+    si_sch.set_emcon_controller(emcon_ctrl);
+  }
 }
 
 void cell_scheduler::handle_pws_si_update_request(const pws_si_scheduling_update_request& msg)
@@ -135,38 +140,66 @@ sched_slot_result_reader cell_scheduler::run_slot(slot_point_extended sl_tx_ext)
   // > Process the events pending for this cell.
   ev_mng.run_slot(sl_tx);
 
-  // > SSB scheduling.
-  ssb_sch.run_slot(res_grid, sl_tx);
+  // > Propagate any updated stealth UL power control parameters to active and newly attached UEs.
+  if (emcon_ctrl != nullptr) {
+    const uint64_t stealth_ver = emcon_ctrl->get_stealth_config_version();
+    if (OCUDU_UNLIKELY(stealth_ver != applied_stealth_version)) {
+      ue_cell_db.apply_stealth_power_control(emcon_ctrl->get_ul_sinr_backoff_db(), emcon_ctrl->get_ul_power_cap_db());
+      applied_stealth_version = stealth_ver;
+    }
+  }
 
-  // > Schedule CSI-RS.
-  csi_sch.run_slot(res_grid[0]);
+  if (OCUDU_UNLIKELY(emcon_ctrl != nullptr && emcon_ctrl->is_rx_only_silent())) {
+    if (!was_emcon_silent) {
+      // Flush pre-scheduled DL lookahead slots so zero DL grants leak after entering EMCON silence.
+      for (unsigned i = 0; i <= res_grid.max_dl_slot_alloc_delay; ++i) {
+        res_grid[i].clear();
+        res_grid[i].result_builder().set_success(true);
+      }
+      was_emcon_silent = true;
+    }
+    emcon_ctrl->record_suppressed_slot();
+    // Run SSB and SI schedulers in suppression mode to account for suppressed broadcast occasions.
+    ssb_sch.run_slot(res_grid, sl_tx);
+    si_sch.run_slot(res_grid, sl_tx_ext.hyper_sfn());
+    // Keep passive UL PRACH receive occasions active while preserving UE contexts during holdover.
+    prach_sch.run_slot(res_grid);
+  } else {
+    was_emcon_silent = false;
 
-  // > Schedule DL-PRS.
-  prs_sch.run_slot(res_grid);
+    // > SSB scheduling.
+    ssb_sch.run_slot(res_grid, sl_tx);
 
-  // > Schedule SIB1 and SI-message signalling.
-  si_sch.run_slot(res_grid, sl_tx_ext.hyper_sfn());
+    // > Schedule CSI-RS.
+    csi_sch.run_slot(res_grid[0]);
 
-  // > Schedule PRACH PDUs.
-  prach_sch.run_slot(res_grid);
+    // > Schedule DL-PRS.
+    prs_sch.run_slot(res_grid);
 
-  // > Schedule RARs and Msg3.
-  ra_sch.run_slot(res_grid);
+    // > Schedule SIB1 and SI-message signalling.
+    si_sch.run_slot(res_grid, sl_tx_ext.hyper_sfn());
 
-  // > Schedule Paging.
-  pg_sch.run_slot(res_grid, sl_tx_ext.hyper_sfn());
+    // > Schedule PRACH PDUs.
+    prach_sch.run_slot(res_grid);
 
-  // > Schedule the periodic UCI (SR and CSI) before any UL grant.
-  uci_sch.run_slot(res_grid);
+    // > Schedule RARs and Msg3.
+    ra_sch.run_slot(res_grid);
 
-  // > Schedule the periodic SRS before any UE grant.
-  srs_sch.run_slot(res_grid);
+    // > Schedule Paging.
+    pg_sch.run_slot(res_grid, sl_tx_ext.hyper_sfn());
 
-  // > Schedule IAB DCI Format 2_5 (AI-RNTI) availability indication on CSS.
-  schedule_iab_dci_2_5(sl_tx);
+    // > Schedule the periodic UCI (SR and CSI) before any UL grant.
+    uci_sch.run_slot(res_grid);
 
-  // > Schedule UE DL and UL data.
-  ue_sched->run_slot(sl_tx);
+    // > Schedule the periodic SRS before any UE grant.
+    srs_sch.run_slot(res_grid);
+
+    // > Schedule IAB DCI Format 2_5 (AI-RNTI) availability indication on CSS.
+    schedule_iab_dci_2_5(sl_tx);
+
+    // > Schedule UE DL and UL data.
+    ue_sched->run_slot(sl_tx);
+  }
 
   // > Update the UCI indication handler with the UCI grants of the finished slot.
   const auto slot_result = res_grid[0].result_reader();

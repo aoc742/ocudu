@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "ocudu/du/du_high/defense_emcon_config.h"
 #include "ocudu/mac/mac_config.h"
 #include "ocudu/mac/mac_ue_configurator.h"
 #include "ocudu/ocudulog/ocudulog.h"
@@ -128,10 +129,20 @@ public:
     }
   }
 
+  /// Attaches an optional defense EMCON handler to pause RLF detection during transient EMCON holdover.
+  void set_emcon_handler(const defense_emcon_handler* handler)
+  {
+    emcon_handler.store(handler, std::memory_order_release);
+  }
+
   /// Evaluates fast NR-DC BH KO duration on slot ticks (lock-free, zero heap allocation).
   void tick_fast_bh_rlf(std::chrono::steady_clock::time_point now_tp)
   {
     if (fast_bh_rlf_ms == 0U) {
+      return;
+    }
+    if (const auto* emcon = emcon_handler.load(std::memory_order_acquire);
+        emcon != nullptr && emcon->is_holdover_active()) {
       return;
     }
     const uint64_t now_ns = current_steady_ns(now_tp);
@@ -221,6 +232,12 @@ private:
       return;
     }
 
+    // Pause RLF KO accumulation during active EMCON silence holdover so UE contexts are preserved.
+    if (const auto* emcon = emcon_handler.load(std::memory_order_acquire);
+        emcon != nullptr && emcon->is_holdover_active()) {
+      return;
+    }
+
     if (fast_bh_rlf_ms > 0U && u.is_iab_mt.load(std::memory_order_acquire)) {
       const uint64_t now_ns   = current_steady_ns();
       uint64_t       expected = 0ULL;
@@ -272,6 +289,7 @@ private:
   uint32_t                                     fast_bh_rlf_ms = 0;
   task_executor&                               ctrl_exec;
   ocudulog::basic_logger&                      logger;
+  std::atomic<const defense_emcon_handler*>    emcon_handler{nullptr};
 
   struct ue_context {
     // DL for index 0, UL for index 1, CSI for index 2.

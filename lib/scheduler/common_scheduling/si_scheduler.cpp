@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "si_scheduler.h"
+#include "../defense/emcon_controller.h"
 #include "../support/dci_builder.h"
 #include "ocudu/ran/pdcch/dci_packing.h"
 
@@ -28,6 +29,7 @@ si_scheduler::si_scheduler(const cell_configuration&                       cfg_,
 void si_scheduler::run_slot(cell_resource_allocator& res_alloc, uint32_t hyper_sfn_tx)
 {
   const slot_point_extended sl_tx_ext{res_alloc[0].slot, hyper_sfn_tx};
+  const bool                is_emcon_silent = (emcon_ctrl != nullptr && emcon_ctrl->is_rx_only_silent());
 
   if (OCUDU_UNLIKELY(not last_sl_tx.valid())) {
     // First call to run_slot.
@@ -35,15 +37,23 @@ void si_scheduler::run_slot(cell_resource_allocator& res_alloc, uint32_t hyper_s
     // Fill resource grid up to max_dl_slot_alloc_delay - 1, which corresponds to the grid DL size.
     for (unsigned i = 0, e = res_alloc.max_dl_slot_alloc_delay; i != e; ++i) {
       sib1_sched.run_slot(res_alloc[i]);
-      si_msg_sched.run_slot(res_alloc[i], sl_tx_ext + i);
+      if (!is_emcon_silent) {
+        si_msg_sched.run_slot(res_alloc[i], sl_tx_ext + i);
+      }
     }
   }
   last_sl_tx = res_alloc[0].slot;
 
+  auto& slot_res_alloc = res_alloc[res_alloc.max_dl_slot_alloc_delay];
+
+  if (is_emcon_silent) {
+    // Run SIB1 check to account for suppressed SIB1 occasions while emitting zero DL grants.
+    sib1_sched.run_slot(slot_res_alloc);
+    return;
+  }
+
   // If no on-going request is being handled, try to fetch a new request.
   try_handle_pending_request(res_alloc, sl_tx_ext);
-
-  auto& slot_res_alloc = res_alloc[res_alloc.max_dl_slot_alloc_delay];
 
   // Run SIB1 scheduling
   sib1_sched.run_slot(slot_res_alloc);

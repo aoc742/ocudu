@@ -27,6 +27,7 @@ struct flexible_o_du_unit_config {
     app_helpers::metrics_config config;
     bool                        enable_ru_metrics;
     float                       rx_gain_dB;
+    float                       tx_gain_dB = 0.0F;
   };
 
   /// O-RAN DU high configuration.

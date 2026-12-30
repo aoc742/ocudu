@@ -60,6 +60,15 @@ public:
   /// \brief Registers an optional RF front-end half-duplex blanking controller.
   virtual void set_rf_frontend_blanking_controller(rf_frontend_blanking_controller* ctrl) { (void)ctrl; }
 
+  /// Enables or disables instant EMCON downlink transmission mute.
+  virtual void set_emcon_tx_mute(bool mute) { (void)mute; }
+
+  /// Returns true if EMCON downlink transmission mute is active.
+  virtual bool is_emcon_tx_muted() const { return false; }
+
+  /// Returns the number of downlink slots muted by EMCON.
+  virtual uint64_t get_emcon_muted_tx_slots() const { return 0; }
+
   /// \brief Real-time baseband timing telemetry accessors.
   virtual uint64_t get_late_tx_deadlines() const { return 0; }
   virtual uint64_t get_tx_slot_count() const { return 0; }

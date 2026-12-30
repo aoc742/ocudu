@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "ssb_scheduler.h"
+#include "../defense/emcon_controller.h"
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/ran/frame_types.h"
 #include "ocudu/ran/ssb/ssb_mapping.h"
@@ -12,23 +13,46 @@
 
 using namespace ocudu;
 
-ssb_scheduler::ssb_scheduler(const cell_configuration& cfg_) :
+ssb_scheduler::ssb_scheduler(const cell_configuration& cfg_, emcon_controller* emcon_ctrl_) :
   ssb_case(band_helper::get_ssb_pattern(cfg_.params.dl_carrier.band, cfg_.params.ssb_cfg.scs)),
+  emcon_ctrl(emcon_ctrl_),
   cell_cfg(cfg_),
   logger(ocudulog::fetch_basic_logger("SCHED"))
 {
   ssb_period = to_underlying(cell_cfg.params.ssb_cfg.ssb_period);
 }
 
+void ssb_scheduler::set_lpi_ssb_period_override(std::optional<std::chrono::milliseconds> period_ms)
+{
+  if (period_ms.has_value() && !is_valid_lpi_ssb_period(*period_ms)) {
+    logger.warning("Ignoring invalid LPI SSB periodicity override={} ms.", period_ms->count());
+    return;
+  }
+  lpi_ssb_period_override = period_ms;
+}
+
 void ssb_scheduler::run_slot(cell_resource_allocator& res_alloc, slot_point sl_point)
 {
+  (void)sl_point;
+  const bool is_silent = (emcon_ctrl != nullptr && emcon_ctrl->is_rx_only_silent());
+
   if (first_run_slot) {
     // First call to run_slot. Schedule SSBs when relevant across cell resource grid.
     for (unsigned i = 0; i != res_alloc.max_dl_slot_alloc_delay + 1; ++i) {
       schedule_ssb(res_alloc[i]);
     }
-    first_run_slot = false;
+    first_run_slot   = false;
+    was_emcon_silent = is_silent;
+  } else if (was_emcon_silent && !is_silent) {
+    // Repopulate the lookahead window after leaving EMCON RF silence without duplicating existing entries.
+    for (unsigned i = 0; i != res_alloc.max_dl_slot_alloc_delay + 1; ++i) {
+      if (res_alloc[i].result_reader().dl().ssb_info().empty()) {
+        schedule_ssb(res_alloc[i]);
+      }
+    }
+    was_emcon_silent = false;
   } else {
+    was_emcon_silent = is_silent;
     // Schedule SSB in last scheduled slot + 1 slot if relevant.
     schedule_ssb(res_alloc[res_alloc.max_dl_slot_alloc_delay]);
   }
@@ -36,7 +60,14 @@ void ssb_scheduler::run_slot(cell_resource_allocator& res_alloc, slot_point sl_p
 
 void ssb_scheduler::stop()
 {
-  first_run_slot = true;
+  first_run_slot   = true;
+  was_emcon_silent = false;
+}
+
+bool ssb_scheduler::is_ssb_beam_enabled(uint32_t ssb_idx, uint64_t beam_mask) const
+{
+  return cell_cfg.params.ssb_cfg.ssb_beams.is_transmitted(ssb_idx) && ssb_idx < 64U &&
+         (((beam_mask >> ssb_idx) & 1ULL) != 0ULL);
 }
 
 void ssb_scheduler::schedule_ssb(cell_slot_resource_allocator& res_grid) const
@@ -44,35 +75,65 @@ void ssb_scheduler::schedule_ssb(cell_slot_resource_allocator& res_grid) const
   slot_point           sl_point = res_grid.slot;
   ssb_information_list ssb_list = res_grid.result_builder().dl().ssb_info();
 
-  if (ssb_list.full()) {
+  const bool is_silent = (emcon_ctrl != nullptr && emcon_ctrl->is_rx_only_silent());
+  if (!is_silent && ssb_list.full()) {
     logger.error("Failed to allocate SSB");
     return;
+  }
+
+  // Resolve effective SSB periodicity (EMCON controller LPI override > local LPI override > cell default).
+  uint32_t effective_ssb_period = ssb_period;
+  if (emcon_ctrl != nullptr) {
+    if (const auto ctrl_override = emcon_ctrl->get_lpi_ssb_period_override(); ctrl_override.has_value()) {
+      effective_ssb_period = static_cast<uint32_t>(ctrl_override->count());
+    } else if (lpi_ssb_period_override.has_value()) {
+      effective_ssb_period = static_cast<uint32_t>(lpi_ssb_period_override->count());
+    }
+  } else if (lpi_ssb_period_override.has_value()) {
+    effective_ssb_period = static_cast<uint32_t>(lpi_ssb_period_override->count());
+  }
+
+  // Intersect EMCON controller beam mask with local tactical beam mask.
+  uint64_t effective_beam_mask = lpi_ssb_beam_mask;
+  if (emcon_ctrl != nullptr) {
+    effective_beam_mask &= emcon_ctrl->get_lpi_ssb_beam_mask();
   }
 
   // Perform mod operation of slot index by ssb_periodicity;
   // "ssb_periodicity * nof_slots_per_subframe" gives the number of slots in 1 ssb_periodicity time interval.
   const slot_point sl_point_mod(sl_point.numerology(),
-                                sl_point.count() % (ssb_period * sl_point.nof_slots_per_subframe()));
+                                sl_point.count() % (effective_ssb_period * sl_point.nof_slots_per_subframe()));
+
+  uint64_t  suppressed_count   = 0;
+  uint64_t* suppressed_counter = is_silent ? &suppressed_count : nullptr;
 
   // Select SSB case with reference to TS 38.213, Section 4.1.
   switch (ssb_case) {
     case ssb_pattern_case::A:
-      ssb_alloc_case_A_C(ssb_list, CUTOFF_FREQ_ARFCN_CASE_A_B_C, sl_point_mod);
+      ssb_alloc_case_A_C(
+          ssb_list, CUTOFF_FREQ_ARFCN_CASE_A_B_C, sl_point_mod, effective_beam_mask, suppressed_counter);
       break;
     case ssb_pattern_case::C: {
       const arfcn_t ssb_cut_off_freq =
           cell_cfg.paired_spectrum() ? CUTOFF_FREQ_ARFCN_CASE_A_B_C : CUTOFF_FREQ_ARFCN_CASE_C_UNPAIRED;
-      ssb_alloc_case_A_C(ssb_list, ssb_cut_off_freq, sl_point_mod);
+      ssb_alloc_case_A_C(ssb_list, ssb_cut_off_freq, sl_point_mod, effective_beam_mask, suppressed_counter);
       break;
     }
     case ssb_pattern_case::B:
-      ssb_alloc_case_B(ssb_list, sl_point_mod);
+      ssb_alloc_case_B(ssb_list, sl_point_mod, effective_beam_mask, suppressed_counter);
       break;
     case ssb_pattern_case::D:
-      ssb_alloc_case_D(ssb_list, sl_point_mod);
+      ssb_alloc_case_D(ssb_list, sl_point_mod, effective_beam_mask, suppressed_counter);
       break;
     default:
       ocudu_assert(ssb_case < ssb_pattern_case::invalid, "Only SSB case A, B and C are currently supported");
+  }
+
+  if (is_silent) {
+    if (suppressed_count > 0) {
+      emcon_ctrl->record_suppressed_ssb(suppressed_count);
+    }
+    return;
   }
 
   // Update the used DL PRBs with those allocated to the SSBs.
@@ -86,7 +147,9 @@ void ssb_scheduler::schedule_ssb(cell_slot_resource_allocator& res_grid) const
 
 void ssb_scheduler::ssb_alloc_case_A_C(ssb_information_list ssb_list,
                                        arfcn_t              freq_arfcn_cut_off,
-                                       slot_point           sl_point_mod) const
+                                       slot_point           sl_point_mod,
+                                       uint64_t             beam_mask,
+                                       uint64_t*            suppressed_counter) const
 {
   const uint32_t slot_idx = sl_point_mod.count();
 
@@ -105,7 +168,11 @@ void ssb_scheduler::ssb_alloc_case_A_C(ssb_information_list ssb_list,
     constexpr std::array<uint8_t, 2U> ssb_burst_ofdm_symb = {2, 8};
     for (uint32_t n = 0, sz = ssb_burst_ofdm_symb.size(); n != sz; ++n) {
       const uint32_t ssb_idx = n + slot_idx * 2U;
-      if (cell_cfg.params.ssb_cfg.ssb_beams.is_transmitted(ssb_idx)) {
+      if (is_ssb_beam_enabled(ssb_idx, beam_mask)) {
+        if (suppressed_counter != nullptr) {
+          ++(*suppressed_counter);
+          continue;
+        }
         fill_ssb_parameters(ssb_list,
                             cell_cfg.params.ssb_cfg.offset_to_point_A,
                             cell_cfg.params.ssb_cfg.k_ssb,
@@ -118,7 +185,10 @@ void ssb_scheduler::ssb_alloc_case_A_C(ssb_information_list ssb_list,
   }
 }
 
-void ssb_scheduler::ssb_alloc_case_B(ssb_information_list ssb_list, slot_point sl_point_mod) const
+void ssb_scheduler::ssb_alloc_case_B(ssb_information_list ssb_list,
+                                     slot_point           sl_point_mod,
+                                     uint64_t             beam_mask,
+                                     uint64_t*            suppressed_counter) const
 {
   const uint32_t slot_idx = sl_point_mod.count();
 
@@ -139,7 +209,11 @@ void ssb_scheduler::ssb_alloc_case_B(ssb_information_list ssb_list, slot_point s
 
     for (uint32_t n = 0, sz = ssb_burst_ofdm_symb.size(); n != sz; ++n) {
       const uint32_t ssb_idx = n + slot_idx * 2U;
-      if (cell_cfg.params.ssb_cfg.ssb_beams.is_transmitted(ssb_idx)) {
+      if (is_ssb_beam_enabled(ssb_idx, beam_mask)) {
+        if (suppressed_counter != nullptr) {
+          ++(*suppressed_counter);
+          continue;
+        }
         fill_ssb_parameters(ssb_list,
                             cell_cfg.params.ssb_cfg.offset_to_point_A,
                             cell_cfg.params.ssb_cfg.k_ssb,
@@ -157,7 +231,11 @@ void ssb_scheduler::ssb_alloc_case_B(ssb_information_list ssb_list, slot_point s
 
     for (uint32_t n = 0, sz = ssb_burst_ofdm_symb.size(); n != sz; ++n) {
       const uint32_t ssb_idx = n + slot_idx * 2;
-      if (cell_cfg.params.ssb_cfg.ssb_beams.is_transmitted(ssb_idx)) {
+      if (is_ssb_beam_enabled(ssb_idx, beam_mask)) {
+        if (suppressed_counter != nullptr) {
+          ++(*suppressed_counter);
+          continue;
+        }
         fill_ssb_parameters(ssb_list,
                             cell_cfg.params.ssb_cfg.offset_to_point_A,
                             cell_cfg.params.ssb_cfg.k_ssb,
@@ -170,7 +248,10 @@ void ssb_scheduler::ssb_alloc_case_B(ssb_information_list ssb_list, slot_point s
   }
 }
 
-void ssb_scheduler::ssb_alloc_case_D(ssb_information_list ssb_list, slot_point sl_point_mod) const
+void ssb_scheduler::ssb_alloc_case_D(ssb_information_list ssb_list,
+                                     slot_point           sl_point_mod,
+                                     uint64_t             beam_mask,
+                                     uint64_t*            suppressed_counter) const
 {
   // Number of slots within a 5ms burst for the SSB subcarrier spacing of 120kHz.
   static constexpr unsigned nof_slots_ssb_burst = 5 * pow2(to_numerology_value(subcarrier_spacing::kHz120));
@@ -201,28 +282,36 @@ void ssb_scheduler::ssb_alloc_case_D(ssb_information_list ssb_list, slot_point s
 
   // The starting symbols for the first SSB position in the slot correspond to symbol 4 if the slot index is even,
   // otherwise to symbol 2.
-  if (cell_cfg.params.ssb_cfg.ssb_beams.is_transmitted(first_ssb_idx)) {
-    const unsigned start_symbol_idx = (slot_idx % 2 == 0) ? 4 : 2;
-    fill_ssb_parameters(ssb_list,
-                        cell_cfg.params.ssb_cfg.offset_to_point_A,
-                        cell_cfg.params.ssb_cfg.k_ssb,
-                        cell_cfg.params.ssb_cfg.scs,
-                        cell_cfg.params.dl_cfg_common.init_dl_bwp.generic_params.scs,
-                        start_symbol_idx,
-                        first_ssb_idx);
+  if (is_ssb_beam_enabled(first_ssb_idx, beam_mask)) {
+    if (suppressed_counter != nullptr) {
+      ++(*suppressed_counter);
+    } else {
+      const unsigned start_symbol_idx = (slot_idx % 2 == 0) ? 4 : 2;
+      fill_ssb_parameters(ssb_list,
+                          cell_cfg.params.ssb_cfg.offset_to_point_A,
+                          cell_cfg.params.ssb_cfg.k_ssb,
+                          cell_cfg.params.ssb_cfg.scs,
+                          cell_cfg.params.dl_cfg_common.init_dl_bwp.generic_params.scs,
+                          start_symbol_idx,
+                          first_ssb_idx);
+    }
   }
 
   // The starting symbols for the first SSB position in the slot correspond to symbol 8 if the slot index is even,
   // otherwise to symbol 6.
-  if (cell_cfg.params.ssb_cfg.ssb_beams.is_transmitted(first_ssb_idx + 1)) {
-    const unsigned start_symbol_idx = (slot_idx % 2 == 0) ? 8 : 6;
-    fill_ssb_parameters(ssb_list,
-                        cell_cfg.params.ssb_cfg.offset_to_point_A,
-                        cell_cfg.params.ssb_cfg.k_ssb,
-                        cell_cfg.params.ssb_cfg.scs,
-                        cell_cfg.params.dl_cfg_common.init_dl_bwp.generic_params.scs,
-                        start_symbol_idx,
-                        first_ssb_idx + 1);
+  if (is_ssb_beam_enabled(first_ssb_idx + 1, beam_mask)) {
+    if (suppressed_counter != nullptr) {
+      ++(*suppressed_counter);
+    } else {
+      const unsigned start_symbol_idx = (slot_idx % 2 == 0) ? 8 : 6;
+      fill_ssb_parameters(ssb_list,
+                          cell_cfg.params.ssb_cfg.offset_to_point_A,
+                          cell_cfg.params.ssb_cfg.k_ssb,
+                          cell_cfg.params.ssb_cfg.scs,
+                          cell_cfg.params.dl_cfg_common.init_dl_bwp.generic_params.scs,
+                          start_symbol_idx,
+                          first_ssb_idx + 1);
+    }
   }
 }
 

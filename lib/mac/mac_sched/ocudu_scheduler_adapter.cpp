@@ -51,6 +51,7 @@ ocudu_scheduler_adapter::ocudu_scheduler_adapter(const ocudu_mac_sched_config& p
 {
   ocudu_assert(last_slot_point.is_lock_free(), "slot point is not lock free");
   ocudu_assert(last_slot_tp.is_lock_free(), "slot time_point is not lock free");
+  rlf_handler.set_emcon_handler(sched_impl->get_emcon_handler());
 }
 
 void ocudu_scheduler_adapter::add_cell(const mac_scheduler_cell_creation_request& msg)

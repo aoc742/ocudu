@@ -14,6 +14,7 @@
 #include "flexible_o_du_impl.h"
 #include "metrics/flexible_o_du_metrics_builder.h"
 #include "ocudu/adt/format.h"
+#include "ocudu/du/du_high/defense_emcon_config.h"
 #include "ocudu/du/du_high/du_high.h"
 #include "ocudu/du/du_high/du_high_clock_controller.h"
 #include "ocudu/du/o_du_factory.h"
@@ -313,6 +314,16 @@ o_du_unit flexible_o_du_factory::create_flexible_o_du(const o_du_unit_dependenci
   if (auto* ntn_manager = odu_instance->get_o_du_high().get_du_high().get_ntn_configuration_manager();
       ntn_manager != nullptr) {
     o_du.commands.remote.push_back(std::make_unique<ocudu_ntn::ntn_config_update_remote_command>(*ntn_manager));
+  }
+
+  // Bind RU EMCON TX-mute and TX-gain controllers to the DU defense EMCON handler.
+  if (auto* emcon_handler = odu_instance->get_o_du_high().get_du_high().get_emcon_handler(); emcon_handler != nullptr) {
+    const unsigned nof_tx_ports =
+        du_cells.empty() ? 1U : std::max<unsigned>(1U, du_cells.front().ran.dl_carrier.nof_ant);
+    emcon_handler->attach_ru_controllers(ru->get_controller().get_emcon_controller(),
+                                         ru->get_controller().get_gain_controller(),
+                                         config.ru_cfg.tx_gain_dB,
+                                         nof_tx_ports);
   }
 
   // Configure the RU and DU in the dynamic DU.

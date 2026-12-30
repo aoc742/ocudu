@@ -33,6 +33,7 @@ set(SOURCES
         srs/srs_scheduler_impl.cpp
         cell_event_manager.cpp
         cell_scheduler.cpp
+        defense/emcon_controller.cpp
         scheduler_factory.cpp
         scheduler_impl.cpp
         support/csi_rs_helper.cpp

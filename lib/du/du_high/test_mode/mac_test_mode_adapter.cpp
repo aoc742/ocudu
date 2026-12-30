@@ -92,6 +92,7 @@ public:
     // bypasses MAC adapter.
     return parent.mac_adapted->get_subframe_time_mapper();
   }
+  defense_emcon_handler* get_emcon_handler() override { return parent.mac_adapted->get_emcon_handler(); }
 
   // -- mac_ue_configurator interface --
   mac_ue_configurator&               get_ue_configurator() override { return *this; }

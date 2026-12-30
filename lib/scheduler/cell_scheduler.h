@@ -15,6 +15,7 @@
 #include "common_scheduling/si_scheduler.h"
 #include "common_scheduling/ssb_scheduler.h"
 #include "config/cell_configuration.h"
+#include "defense/emcon_controller.h"
 #include "logging/cell_event_tracer.h"
 #include "logging/cell_metrics_handler.h"
 #include "logging/scheduler_event_logger.h"
@@ -60,7 +61,8 @@ public:
   explicit cell_scheduler(const scheduler_expert_config&                  sched_cfg,
                           const sched_cell_configuration_request_message& msg,
                           const cell_configuration&                       cell_cfg,
-                          ue_scheduler&                                   ue_sched);
+                          ue_scheduler&                                   ue_sched,
+                          emcon_controller*                               emcon_ctrl_ = nullptr);
 
   /// Handles a slot indication for this cell and returns the result scheduled for it.
   sched_slot_result_reader run_slot(slot_point_extended sl_tx);
@@ -151,6 +153,13 @@ private:
 
   /// Current state of the cell.
   bool active = false;
+
+  /// Optional shared EMCON/LPI/stealth runtime controller.
+  emcon_controller* emcon_ctrl = nullptr;
+  /// Tracks whether the previous slot ran under EMCON RF silence.
+  bool was_emcon_silent = false;
+  /// Last stealth power configuration version propagated to ue_cell_db.
+  uint64_t applied_stealth_version = 0;
 };
 
 } // namespace ocudu

@@ -7,6 +7,8 @@
 #include "../config/ue_configuration.h"
 #include "ocudu/ocudulog/ocudulog.h"
 #include "ocudu/ran/power_control/tpc_mapping.h"
+#include <algorithm>
+#include <cmath>
 
 using namespace ocudu;
 
@@ -154,6 +156,22 @@ unsigned pusch_power_controller::adapt_pusch_prbs_to_phr(unsigned nof_prbs) cons
   return std::min(nof_prbs, static_cast<unsigned>(std::floor(estimated_nof_prbs)));
 }
 
+void pusch_power_controller::set_stealth_power_backoff_db(float backoff_db)
+{
+  if (!std::isfinite(backoff_db)) {
+    return;
+  }
+  stealth_power_backoff_db = std::max(0.0f, backoff_db);
+}
+
+void pusch_power_controller::set_stealth_power_cap_db(std::optional<float> cap_db)
+{
+  if (cap_db.has_value() && !std::isfinite(*cap_db)) {
+    return;
+  }
+  stealth_power_cap_db = cap_db;
+}
+
 uint8_t pusch_power_controller::compute_tpc_command(slot_point pusch_slot)
 {
   static constexpr uint8_t default_tpc = 1;
@@ -177,8 +195,10 @@ uint8_t pusch_power_controller::compute_tpc_command(slot_point pusch_slot)
       (1.0f - alpha_fractional_pl) *
       (ref_path_loss_for_target_sinr - latest_phr.value().phr_data_for_pw_ctrl.value().latest_path_loss_db);
 
-  float sinr_to_target_diff =
-      pusch_sinr_target_dB + fract_pl_compensation - channel_state_manager.get_pusch_average_sinr();
+  // Lower the closed-loop SINR target by the active stealth backoff to reduce UE UL RF signature.
+  const float effective_sinr_target_dB = pusch_sinr_target_dB - stealth_power_backoff_db;
+  float       sinr_to_target_diff =
+      effective_sinr_target_dB + fract_pl_compensation - channel_state_manager.get_pusch_average_sinr();
 
   // To prevent that the next PHR is negative (assuming p_cmax and the path-loss do not change over time), the
   // following inequality needs to be met.
@@ -190,23 +210,44 @@ uint8_t pusch_power_controller::compute_tpc_command(slot_point pusch_slot)
   const float            max_delta_f_cl_pw_control =
       latest_phr.value().phr_data_for_pw_ctrl.value().ph_normalized_pw_dB - convert_dB_to_power(pusch_min_prb_alloc);
 
-  uint8_t tpc_command = 1U;
-  // [Implementation-defined] In the following, we compute the TPC command based on the SINR difference, to approximate
-  // the mapping in Table 7.1.1-1, TS 38.213. The mapping we use is the following:
-  // SINR diff. (dB) > 2.5dB -> delta_PUSCH = 3; TCP = 3.
-  // 0.5dB < SINR diff. (dB) <= 2.5dB -> delta_PUSCH = 1; TCP = 2.
-  // -0.5dB < SINR diff. (dB) <= 0.5dB -> delta_PUSCH = 0; TCP = 1.
-  // SINR diff. (dB) < -0.5dB -> delta_PUSCH = -1; TCP = 0.
-  // NOTE: we need also to ensure that the power control adjustment corresponding to the TPC commands is not greater
-  // than \c max_delta_f_cl_pw_control.
-  if (sinr_to_target_diff > 2.5f and max_delta_f_cl_pw_control > 3.0f) {
-    tpc_command = 3U;
-  } else if (sinr_to_target_diff > 0.5f and max_delta_f_cl_pw_control > 1.0f) {
-    tpc_command = 2U;
-  } else if (sinr_to_target_diff > -0.5f and max_delta_f_cl_pw_control >= 0.0f) {
-    tpc_command = 1U;
+  const int current_f_cl = latest_pusch_pw_control.value().f_cl_pw_control;
+  uint8_t   tpc_command  = 1U;
+
+  if (stealth_power_cap_db.has_value()) {
+    const int cap_f_cl = std::max(min_f_cl_pw_control, static_cast<int>(std::floor(*stealth_power_cap_db)));
+    if (current_f_cl > cap_f_cl) {
+      // Step UE TX power down until f_cl_pw_control reaches the stealth cap.
+      tpc_command = 0U;
+    } else {
+      const int max_cap_inc = cap_f_cl - current_f_cl;
+      if (sinr_to_target_diff > 2.5f and max_delta_f_cl_pw_control > 3.0f and max_cap_inc >= 3) {
+        tpc_command = 3U;
+      } else if (sinr_to_target_diff > 0.5f and max_delta_f_cl_pw_control > 1.0f and max_cap_inc >= 1) {
+        tpc_command = 2U;
+      } else if (sinr_to_target_diff > -0.5f and max_delta_f_cl_pw_control >= 0.0f) {
+        tpc_command = 1U;
+      } else {
+        tpc_command = 0U;
+      }
+    }
   } else {
-    tpc_command = 0U;
+    // [Implementation-defined] In the following, we compute the TPC command based on the SINR difference, to
+    // approximate the mapping in Table 7.1.1-1, TS 38.213. The mapping we use is the following:
+    // SINR diff. (dB) > 2.5dB -> delta_PUSCH = 3; TCP = 3.
+    // 0.5dB < SINR diff. (dB) <= 2.5dB -> delta_PUSCH = 1; TCP = 2.
+    // -0.5dB < SINR diff. (dB) <= 0.5dB -> delta_PUSCH = 0; TCP = 1.
+    // SINR diff. (dB) < -0.5dB -> delta_PUSCH = -1; TCP = 0.
+    // NOTE: we need also to ensure that the power control adjustment corresponding to the TPC commands is not greater
+    // than \c max_delta_f_cl_pw_control.
+    if (sinr_to_target_diff > 2.5f and max_delta_f_cl_pw_control > 3.0f) {
+      tpc_command = 3U;
+    } else if (sinr_to_target_diff > 0.5f and max_delta_f_cl_pw_control > 1.0f) {
+      tpc_command = 2U;
+    } else if (sinr_to_target_diff > -0.5f and max_delta_f_cl_pw_control >= 0.0f) {
+      tpc_command = 1U;
+    } else {
+      tpc_command = 0U;
+    }
   }
 
   // Cap latest_pusch_pw_control to its minimum value.

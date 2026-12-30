@@ -46,6 +46,8 @@ public:
 
   ocudu_ntn::ntn_configuration_manager* get_ntn_configuration_manager() override;
 
+  defense_emcon_handler* get_emcon_handler() override;
+
 private:
   class layer_connector;
 

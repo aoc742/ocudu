@@ -102,6 +102,9 @@ public:
   {
     rf_blanking_ctrl.store(ctrl, std::memory_order_release);
   }
+  void     set_emcon_tx_mute(bool mute) override { emcon_tx_muted.store(mute, std::memory_order_release); }
+  bool     is_emcon_tx_muted() const override { return emcon_tx_muted.load(std::memory_order_acquire); }
+  uint64_t get_emcon_muted_tx_slots() const override { return emcon_muted_tx_slots.load(std::memory_order_relaxed); }
   uint64_t get_late_tx_deadlines() const override { return late_tx_deadlines.load(std::memory_order_relaxed); }
   uint64_t get_tx_slot_count() const override { return tx_slot_count.load(std::memory_order_relaxed); }
   uint64_t get_ul_late_packets() const override { return ul_late_packets.load(std::memory_order_relaxed); }
@@ -237,6 +240,8 @@ private:
   std::atomic<uint64_t>                                             late_tx_deadlines{0};
   std::atomic<uint64_t>                                             tx_slot_count{0};
   std::atomic<uint64_t>                                             ul_late_packets{0};
+  std::atomic<bool>                                                 emcon_tx_muted{false};
+  std::atomic<uint64_t>                                             emcon_muted_tx_slots{0};
   std::atomic<rf_frontend_blanking_controller*>                     rf_blanking_ctrl{nullptr};
   internal_fsm                                                      tx_state;
   internal_fsm                                                      rx_state;
