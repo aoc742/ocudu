@@ -17,6 +17,7 @@ add_library(ocudu_ran
         csi_rs/csi_rs_config_helpers.cpp
         csi_rs/frequency_allocation_type.cpp
         defense/iab_autonomous_reparent.cpp
+        defense/sidelink_relay_controller.cpp
         defense/tactical_son_planner.cpp
         defense/timing_sync_supervisor.cpp
         pdcch/cce_to_prb_mapping.cpp

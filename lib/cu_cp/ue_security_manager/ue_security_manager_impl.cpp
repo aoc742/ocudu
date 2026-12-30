@@ -8,15 +8,21 @@
 using namespace ocudu;
 using namespace ocucp;
 
-ue_security_manager::ue_security_manager(const security_manager_config& cfg_) :
-  cfg(cfg_), logger(ocudulog::fetch_basic_logger("CU-CP"))
+ue_security_manager::ue_security_manager(const security_manager_config& cfg_,
+                                         security::revocation_manager*  revocation_mgr_) :
+  cfg(cfg_), revocation_mgr(revocation_mgr_), logger(ocudulog::fetch_basic_logger("CU-CP"))
 {
   zeroize_reg = security::scoped_zeroize_registration(
       security::emergency_zeroize_registry::instance(), "ue_security_manager", [this]() { zeroize(); });
+  if (revocation_mgr != nullptr) {
+    revocation_reg = security::scoped_revocation_callback(
+        *revocation_mgr, [this](const security::revocation_entry& entry) { on_revocation_event(entry); });
+  }
 }
 
 ue_security_manager::~ue_security_manager()
 {
+  revocation_reg.reset();
   zeroize_reg.reset();
   zeroize();
 }
@@ -25,6 +31,124 @@ void ue_security_manager::zeroize() noexcept
 {
   std::lock_guard<std::mutex> lock(sec_mtx);
   sec_context.zeroize();
+}
+
+bool ue_security_manager::matches_identity(const bound_identity_t&           bound,
+                                           const security::revocation_entry& entry) noexcept
+{
+  if (bound.first == entry.id_type && bound.second == entry.identifier) {
+    return true;
+  }
+
+  // Match IMSI revocations against "imsi-<IMSI>" SUPI bindings (TS 23.003, Section 2.2A) and vice versa.
+  constexpr std::string_view imsi_prefix = "imsi-";
+  if (bound.first == security::revocation_id_type::supi && entry.id_type == security::revocation_id_type::imsi) {
+    return bound.second.size() == imsi_prefix.size() + entry.identifier.size() &&
+           std::string_view(bound.second).substr(0, imsi_prefix.size()) == imsi_prefix &&
+           std::string_view(bound.second).substr(imsi_prefix.size()) == entry.identifier;
+  }
+  if (bound.first == security::revocation_id_type::imsi && entry.id_type == security::revocation_id_type::supi) {
+    return entry.identifier.size() == imsi_prefix.size() + bound.second.size() &&
+           std::string_view(entry.identifier).substr(0, imsi_prefix.size()) == imsi_prefix &&
+           std::string_view(entry.identifier).substr(imsi_prefix.size()) == bound.second;
+  }
+  return false;
+}
+
+bool ue_security_manager::is_ue_revoked_locked() const
+{
+  if (revocation_mgr == nullptr || bound_identities.empty()) {
+    return false;
+  }
+
+  constexpr std::string_view imsi_prefix = "imsi-";
+  for (const auto& [id_type, identifier] : bound_identities) {
+    if (revocation_mgr->is_revoked(id_type, identifier)) {
+      return true;
+    }
+    if (id_type == security::revocation_id_type::imsi) {
+      if (revocation_mgr->is_revoked(security::revocation_id_type::supi, std::string(imsi_prefix) + identifier)) {
+        return true;
+      }
+    } else if (id_type == security::revocation_id_type::supi && identifier.size() > imsi_prefix.size() &&
+               std::string_view(identifier).substr(0, imsi_prefix.size()) == imsi_prefix) {
+      if (revocation_mgr->is_revoked(security::revocation_id_type::imsi,
+                                     std::string_view(identifier).substr(imsi_prefix.size()))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+void ue_security_manager::on_revocation_event(const security::revocation_entry& entry)
+{
+  revocation_teardown_cb_t teardown_cb;
+  bool                     matched = false;
+  {
+    std::lock_guard<std::mutex> lock(sec_mtx);
+    for (const auto& bound : bound_identities) {
+      if (matches_identity(bound, entry)) {
+        matched = true;
+        break;
+      }
+    }
+    if (matched) {
+      sec_context.zeroize();
+      teardown_cb = revocation_teardown_cb;
+    }
+  }
+
+  if (matched) {
+    logger.warning("Zeroized active UE security context upon cryptographic revocation of {}:{} (reason={})",
+                   security::to_string(entry.id_type),
+                   entry.identifier,
+                   entry.reason);
+    if (teardown_cb) {
+      teardown_cb(entry);
+    }
+  }
+}
+
+bool ue_security_manager::bind_ue_identity(security::revocation_id_type id_type, std::string identifier)
+{
+  if (identifier.empty()) {
+    return false;
+  }
+
+  std::lock_guard<std::mutex> lock(sec_mtx);
+  const bound_identity_t      candidate{id_type, std::move(identifier)};
+  bool                        exists = false;
+  for (const auto& existing : bound_identities) {
+    if (existing == candidate) {
+      exists = true;
+      break;
+    }
+  }
+  if (!exists) {
+    bound_identities.push_back(candidate);
+  }
+
+  if (is_ue_revoked_locked()) {
+    logger.warning("Rejected UE identity binding {}:{} because identity is cryptographically revoked",
+                   security::to_string(candidate.first),
+                   candidate.second);
+    sec_context.zeroize();
+    return false;
+  }
+  return true;
+}
+
+bool ue_security_manager::is_ue_revoked() const
+{
+  std::lock_guard<std::mutex> lock(sec_mtx);
+  return is_ue_revoked_locked();
+}
+
+void ue_security_manager::set_revocation_teardown_callback(revocation_teardown_cb_t cb)
+{
+  std::lock_guard<std::mutex> lock(sec_mtx);
+  revocation_teardown_cb = std::move(cb);
 }
 
 // up_ue_security_manager
@@ -56,6 +180,12 @@ uint8_t ue_security_manager::get_ncc() const
 bool ue_security_manager::init_security_context(const security::security_context& sec_ctxt)
 {
   std::lock_guard<std::mutex> lock(sec_mtx);
+
+  if (is_ue_revoked_locked()) {
+    logger.error("Rejected security context initialization for cryptographically revoked UE identity");
+    sec_context.zeroize();
+    return false;
+  }
 
   // Update the security context.
   sec_context = sec_ctxt;
@@ -98,6 +228,12 @@ bool ue_security_manager::init_retrieved_security_context(const security::securi
 {
   std::lock_guard<std::mutex> lock(sec_mtx);
 
+  if (is_ue_revoked_locked()) {
+    logger.error("Rejected retrieved security context initialization for cryptographically revoked UE identity");
+    sec_context.zeroize();
+    return false;
+  }
+
   sec_context = sec_ctxt;
 
   // Validate peer-signalled algorithms against the active defense crypto policy to prevent Xn policy bypass.
@@ -135,6 +271,11 @@ bool ue_security_manager::init_retrieved_security_context(const security::securi
 bool ue_security_manager::finalize_security_context()
 {
   std::lock_guard<std::mutex> lock(sec_mtx);
+  if (is_ue_revoked_locked()) {
+    logger.error("Rejected security context finalization for cryptographically revoked UE identity");
+    sec_context.zeroize();
+    return false;
+  }
   if (sec_context.state != security::security_state::partially_enabled) {
     logger.error("Attempted to finalize security context, but it is not in partially enabled state");
     return false;
@@ -188,6 +329,11 @@ security::sec_128_as_config ue_security_manager::get_rrc_128_as_config() const
 void ue_security_manager::update_security_context(const security::security_context& sec_ctxt)
 {
   std::lock_guard<std::mutex> lock(sec_mtx);
+  if (is_ue_revoked_locked()) {
+    logger.warning("Ignored security context update for cryptographically revoked UE identity");
+    sec_context.zeroize();
+    return;
+  }
   sec_context = sec_ctxt;
 }
 

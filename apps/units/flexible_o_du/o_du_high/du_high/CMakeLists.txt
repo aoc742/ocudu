@@ -16,6 +16,7 @@ set(SOURCES
         commands/defense_pnt_remote_commands.cpp
         commands/defense_uac_remote_commands.cpp
         commands/du_high_remote_commands.cpp
+        commands/mobile_ooda_remote_commands.cpp
         commands/mobile_rf_remote_commands.cpp
         ntn/du_high_ntn_config_cli11_schema.cpp
         ntn/du_high_ntn_config_yaml_writer.h
@@ -34,4 +35,5 @@ target_link_libraries(ocudu_du_high_unit_helpers
         ocudu_du_high_unit_metrics_helpers
         ocudu_yaml_util
         ocudu_pusch_processor
-        ocudu_ran)
+        ocudu_ran
+        ocudu_sched)

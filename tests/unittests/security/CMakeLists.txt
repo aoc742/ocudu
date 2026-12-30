@@ -33,3 +33,15 @@ add_executable(defense_crypto_policy_test defense_crypto_policy_test.cpp)
 target_include_directories(defense_crypto_policy_test PRIVATE ${CMAKE_SOURCE_DIR})
 target_link_libraries(defense_crypto_policy_test ocudu_security ocudu_ue_security_manager ocudu_support ocudulog gtest gtest_main)
 gtest_discover_tests(defense_crypto_policy_test)
+
+add_executable(mobile_revocation_test mobile_revocation_test.cpp)
+target_include_directories(mobile_revocation_test PRIVATE ${CMAKE_SOURCE_DIR})
+target_link_libraries(mobile_revocation_test
+        ocudu_cu_cp_app_unit
+        ocudu_ue_security_manager
+        ocudu_security
+        ocudu_support
+        ocudulog
+        gtest
+        gtest_main)
+gtest_discover_tests(mobile_revocation_test)

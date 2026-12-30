@@ -32,6 +32,7 @@ find_package(IPSecMB)
 set(SOURCES
   defense_crypto_policy.cpp
   emergency_zeroize.cpp
+  revocation_manager.cpp
   security_engine_factory.cpp
   ciphering_engine_nea1.cpp
   ciphering_engine_nea2.cpp

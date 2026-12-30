@@ -7,7 +7,12 @@
 
 #include "ocudu/cu_cp/security_manager_config.h"
 #include "ocudu/security/emergency_zeroize.h"
+#include "ocudu/security/revocation_manager.h"
+#include <functional>
 #include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace ocudu::ocucp {
 
@@ -15,7 +20,10 @@ namespace ocudu::ocucp {
 class ue_security_manager
 {
 public:
-  ue_security_manager(const security_manager_config& cfg_);
+  using revocation_teardown_cb_t = std::function<void(const security::revocation_entry&)>;
+
+  ue_security_manager(const security_manager_config& cfg_,
+                      security::revocation_manager*  revocation_mgr_ = &security::revocation_manager::instance());
   ~ue_security_manager();
 
   ue_security_manager(const ue_security_manager&)            = delete;
@@ -23,6 +31,15 @@ public:
 
   /// Deterministically wipes the UE security context key material and resets security state.
   void zeroize() noexcept;
+
+  /// Binds a UE identity (IMSI, SUPI, gnb_du_id, or cert_fingerprint) and rejects if already revoked.
+  [[nodiscard]] bool bind_ue_identity(security::revocation_id_type id_type, std::string identifier);
+
+  /// Returns true when any bound UE identity is currently revoked in the revocation manager.
+  [[nodiscard]] bool is_ue_revoked() const;
+
+  /// Registers a callback invoked after active context zeroization when a bound identity is revoked.
+  void set_revocation_teardown_callback(revocation_teardown_cb_t cb);
 
   // up_ue_security_manager
   [[nodiscard]] bool                        is_security_context_initialized() const;
@@ -74,10 +91,20 @@ public:
   void perform_horizontal_key_derivation(pci_t target_pci, unsigned target_ssb_arfcn);
 
 private:
-  security_manager_config               cfg;
-  mutable std::mutex                    sec_mtx;
-  security::security_context            sec_context;
-  security::scoped_zeroize_registration zeroize_reg;
+  using bound_identity_t = std::pair<security::revocation_id_type, std::string>;
+
+  static bool matches_identity(const bound_identity_t& bound, const security::revocation_entry& entry) noexcept;
+  bool        is_ue_revoked_locked() const;
+  void        on_revocation_event(const security::revocation_entry& entry);
+
+  security_manager_config                cfg;
+  security::revocation_manager*          revocation_mgr = nullptr;
+  mutable std::mutex                     sec_mtx;
+  security::security_context             sec_context;
+  std::vector<bound_identity_t>          bound_identities;
+  revocation_teardown_cb_t               revocation_teardown_cb;
+  security::scoped_zeroize_registration  zeroize_reg;
+  security::scoped_revocation_callback   revocation_reg;
 
   ocudulog::basic_logger& logger;
 };

@@ -37,6 +37,7 @@ set(SOURCES
         srs/srs_scheduler_impl.cpp
         cell_event_manager.cpp
         cell_scheduler.cpp
+        defense/defense_ooda_engine.cpp
         defense/emcon_controller.cpp
         scheduler_factory.cpp
         scheduler_impl.cpp
