@@ -49,12 +49,18 @@ static error_type<std::string> validate_du_param_config_request(const du_param_c
   }
 
   for (const auto& cell : req.cells) {
-    if (not cell.ssb_pwr_mod.has_value() and cell.rrm_policy_ratio_list.empty() and not cell.new_sys_info.has_value()) {
-      return make_unexpected(
-          "Cell config requests must specify either SSB power mod or rrm_policy_ratio_list or new_sys_info.");
+    if (not cell.ssb_pwr_mod.has_value() and cell.rrm_policy_ratio_list.empty() and not cell.new_sys_info.has_value() and
+        not cell.uac_barring.has_value()) {
+      return make_unexpected("Cell config requests must specify SSB power mod, rrm_policy_ratio_list, new_sys_info, "
+                             "or uac_barring.");
     }
     if (cell.new_sys_info.has_value()) {
       if (auto outcome = validate_new_sys_info(cell.new_sys_info.value()); not outcome.has_value()) {
+        return make_unexpected(outcome.error());
+      }
+    }
+    if (cell.uac_barring.has_value()) {
+      if (auto outcome = validate_uac_barring_config(cell.uac_barring.value()); not outcome.has_value()) {
         return make_unexpected(outcome.error());
       }
     }
@@ -119,8 +125,15 @@ void du_param_config_procedure::operator()(coro_context<async_task<du_param_conf
 
   resp.success = f1resp.result;
   if (resp.success) {
-    logger.info("DU reconfiguration procedure for {} completed",
-                request.cells.front().ssb_pwr_mod.has_value() ? "SSB power modification" : "RRM policy update");
+    const char* update_kind = "RRM policy update";
+    if (request.cells.front().ssb_pwr_mod.has_value()) {
+      update_kind = "SSB power modification";
+    } else if (request.cells.front().uac_barring.has_value()) {
+      update_kind = "UAC barring update";
+    } else if (request.cells.front().new_sys_info.has_value()) {
+      update_kind = "SIB update";
+    }
+    logger.info("DU reconfiguration procedure for {} completed", update_kind);
   }
   CORO_RETURN(resp);
 }
@@ -133,9 +146,10 @@ bool du_param_config_procedure::handle_cell_config_updates()
   if (broadcast_change_to_all_cells) {
     for (unsigned cell_idx = MIN_DU_CELL_INDEX; cell_idx != du_cells.nof_cells(); ++cell_idx) {
       if (const auto cell_index = to_du_cell_index(cell_idx); du_cells.is_cell_active(cell_index)) {
-        const nr_cell_global_id_t nr_cgi = du_cells.get_cell_cfg(cell_index).nr_cgi;
-        auto                      result = du_cells.handle_cell_reconf_request(
-            du_cell_param_config_request(nr_cgi, std::nullopt, request.cells.front().rrm_policy_ratio_list));
+        const nr_cell_global_id_t    nr_cgi = du_cells.get_cell_cfg(cell_index).nr_cgi;
+        du_cell_param_config_request cell_req(nr_cgi, std::nullopt, request.cells.front().rrm_policy_ratio_list);
+        cell_req.uac_barring = request.cells.front().uac_barring;
+        auto result          = du_cells.handle_cell_reconf_request(cell_req);
         if (not result.has_value()) {
           continue;
         }

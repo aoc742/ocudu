@@ -382,3 +382,31 @@ TEST(cu_cp_config_translators_test, tracking_areas_carry_no_satellite_rat_type_w
     ASSERT_FALSE(ta.satellite_rat.has_value()) << "TAC " << ta.tac << " must carry no satellite RAT";
   }
 }
+
+TEST(cu_cp_config_translators_test, ddil_geo_satcom_profile_scales_procedure_timeouts_and_propagates_ddil_config)
+{
+  cu_cp_unit_config cfg;
+  cfg.ddil.amf_holdover_enabled                 = true;
+  cfg.ddil.amf_holdover_timeout_ms              = 90000;
+  cfg.ddil.preserve_active_sessions_on_amf_loss = true;
+  cfg.ddil.bar_new_registrations_during_holdover = true;
+  cfg.ddil.failover_to_backup_amf               = true;
+  cfg.ddil.transport_profile                    = "geo_satcom";
+  cfg.ddil.arp_preemption_enabled               = true;
+  cfg.ddil.max_total_drbs_per_cell              = 32;
+
+  const ocucp::cu_cp_configuration out_cfg = generate_cu_cp_config(cfg);
+
+  EXPECT_TRUE(out_cfg.ddil.amf_holdover_enabled);
+  EXPECT_EQ(out_cfg.ddil.amf_holdover_timeout, std::chrono::milliseconds{90000});
+  EXPECT_TRUE(out_cfg.ddil.arp_preemption_enabled);
+  ASSERT_TRUE(out_cfg.ddil.max_total_drbs_per_cell.has_value());
+  EXPECT_EQ(*out_cfg.ddil.max_total_drbs_per_cell, 32U);
+  EXPECT_EQ(out_cfg.ddil.transport_profile, ddil_transport_profile::geo_satcom);
+
+  // GEO SATCOM preset raises default terrestrial timeouts safely.
+  EXPECT_GE(out_cfg.ngap.procedure_timeout, std::chrono::milliseconds{30000});
+  EXPECT_GE(out_cfg.f1ap.proc_timeout, std::chrono::milliseconds{10000});
+  EXPECT_GE(out_cfg.e1ap.proc_timeout, std::chrono::milliseconds{10000});
+  EXPECT_GE(out_cfg.xnap.procedure_timeout, std::chrono::milliseconds{30000});
+}

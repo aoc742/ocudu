@@ -214,3 +214,20 @@ target_link_libraries(cu_cp_iab_nrdc_test
         ocudu_gtest_main)
 target_include_directories(cu_cp_iab_nrdc_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(cu_cp_iab_nrdc_test)
+
+add_executable(defense_ddil_test defense_ddil_test.cpp)
+target_link_libraries(defense_ddil_test
+        cu_cp_test_helpers
+        ocudu_cu_cp
+        ocudu_gateway
+        ocudu_support
+        ocudulog
+        rrc_test_doubles
+        e1ap_test_doubles
+        f1ap_test_doubles
+        ngap_test_doubles
+        xnap_test_doubles
+        gtest
+        ocudu_gtest_main)
+target_include_directories(defense_ddil_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(defense_ddil_test)

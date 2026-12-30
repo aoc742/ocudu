@@ -24,7 +24,10 @@ ue_manager::ue_manager(const ue_manager_config& cfg, const ue_manager_dependenci
                               0}}),
   enable_rrc_metrics(cfg.enable_rrc_metrics),
   ue_config(cfg.ue),
-  up_config(up_resource_manager_cfg{cfg.drb_config, cfg.max_nof_drbs_per_ue}),
+  up_config(up_resource_manager_cfg{cfg.drb_config,
+                                    cfg.max_nof_drbs_per_ue,
+                                    cfg.arp_preemption_enabled,
+                                    cfg.max_total_drbs_per_cell}),
   sec_config(security_manager_config{cfg.int_algo_pref_list, cfg.enc_algo_pref_list, cfg.crypto_policy}),
   max_nof_ues(cfg.max_nof_ues),
   timers(dependencies.timers),
@@ -242,6 +245,44 @@ std::vector<cu_cp_ue*> ue_manager::find_ues(cu_cp_du_index_t du_index, pci_t pci
   }
 
   return found_ues;
+}
+
+size_t ue_manager::get_total_nof_drbs_in_cell(cu_cp_du_index_t du_index, pci_t pci) const
+{
+  size_t total_drbs = 0;
+  for (const auto& [ue_idx, ue] : ues) {
+    if (ue.get_du_index() == du_index && ue.get_pci() == pci) {
+      total_drbs += ue.get_up_resource_manager().get_nof_drbs();
+    }
+  }
+  return total_drbs;
+}
+
+std::optional<arp_preemption_victim>
+ue_manager::find_cross_ue_preemptable_victim(cu_cp_du_index_t du_index,
+                                             pci_t            pci,
+                                             cu_cp_ue_index_t exclude_ue_index,
+                                             arp_prio_level_t incoming_prio_level) const
+{
+  std::optional<arp_preemption_victim> best_victim;
+  for (const auto& [ue_idx, ue] : ues) {
+    if (ue_idx == exclude_ue_index) {
+      continue;
+    }
+    if (ue.get_du_index() != du_index || ue.get_pci() != pci) {
+      continue;
+    }
+    auto candidate = ue.get_up_resource_manager().find_preemptable_victim(incoming_prio_level, ue_idx);
+    if (!candidate.has_value()) {
+      continue;
+    }
+    if (!best_victim.has_value() || candidate->prio_level_arp > best_victim->prio_level_arp ||
+        (candidate->prio_level_arp == best_victim->prio_level_arp &&
+         to_underlying(candidate->ue_index) > to_underlying(best_victim->ue_index))) {
+      best_victim = candidate;
+    }
+  }
+  return best_victim;
 }
 
 cu_cp_ue_index_t ue_manager::get_ue_index(pci_t pci, rnti_t rnti)

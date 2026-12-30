@@ -255,6 +255,14 @@ std::vector<drb_id_t> up_resource_manager::get_drbs() const
   return drb_ids;
 }
 
+std::optional<arp_preemption_victim>
+up_resource_manager::find_preemptable_victim(arp_prio_level_t     incoming_prio_level,
+                                             cu_cp_ue_index_t     ue_index,
+                                             span<const drb_id_t> exclude_drbs) const
+{
+  return ocudu::ocucp::find_preemptable_victim(context, incoming_prio_level, ue_index, exclude_drbs);
+}
+
 const std::map<pdu_session_id_t, up_pdu_session_context>& up_resource_manager::get_pdu_sessions_map() const
 {
   return context.pdu_sessions;

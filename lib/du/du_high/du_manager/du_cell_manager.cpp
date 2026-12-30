@@ -120,6 +120,18 @@ du_cell_manager::handle_cell_reconf_request(const du_cell_param_config_request& 
     si_updated                           = true;
   }
 
+  // Update SIB1 UAC barring config if provided.
+  if (req.uac_barring.has_value() and req.uac_barring.value() != cell_cfg.uac_barring) {
+    cell_cfg.uac_barring = req.uac_barring.value();
+    si_updated           = true;
+    logger.info("Updated UAC barring in cell {} (enabled={}, factor={}, time={}s, ai_mask={:#04x})",
+                cell_index,
+                cell_cfg.uac_barring.enabled,
+                to_string(cell_cfg.uac_barring.uac_barring_factor),
+                cell_cfg.uac_barring.uac_barring_time_s,
+                cell_cfg.uac_barring.uac_barring_for_access_identity);
+  }
+
   // Update SIB info in cell config if provided.
   if (req.new_sys_info.has_value()) {
     // Ensure si_config exists.
@@ -203,9 +215,11 @@ du_cell_manager::handle_cell_reconf_request(const du_cell_param_config_request& 
   }
 
   if (si_updated) {
-    if (req.new_sys_info.has_value()) {
-      // Other SIB msg was updated, repack ALL SIBs (SIB1 + SI messages).
-      logger.info("Repacking all BCCH-DL-SCH messages for cell {} (SIB update)", cell_index);
+    if (req.new_sys_info.has_value() or req.uac_barring.has_value()) {
+      // Repack BCCH-DL-SCH messages (SIB1 + SI messages) so SIB1 retains its BCCH-DL-SCH-Message wrapper.
+      logger.info("Repacking all BCCH-DL-SCH messages for cell {} ({})",
+                  cell_index,
+                  req.uac_barring.has_value() ? "UAC barring update" : "SIB update");
       std::vector<bcch_dl_sch_payload_type> bcch_msgs = asn1_packer::pack_all_bcch_dl_sch_msgs(cell_cfg);
 
       ocudu_assert(bcch_msgs[0].size() == 1, "SIB-1 cannot be segmented");

@@ -52,7 +52,8 @@ public:
   void stop();
 
   /// Gets the AMF connection handler.
-  amf_connection_manager& amf_connection_handler() { return amf_mng; }
+  amf_connection_manager&       amf_connection_handler() { return amf_mng; }
+  const amf_connection_manager& amf_connection_handler() const { return amf_mng; }
 
   /// Gets the XNC connection handler.
   xnc_connection_manager& xnc_connection_handler() { return xnc_mng; }

@@ -728,6 +728,10 @@ static YAML::Node build_du_high_tdd_section(const du_high_unit_tdd_ul_dl_config&
 {
   YAML::Node node;
 
+  if (config.preset.has_value()) {
+    node["preset"] = *config.preset;
+  }
+
   fill_du_high_tdd_section(node, config.pattern1);
 
   if (config.pattern2.has_value()) {

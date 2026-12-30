@@ -10,6 +10,7 @@
 #include "du_high/commands/defense_antijam_remote_commands.h"
 #include "du_high/commands/defense_emcon_remote_commands.h"
 #include "du_high/commands/defense_pnt_remote_commands.h"
+#include "du_high/commands/defense_uac_remote_commands.h"
 #include "du_high/commands/du_high_cmdline_commands.h"
 #include "apps/services/remote_control/emergency_zeroize_remote_command.h"
 #include "du_high/commands/du_high_remote_commands.h"
@@ -254,6 +255,8 @@ static application_unit_commands create_application_unit_commands(
     commands.remote.push_back(std::make_unique<pnt_status_remote_command>(*pnt_supervisor));
     commands.remote.push_back(std::make_unique<pnt_source_override_remote_command>(*pnt_supervisor));
   }
+
+  commands.remote.push_back(std::make_unique<uac_barring_remote_command>(configurator));
 
   return commands;
 }

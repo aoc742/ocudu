@@ -465,6 +465,15 @@ static void fill_cu_cp_section(YAML::Node node, const cu_cp_unit_config& config)
   }
   node["iab"]["scg_default_bap_address"] = config.iab.scg_default_bap_address;
   node["iab"]["scg_tnl_ip_prefix"]       = config.iab.scg_tnl_ip_prefix;
+
+  node["ddil"]["amf_holdover_enabled"]                  = config.ddil.amf_holdover_enabled;
+  node["ddil"]["amf_holdover_timeout_ms"]               = config.ddil.amf_holdover_timeout_ms;
+  node["ddil"]["preserve_active_sessions_on_amf_loss"]  = config.ddil.preserve_active_sessions_on_amf_loss;
+  node["ddil"]["bar_new_registrations_during_holdover"] = config.ddil.bar_new_registrations_during_holdover;
+  node["ddil"]["failover_to_backup_amf"]                = config.ddil.failover_to_backup_amf;
+  node["ddil"]["transport_profile"]                     = config.ddil.transport_profile;
+  node["ddil"]["arp_preemption_enabled"]                = config.ddil.arp_preemption_enabled;
+  node["ddil"]["max_total_drbs_per_cell"]               = config.ddil.max_total_drbs_per_cell;
 }
 
 static void fill_cu_cp_log_section(YAML::Node node, const cu_cp_unit_logger_config& config)

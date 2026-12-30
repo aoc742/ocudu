@@ -568,6 +568,26 @@ struct cu_cp_unit_iab_config {
   std::string           scg_tnl_ip_prefix       = "10.53.4.";
 };
 
+/// DDIL survivability, SATCOM transport profile, and mission ARP preemption configuration.
+struct cu_cp_unit_ddil_config {
+  /// Enables autonomous edge holdover when an AMF N2 TNL association disconnects.
+  bool amf_holdover_enabled = false;
+  /// Holdover expiry timeout in milliseconds.
+  unsigned amf_holdover_timeout_ms = 60000;
+  /// Keeps active UE contexts and DRBs alive across N2 disconnection when holdover is enabled.
+  bool preserve_active_sessions_on_amf_loss = true;
+  /// Blocks new UE registrations on lost PLMNs during holdover.
+  bool bar_new_registrations_during_holdover = true;
+  /// Triggers immediate backup AMF failover during holdover.
+  bool failover_to_backup_amf = true;
+  /// Transport link profile ("terrestrial", "leo_satcom", "meo_satcom", "geo_satcom").
+  std::string transport_profile = "terrestrial";
+  /// Enables ARP preemption admission control for incoming bearers with preemption capability.
+  bool arp_preemption_enabled = false;
+  /// Optional cell-level DRB admission cap (0 = disabled / unbounded).
+  uint32_t max_total_drbs_per_cell = 0;
+};
+
 /// CU-CP application unit configuration.
 struct cu_cp_unit_config {
   /// Node name.
@@ -636,6 +656,8 @@ struct cu_cp_unit_config {
   std::vector<cu_cp_unit_logical_cell_config> cells_cfg;
   /// IAB / Mobile-IAB configuration.
   cu_cp_unit_iab_config iab;
+  /// DDIL survivability, SATCOM transport, and mission ARP preemption configuration.
+  cu_cp_unit_ddil_config ddil;
 };
 
 } // namespace ocudu

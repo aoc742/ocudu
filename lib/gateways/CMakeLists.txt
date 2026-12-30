@@ -16,6 +16,7 @@ endif (SCTP_FOUND)
 
 
 add_library(ocudu_gateway
+        satcom_ddil_profile.cpp
         sctp_socket.cpp
         sctp_network_gateway_common_impl.cpp
         sctp_network_client_impl.cpp

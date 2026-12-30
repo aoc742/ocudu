@@ -10,6 +10,7 @@
 #include "ocudu/cu_cp/cu_cp_metrics_notifier.h"
 #include "ocudu/cu_cp/cu_cp_qos_config_helpers.h"
 #include "ocudu/cu_cp/cu_cp_types.h"
+#include "ocudu/cu_cp/defense_ddil_config.h"
 #include "ocudu/cu_cp/mobility_manager_config.h"
 #include "ocudu/cu_cp/ue_configuration.h"
 #include "ocudu/e1ap/cu_cp/e1ap_configuration.h"
@@ -261,6 +262,8 @@ struct cu_cp_configuration {
   std::vector<ntn_cell_location_mapping> ntn_location_mappings;
   /// IAB / Mobile-IAB configuration.
   cu_cp_iab_config iab;
+  /// DDIL survivability, SATCOM transport, and mission ARP preemption configuration.
+  defense_ddil_config ddil;
 };
 
 /// Holds the CU-CP dependencies.

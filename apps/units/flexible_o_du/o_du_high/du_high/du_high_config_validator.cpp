@@ -20,6 +20,7 @@
 #include "ocudu/ran/pusch/pusch_constants.h"
 #include "ocudu/ran/rb_id.h"
 #include "ocudu/ran/ssb/ssb_mapping.h"
+#include "ocudu/ran/tdd/tdd_tactical_presets.h"
 #include "ocudu/ran/transform_precoding/transform_precoding_helpers.h"
 #include "ocudu/rlc/rlc_config.h"
 #include "ocudu/scheduler/rrm/ue_capability_summary.h"
@@ -1441,6 +1442,12 @@ static bool validate_tdd_ul_dl_unit_config(const du_high_unit_tdd_ul_dl_config& 
                                            subcarrier_spacing                   common_scs,
                                            std::optional<unsigned>              dmrs_add_pos = std::nullopt)
 {
+  if (config.preset.has_value() and not parse_tactical_tdd_preset(*config.preset).has_value()) {
+    fmt::print("Invalid TDD tactical preset '{}'. Expected one of: isr_ul_heavy_5ms, isr_ul_heavy_2p5ms, "
+               "balanced_tactical_5ms.\n",
+               *config.preset);
+    return false;
+  }
   if (not validate_tdd_ul_dl_pattern_unit_config(config.pattern1, common_scs, dmrs_add_pos)) {
     return false;
   }

@@ -7,6 +7,7 @@
 
 #include "../cu_cp_impl_interface.h"
 #include "amf_selector.h"
+#include "ocudu/cu_cp/defense_ddil_config.h"
 #include "ocudu/ocudulog/logger.h"
 #include "ocudu/support/async/async_task.h"
 #include "ocudu/support/executors/task_executor.h"
@@ -78,7 +79,40 @@ public:
   /// Returns the AMFs that the CU-CP can select for a UE.
   std::vector<amf_candidate> get_amf_candidates() const;
 
+  /// Marks the given AMF in DDIL holdover state and updates holdover counters.
+  void enter_amf_holdover(cu_cp_amf_index_t          amf_index,
+                          uint64_t                   sessions_preserved,
+                          std::vector<plmn_identity> lost_plmns);
+
+  /// Returns true if the given AMF is currently in DDIL holdover state.
+  bool is_amf_in_holdover(cu_cp_amf_index_t amf_index) const;
+
+  /// Resolves holdover state when an AMF reconnects or a backup AMF restores lost PLMNs.
+  /// Returns the indices of all AMFs whose holdover episodes were resolved.
+  std::vector<cu_cp_amf_index_t> resolve_amf_holdover_on_recovery(cu_cp_amf_index_t                 recovered_amf_index,
+                                                                  const std::vector<plmn_identity>& served_plmns,
+                                                                  bool                              failover_to_backup_amf);
+
+  /// Expires an active holdover episode for the given AMF and returns its lost PLMNs if still in holdover.
+  std::optional<std::vector<plmn_identity>> expire_amf_holdover(cu_cp_amf_index_t amf_index);
+
+  /// Triggers reconnection attempts for any disconnected backup AMF serving at least one PLMN in \p plmns.
+  void trigger_backup_amf_failover(cu_cp_amf_index_t                 failed_amf_index,
+                                   const std::vector<plmn_identity>& plmns,
+                                   std::chrono::milliseconds         retry_time);
+
+  /// Returns current AMF holdover and IOPS failover metrics.
+  amf_holdover_metrics get_holdover_metrics() const;
+
 private:
+  struct amf_holdover_state {
+    bool                       in_holdover = false;
+    std::vector<plmn_identity> lost_plmns;
+  };
+
+  /// Recomputes whether any AMF remains in holdover state.
+  void refresh_holdover_active_flag();
+
   /// Sets the connection state of the AMF with the given CU-CP AMF index.
   void set_amf_connected(cu_cp_amf_index_t amf_index, bool connected);
 
@@ -96,6 +130,9 @@ private:
   /// Connection state of each configured AMF. The map holds an entry for each AMF from construction on and its
   /// structure never changes, so that the flags can be read from any thread while the CU-CP executor updates them.
   std::unordered_map<cu_cp_amf_index_t, std::atomic<bool>> amfs_connected;
+  std::unordered_map<cu_cp_amf_index_t, std::atomic<bool>> amfs_reconnecting;
+  std::unordered_map<cu_cp_amf_index_t, amf_holdover_state> amfs_holdover;
+  amf_holdover_metrics                                      holdover_metrics;
 
   std::atomic<bool> stopped{false};
 };

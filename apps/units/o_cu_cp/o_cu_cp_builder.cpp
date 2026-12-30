@@ -139,7 +139,8 @@ o_cu_cp_unit ocudu::build_o_cu_cp(const o_cu_cp_unit_config& unit_cfg, const o_c
                                                                    cucp_unit_cfg.amf_config.amf,
                                                                    dependencies.ngap_pcap,
                                                                    dependencies.broker,
-                                                                   dependencies.executor_mapper.n2_rx_executor())));
+                                                                   dependencies.executor_mapper.n2_rx_executor(),
+                                                                   cu_cp_cfg.ddil.transport_profile)));
 
   for (const auto& amf : cucp_unit_cfg.extra_amfs) {
     n2_clients.push_back(
@@ -147,7 +148,8 @@ o_cu_cp_unit ocudu::build_o_cu_cp(const o_cu_cp_unit_config& unit_cfg, const o_c
                                                                      amf,
                                                                      dependencies.ngap_pcap,
                                                                      dependencies.broker,
-                                                                     dependencies.executor_mapper.n2_rx_executor())));
+                                                                     dependencies.executor_mapper.n2_rx_executor(),
+                                                                     cu_cp_cfg.ddil.transport_profile)));
   }
 
   std::vector<ocucp::n2_connection_client*> n2_gws;

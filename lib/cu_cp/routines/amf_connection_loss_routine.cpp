@@ -21,7 +21,8 @@ amf_connection_loss_routine::amf_connection_loss_routine(const cu_cp_amf_index_t
                                                          cu_cp_ue_context_release_handler& ue_release_handler_,
                                                          ue_manager&                       ue_mng_,
                                                          cu_cp_controller&                 controller_,
-                                                         ocudulog::basic_logger&           logger_) :
+                                                         ocudulog::basic_logger&           logger_,
+                                                         holdover_started_callback         on_holdover_started_) :
   amf_index(amf_index_),
   cu_cp_cfg(cu_cp_cfg_),
   plmns(std::move(plmns_)),
@@ -30,7 +31,8 @@ amf_connection_loss_routine::amf_connection_loss_routine(const cu_cp_amf_index_t
   ue_release_handler(ue_release_handler_),
   ue_mng(ue_mng_),
   controller(controller_),
-  logger(logger_)
+  logger(logger_),
+  on_holdover_started(std::move(on_holdover_started_))
 {
 }
 
@@ -50,6 +52,50 @@ void amf_connection_loss_routine::operator()(coro_context<async_task<void>>& ctx
     }
   }
   logger.info("\"{}\": Lost PLMNs: {}", name(), fmt::format("{}", fmt::join(lost_plmns, " ")));
+
+  // DDIL Autonomous Edge Holdover (DEF-DDIL-001): preserve active UE contexts, DRBs, and cells while attempting
+  // asynchronous AMF recovery or backup AMF failover.
+  if (cu_cp_cfg.ddil.amf_holdover_enabled && cu_cp_cfg.ddil.preserve_active_sessions_on_amf_loss) {
+    uint64_t preserved_sessions = 0;
+    uint64_t preserved_ues      = 0;
+    for (cu_cp_ue* ue : ue_mng.find_ues(amf_index)) {
+      if (ue != nullptr) {
+        preserved_ues++;
+        const size_t nof_sessions = ue->get_up_resource_manager().get_nof_pdu_sessions();
+        preserved_sessions += (nof_sessions > 0) ? nof_sessions : 1U;
+      }
+    }
+
+    if (cu_cp_cfg.ddil.bar_new_registrations_during_holdover && !lost_plmns.empty()) {
+      ue_mng.add_blocked_plmns(lost_plmns);
+    }
+
+    controller.amf_connection_handler().enter_amf_holdover(amf_index, preserved_sessions, lost_plmns);
+
+    logger.warning("\"{}\": Entering DDIL AMF holdover for amf_index={} (timeout={}ms, preserved_ues={}, "
+                   "preserved_sessions={}, bar_new_reg={}, backup_failover={})",
+                   name(),
+                   amf_index,
+                   cu_cp_cfg.ddil.amf_holdover_timeout.count(),
+                   preserved_ues,
+                   preserved_sessions,
+                   cu_cp_cfg.ddil.bar_new_registrations_during_holdover,
+                   cu_cp_cfg.ddil.failover_to_backup_amf);
+
+    if (on_holdover_started) {
+      on_holdover_started(amf_index, lost_plmns);
+    }
+
+    if (cu_cp_cfg.ddil.failover_to_backup_amf) {
+      controller.amf_connection_handler().trigger_backup_amf_failover(
+          amf_index, plmns, cu_cp_cfg.ngap.amf_reconnection_retry_time);
+    }
+
+    controller.amf_connection_handler().reconnect_to_amf(amf_index, cu_cp_cfg.ngap.amf_reconnection_retry_time);
+
+    logger.info("\"{}\" finished in DDIL holdover mode", name());
+    CORO_EARLY_RETURN();
+  }
 
   // Stop accepting new UEs for the lost PLMNs.
   ue_mng.add_blocked_plmns(lost_plmns);

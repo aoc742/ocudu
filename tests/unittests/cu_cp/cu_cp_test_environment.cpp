@@ -82,6 +82,7 @@ cu_cp_test_environment::cu_cp_test_environment(cu_cp_test_env_params params_) :
   cu_cp_cfg.admission.max_nof_drbs_per_ue = params.max_nof_drbs_per_ue;
   cu_cp_cfg.ntn_location_mappings         = params.ntn_location_mappings;
   cu_cp_cfg.eps_fallback                  = params.eps_fallback;
+  cu_cp_cfg.ddil                          = params.ddil;
 
   // Fill NGAP config.
   std::vector<n2_connection_client*> n2_gws;

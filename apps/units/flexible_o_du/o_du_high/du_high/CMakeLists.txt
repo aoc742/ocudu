@@ -14,6 +14,7 @@ set(SOURCES
         commands/defense_antijam_remote_commands.cpp
         commands/defense_emcon_remote_commands.cpp
         commands/defense_pnt_remote_commands.cpp
+        commands/defense_uac_remote_commands.cpp
         commands/du_high_remote_commands.cpp
         ntn/du_high_ntn_config_cli11_schema.cpp
         ntn/du_high_ntn_config_yaml_writer.h

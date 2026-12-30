@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "up_resource_manager_helpers.h"
+#include <algorithm>
 
 using namespace ocudu;
 using namespace ocucp;
@@ -60,6 +61,64 @@ uint8_t ocudu::ocucp::get_max_nof_drbs(const up_resource_manager_cfg& cfg, const
              : cfg.max_nof_drbs_per_ue;
 }
 
+std::optional<arp_preemption_victim> ocudu::ocucp::find_preemptable_victim(const up_context&    context,
+                                                                           arp_prio_level_t     incoming_prio_level,
+                                                                           cu_cp_ue_index_t     ue_index,
+                                                                           span<const drb_id_t> exclude_drbs)
+{
+  std::optional<arp_preemption_victim> best_victim;
+  bool                                 best_is_default = true;
+
+  for (const auto& [psi, session] : context.pdu_sessions) {
+    size_t remaining_in_session = 0;
+    for (const auto& [drb_id, drb_ctx] : session.drbs) {
+      if (std::find(exclude_drbs.begin(), exclude_drbs.end(), drb_id) == exclude_drbs.end()) {
+        remaining_in_session++;
+      }
+    }
+
+    for (const auto& [drb_id, drb_ctx] : session.drbs) {
+      if (std::find(exclude_drbs.begin(), exclude_drbs.end(), drb_id) != exclude_drbs.end()) {
+        continue;
+      }
+
+      const auto& arp = drb_ctx.qos_params.alloc_retention_prio;
+      // TS 23.501 Section 5.7.2.2: only preemptable bearers with strictly lower priority (higher numeric ARP value)
+      // are eligible victims.
+      if (!arp.is_preemptable || arp.prio_level_arp <= incoming_prio_level) {
+        continue;
+      }
+
+      bool is_better = false;
+      if (!best_victim.has_value()) {
+        is_better = true;
+      } else if (arp.prio_level_arp > best_victim->prio_level_arp) {
+        is_better = true;
+      } else if (arp.prio_level_arp == best_victim->prio_level_arp) {
+        // Prefer evicting non-default DRBs before default DRBs, then higher DRB IDs deterministically.
+        if (best_is_default && !drb_ctx.default_drb) {
+          is_better = true;
+        } else if (best_is_default == drb_ctx.default_drb &&
+                   to_underlying(drb_id) > to_underlying(best_victim->drb_id)) {
+          is_better = true;
+        }
+      }
+
+      if (is_better) {
+        best_victim = arp_preemption_victim{.ue_index                  = ue_index,
+                                            .pdu_session_id            = psi,
+                                            .drb_id                    = drb_id,
+                                            .prio_level_arp            = arp.prio_level_arp,
+                                            .five_qi                   = drb_ctx.qos_params.qos_desc.get_5qi(),
+                                            .is_only_drb_in_pdu_session = (remaining_in_session <= 1U)};
+        best_is_default = drb_ctx.default_drb;
+      }
+    }
+  }
+
+  return best_victim;
+}
+
 drb_id_t ocudu::ocucp::allocate_drb_id(const up_pdu_session_context_update& new_session_context,
                                        const up_context&                    context,
                                        const up_config_update&              config_update,
@@ -74,6 +133,12 @@ drb_id_t ocudu::ocucp::allocate_drb_id(const up_pdu_session_context_update& new_
   // Modified sessions consume additional capacity only for newly added DRBs.
   for (const auto& session : config_update.pdu_sessions_to_modify_list) {
     nof_drbs += session.second.drb_to_add.size();
+  }
+  // Subtract DRBs already scheduled for removal (e.g., via ARP preemption) in this update.
+  if (nof_drbs >= config_update.drb_to_remove_list.size()) {
+    nof_drbs -= config_update.drb_to_remove_list.size();
+  } else {
+    nof_drbs = 0;
   }
   if (nof_drbs >= max_nof_drbs_per_ue) {
     logger.warning("DRB creation failed: effective DRB limit ({}) reached, including pending allocations",
@@ -374,6 +439,69 @@ ocudu::ocucp::calculate_update(const slotted_id_vector<pdu_session_id_t, cu_cp_p
       }
 
       auto drb_id = allocate_qos_flow(new_ctxt, flow_item, config, context, cfg, capabilities, logger, source_drb);
+      if (drb_id == drb_id_t::invalid && cfg.arp_preemption_enabled &&
+          flow_item.qos_flow_level_qos_params.alloc_retention_prio.may_trigger_preemption) {
+        const auto& incoming_arp = flow_item.qos_flow_level_qos_params.alloc_retention_prio;
+        auto        victim = find_preemptable_victim(context,
+                                              incoming_arp.prio_level_arp,
+                                              cu_cp_ue_index_t::invalid,
+                                              config.drb_to_remove_list);
+        if (victim.has_value()) {
+          // Record victim DRB for release so allocate_drb_id sees the freed capacity slot.
+          config.drb_to_remove_list.push_back(victim->drb_id);
+          config.preempted_drbs.push_back(*victim);
+
+          if (victim->is_only_drb_in_pdu_session) {
+            if (std::find(config.pdu_sessions_to_remove_list.begin(),
+                          config.pdu_sessions_to_remove_list.end(),
+                          victim->pdu_session_id) == config.pdu_sessions_to_remove_list.end()) {
+              config.pdu_sessions_to_remove_list.push_back(victim->pdu_session_id);
+            }
+          } else {
+            const auto& old_session = context.pdu_sessions.at(victim->pdu_session_id);
+            auto        mod_it      = config.pdu_sessions_to_modify_list.find(victim->pdu_session_id);
+            if (mod_it == config.pdu_sessions_to_modify_list.end()) {
+              up_pdu_session_context_update mod_ctxt(
+                  old_session.id, old_session.type, old_session.ul_ngu_up_tnl_info);
+              mod_ctxt.integrity_protection_result       = old_session.integrity_protection_result;
+              mod_ctxt.confidentiality_protection_result = old_session.confidentiality_protection_result;
+              mod_it = config.pdu_sessions_to_modify_list.emplace(old_session.id, std::move(mod_ctxt)).first;
+            }
+            mod_it->second.drb_to_remove.push_back(victim->drb_id);
+          }
+
+          drb_id = allocate_qos_flow(new_ctxt, flow_item, config, context, cfg, capabilities, logger, source_drb);
+          if (drb_id != drb_id_t::invalid) {
+            logger.warning("ARP preemption audit: evicted victim [pdu_session_id={}, drb_id={}, arp_prio={}, 5qi={}] "
+                           "to admit incoming [pdu_session_id={}, qfi={}, drb_id={}, arp_prio={}, 5qi={}]",
+                           victim->pdu_session_id,
+                           victim->drb_id,
+                           victim->prio_level_arp,
+                           victim->five_qi,
+                           pdu_session.pdu_session_id,
+                           flow_item.qos_flow_id,
+                           drb_id,
+                           incoming_arp.prio_level_arp,
+                           flow_item.qos_flow_level_qos_params.qos_desc.get_5qi());
+          } else {
+            // Roll back victim reservation if no fresh DRB ID was available (e.g. KgNB DRB ID space exhausted).
+            config.drb_to_remove_list.pop_back();
+            config.preempted_drbs.pop_back();
+            if (victim->is_only_drb_in_pdu_session) {
+              config.pdu_sessions_to_remove_list.pop_back();
+            } else {
+              auto mod_it = config.pdu_sessions_to_modify_list.find(victim->pdu_session_id);
+              if (mod_it != config.pdu_sessions_to_modify_list.end()) {
+                mod_it->second.drb_to_remove.pop_back();
+                if (mod_it->second.drb_to_remove.empty() && mod_it->second.drb_to_add.empty() &&
+                    mod_it->second.drb_to_modify.empty()) {
+                  config.pdu_sessions_to_modify_list.erase(mod_it);
+                }
+              }
+            }
+          }
+        }
+      }
       if (drb_id == drb_id_t::invalid) {
         logger.warning("Couldn't allocate {}", flow_item.qos_flow_id);
         continue;

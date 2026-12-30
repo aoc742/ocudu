@@ -894,6 +894,53 @@ static void configure_cli11_iab_args(CLI::App& app, cu_cp_unit_iab_config& iab_p
       ->capture_default_str();
 }
 
+/// Configures the CLI11 DDIL survivability, SATCOM transport, and ARP preemption arguments.
+static void configure_cli11_ddil_args(CLI::App& app, cu_cp_unit_ddil_config& ddil_params)
+{
+  add_option(app,
+             "--amf_holdover_enabled",
+             ddil_params.amf_holdover_enabled,
+             "Enable autonomous edge holdover on AMF N2 connection loss")
+      ->capture_default_str();
+  add_option(app,
+             "--amf_holdover_timeout_ms",
+             ddil_params.amf_holdover_timeout_ms,
+             "Maximum duration in milliseconds to preserve active sessions during AMF holdover")
+      ->capture_default_str()
+      ->positive();
+  add_option(app,
+             "--preserve_active_sessions_on_amf_loss",
+             ddil_params.preserve_active_sessions_on_amf_loss,
+             "Preserve active UE contexts and DRBs across AMF N2 disconnection while in holdover")
+      ->capture_default_str();
+  add_option(app,
+             "--bar_new_registrations_during_holdover",
+             ddil_params.bar_new_registrations_during_holdover,
+             "Block new UE registrations on lost PLMNs during AMF holdover")
+      ->capture_default_str();
+  add_option(app,
+             "--failover_to_backup_amf",
+             ddil_params.failover_to_backup_amf,
+             "Trigger immediate reconnection and failover to backup AMFs serving the same PLMNs")
+      ->capture_default_str();
+  add_option(app,
+             "--transport_profile",
+             ddil_params.transport_profile,
+             "DDIL/SATCOM transport tuning profile (terrestrial, leo_satcom, meo_satcom, geo_satcom)")
+      ->capture_default_str()
+      ->check(CLI::IsMember({"terrestrial", "leo_satcom", "meo_satcom", "geo_satcom"}));
+  add_option(app,
+             "--arp_preemption_enabled",
+             ddil_params.arp_preemption_enabled,
+             "Enable ARP preemption admission control for mission priority bearers (TS 23.501 Section 5.7.2.2)")
+      ->capture_default_str();
+  add_option(app,
+             "--max_total_drbs_per_cell",
+             ddil_params.max_total_drbs_per_cell,
+             "Optional cell-level DRB admission cap (0 disables cell-level cap)")
+      ->capture_default_str();
+}
+
 /// Configues the CLI11 CU-CP arguments.
 static void configure_cli11_cu_cp_args(CLI::App& app, cu_cp_unit_config& cu_cp_params)
 {
@@ -1011,6 +1058,9 @@ static void configure_cli11_cu_cp_args(CLI::App& app, cu_cp_unit_config& cu_cp_p
 
   CLI::App* iab_subcmd = add_subcommand(app, "iab", "IAB / Mobile-IAB configuration parameters");
   configure_cli11_iab_args(*iab_subcmd, cu_cp_params.iab);
+
+  CLI::App* ddil_subcmd = add_subcommand(app, "ddil", "DDIL survivability, SATCOM transport, and mission QoS");
+  configure_cli11_ddil_args(*ddil_subcmd, cu_cp_params.ddil);
 }
 
 /// Configures the CLI11 RLC-UM arguments.

@@ -11,6 +11,7 @@
 #include "ocudu/ran/positioning/trp_information_exchange.h"
 #include "ocudu/ran/prs/prs.h"
 #include "ocudu/ran/sib/system_info_config.h"
+#include "ocudu/ran/sib/uac_barring_config.h"
 #include "ocudu/ran/tac.h"
 #include "ocudu/scheduler/config/ran_cell_config.h"
 #include "ocudu/scheduler/config/slice_rrm_policy_config.h"
@@ -69,6 +70,8 @@ struct du_cell_config {
   du_cell_redcap_config redcap;
   /// IAB / Mobile-IAB SIB1 broadcast and barring configuration.
   du_cell_iab_config iab;
+  /// Unified Access Control (UAC) barring configuration broadcast in SIB1, as per TS 38.331, Section 6.3.1.
+  uac_barring_config uac_barring;
 
   /// Information for UE cell access and SI scheduling.
   si_acquisition_info si;

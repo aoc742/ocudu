@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "ocudu/adt/span.h"
 #include "ocudu/cu_cp/up_context.h"
 #include "ocudu/ngap/ngap_pdu_session.h"
 #include "ocudu/ran/cu_cp_pdu_session.h"
@@ -53,6 +54,7 @@ struct up_config_update {
   std::vector<pdu_session_id_t> pdu_sessions_to_remove_list;        // List of PDU sessions to be removed.
   std::vector<pdu_session_id_t> pdu_sessions_failed_to_modify_list; // List of PDU sessions that failed to be modified.
   std::vector<drb_id_t>         drb_to_remove_list;                 // List of DRBs to be removed.
+  std::vector<arp_preemption_victim> preempted_drbs;                // DRBs evicted by ARP preemption.
 };
 
 /// Source DRB identity and optional PDCP SN lengths forwarded during handover.
@@ -118,6 +120,13 @@ public:
   /// Checks imported resources against UE capabilities and configured limits without changing the current context.
   /// Returns false if a RedCap DRB count or PDCP SN length is unsupported.
   bool validate_context(const up_context& ctx, const rrc_ue_capabilities_t& capabilities) const;
+
+  /// Selects the lowest-priority preemptable DRB strictly below \p incoming_prio_level, as per TS 23.501,
+  /// Section 5.7.2.2.
+  std::optional<arp_preemption_victim>
+  find_preemptable_victim(arp_prio_level_t      incoming_prio_level,
+                          cu_cp_ue_index_t      ue_index     = cu_cp_ue_index_t::invalid,
+                          span<const drb_id_t>  exclude_drbs = {}) const;
 
   const std::map<pdu_session_id_t, up_pdu_session_context>& get_pdu_sessions_map() const;
 

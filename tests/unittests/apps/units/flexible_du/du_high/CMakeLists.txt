@@ -79,6 +79,15 @@ target_link_libraries(du_high_config_validator_test
         gtest)
 add_test(du_high_config_validator_test du_high_config_validator_test)
 
+add_executable(defense_isr_tdd_test defense_isr_tdd_test.cpp)
+target_include_directories(defense_isr_tdd_test PRIVATE ${CMAKE_SOURCE_DIR})
+target_link_libraries(defense_isr_tdd_test
+        ocudu_du_high_unit_helpers
+        ocudu_app_services
+        ocudu_gtest_main
+        gtest)
+gtest_discover_tests(defense_isr_tdd_test)
+
 add_executable(du_high_allowed_harq_mode_test du_high_allowed_harq_mode_test.cpp)
 target_include_directories(du_high_allowed_harq_mode_test PRIVATE ${CMAKE_SOURCE_DIR})
 target_link_libraries(du_high_allowed_harq_mode_test
