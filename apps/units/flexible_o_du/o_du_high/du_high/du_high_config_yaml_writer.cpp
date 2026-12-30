@@ -1200,6 +1200,13 @@ static void fill_custom_freq_bands_section(YAML::Node& node, const std::vector<d
   }
 }
 
+static void fill_tactical_band_presets_section(YAML::Node& node, const std::vector<std::string>& presets)
+{
+  for (const std::string& preset : presets) {
+    node["tactical_band_presets"].push_back(preset);
+  }
+}
+
 static void build_du_high_srb_section(YAML::Node& node, const std::vector<du_high_unit_srb_config>& srbs)
 {
   for (const auto& srb : srbs) {
@@ -1299,6 +1306,7 @@ void ocudu::fill_du_high_config_in_yaml_schema(YAML::Node& node, const du_high_p
   }
 
   fill_custom_freq_bands_section(node, config.custom_freq_bands);
+  fill_tactical_band_presets_section(node, config.tactical_band_presets);
   fill_qos_section(node, config.qos_cfg);
   // Emit a 'cell_cfg' section from the original common base cell config (the CLI schema treats it as
   // the template propagated to every cell during parsing, so per-cell overrides applied later don't

@@ -20,6 +20,7 @@
 #include "ocudu/ran/prs/prs_constants.h"
 #include "ocudu/ran/pucch/pucch_mapping.h"
 #include "ocudu/ran/slot_point_extended.h"
+#include "ocudu/ran/tactical_bands.h"
 #include "ocudu/scheduler/config/scheduler_expert_config.h"
 #include "ocudu/scheduler/sched_consts.h"
 #include "ocudu/support/cli11_utils.h"
@@ -3380,6 +3381,13 @@ void ocudu::configure_cli11_with_du_high_config_schema(CLI::App& app, du_high_pa
                                                           configure_cli11_custom_freq_band_args,
                                                           "User-defined non-standard NR frequency bands");
 
+  // Tactical non-3GPP/NATO/DoD spectrum band presets.
+  add_option(app,
+             "--tactical_band_presets",
+             parsed_cfg.config.tactical_band_presets,
+             "Pre-validated tactical/NATO/DoD spectrum band presets (e.g. nato_band_iv, dod_s_band, dod_c_band, "
+             "tactical_uhf_l_band)");
+
   // Test mode section.
   CLI::App* test_mode_subcmd = add_subcommand(app, "test_mode", "Test mode configuration")->configurable();
   configure_cli11_test_mode_args(*test_mode_subcmd, parsed_cfg.config.test_mode_cfg);
@@ -3557,7 +3565,22 @@ void ocudu::autoderive_du_high_parameters_after_parsing(du_high_unit_config& uni
 {
   static_vector<band_helper::custom_band_config, band_helper::max_nof_custom_bands> raster_bands;
   for (const auto& cb : unit_cfg.custom_freq_bands) {
-    raster_bands.push_back(to_custom_band_config(cb));
+    if (raster_bands.size() < band_helper::max_nof_custom_bands) {
+      raster_bands.push_back(to_custom_band_config(cb));
+    }
+  }
+  for (const std::string& preset_name : unit_cfg.tactical_band_presets) {
+    std::optional<tactical_band_preset> preset = get_tactical_band_preset(preset_name);
+    if (!preset.has_value()) {
+      continue;
+    }
+    const bool already_present =
+        std::any_of(raster_bands.begin(), raster_bands.end(), [&](const band_helper::custom_band_config& existing) {
+          return existing.band == preset->band_cfg.band;
+        });
+    if (!already_present && raster_bands.size() < band_helper::max_nof_custom_bands) {
+      raster_bands.push_back(preset->band_cfg);
+    }
   }
   band_helper::register_custom_bands(raster_bands);
   derive_auto_params(unit_cfg);

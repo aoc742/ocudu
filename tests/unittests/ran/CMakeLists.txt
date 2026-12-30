@@ -131,6 +131,11 @@ target_link_libraries(band_helper_test ocudu_ran ocudulog GTest::gtest ocudu_gte
 target_include_directories(band_helper_test PRIVATE ${CMAKE_SOURCE_DIR})
 gtest_discover_tests(band_helper_test)
 
+add_executable(tactical_bands_test tactical_bands_test.cpp)
+target_link_libraries(tactical_bands_test ocudu_ran ocudulog GTest::gtest ocudu_gtest_main)
+target_include_directories(tactical_bands_test PRIVATE ${CMAKE_SOURCE_DIR})
+gtest_discover_tests(tactical_bands_test)
+
 add_executable(ssb_gscn_test ssb_gscn_test.cpp)
 target_link_libraries(ssb_gscn_test ocudu_ran GTest::gtest ocudu_gtest_main)
 add_test(ssb_gscn_test ssb_gscn_test)

@@ -20,6 +20,7 @@
 #include "ocudu/ran/pusch/pusch_constants.h"
 #include "ocudu/ran/rb_id.h"
 #include "ocudu/ran/ssb/ssb_mapping.h"
+#include "ocudu/ran/tactical_bands.h"
 #include "ocudu/ran/transform_precoding/transform_precoding_helpers.h"
 #include "ocudu/rlc/rlc_config.h"
 #include "ocudu/scheduler/rrm/ue_capability_summary.h"
@@ -2587,6 +2588,32 @@ static bool validate_custom_freq_bands(const std::vector<du_high_unit_custom_ban
   return true;
 }
 
+static bool validate_tactical_band_presets(const std::vector<std::string>&                     presets,
+                                           const std::vector<du_high_unit_custom_band_config>& custom_bands)
+{
+  std::set<uint16_t> band_numbers;
+  for (const auto& cb : custom_bands) {
+    band_numbers.insert(cb.band_nr);
+  }
+  for (const std::string& name : presets) {
+    std::optional<tactical_band_preset> preset = get_tactical_band_preset(name);
+    if (!preset.has_value()) {
+      fmt::print("Unknown tactical band preset '{}'. Valid presets: tactical_uhf_l_band, dod_s_band, dod_c_band, "
+                 "nato_band_iv.\n",
+                 name);
+      return false;
+    }
+    band_numbers.insert(static_cast<uint16_t>(preset->band_cfg.band));
+  }
+  if (band_numbers.size() > band_helper::max_nof_custom_bands) {
+    fmt::print("Total number of custom and tactical bands ({}) exceeds max_nof_custom_bands ({}).\n",
+               band_numbers.size(),
+               band_helper::max_nof_custom_bands);
+    return false;
+  }
+  return true;
+}
+
 /// Validates the given RLC configuration. Returns true on success, otherwise false.
 static bool validate_rlc_config(const du_high_unit_rlc_config& config)
 {
@@ -2893,6 +2920,10 @@ bool ocudu::validate_du_high_config(const du_high_unit_config& config)
   }
 
   if (!validate_custom_freq_bands(config.custom_freq_bands)) {
+    return false;
+  }
+
+  if (!validate_tactical_band_presets(config.tactical_band_presets, config.custom_freq_bands)) {
     return false;
   }
 

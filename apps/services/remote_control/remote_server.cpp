@@ -99,8 +99,14 @@ class remote_server_impl : public remote_server,
   };
 
 public:
-  remote_server_impl(const std::string& bind_addr_, unsigned port_, bool enable_metrics_subscription_) :
-    bind_addr(bind_addr_), port(port_), enable_metrics_subscription(enable_metrics_subscription_)
+  remote_server_impl(const std::string&                    bind_addr_,
+                     unsigned                              port_,
+                     bool                                  enable_metrics_subscription_,
+                     const remote_control_security_config& security_cfg_) :
+    bind_addr(bind_addr_),
+    port(port_),
+    enable_metrics_subscription(enable_metrics_subscription_),
+    dispatcher(security_cfg_)
   {
     if (enable_metrics_subscription) {
       // Add the metrics subscription commands.
@@ -259,5 +265,6 @@ std::unique_ptr<remote_server> ocudu::app_services::create_remote_server(const r
     return nullptr;
   }
 
-  return std::make_unique<remote_server_impl>(cfg.bind_addr, cfg.port, cfg.enable_metrics_subscription);
+  return std::make_unique<remote_server_impl>(
+      cfg.bind_addr, cfg.port, cfg.enable_metrics_subscription, cfg.security);
 }

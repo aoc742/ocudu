@@ -345,3 +345,35 @@ INSTANTIATE_TEST_SUITE_P(cg_type,
                          [](const ::testing::TestParamInfo<bool>& param_info) {
                            return param_info.param ? "type2" : "type1";
                          });
+
+class du_high_tactical_bands_config_test : public ::testing::Test
+{
+protected:
+  du_high_tactical_bands_config_test() : app("du_high tactical bands test")
+  {
+    configure_cli11_with_du_high_config_schema(app, parsed_cfg);
+  }
+
+  void TearDown() override { band_helper::register_custom_bands({}); }
+
+  CLI::App              app;
+  du_high_parsed_config parsed_cfg;
+};
+
+TEST_F(du_high_tactical_bands_config_test, valid_tactical_band_presets_register_and_validate)
+{
+  app.parse("--tactical_band_presets nato_band_iv dod_s_band");
+  autoderive_du_high_parameters_after_parsing(parsed_cfg.config);
+
+  EXPECT_TRUE(band_helper::is_band_known(uint_to_nr_band(504)));
+  EXPECT_TRUE(band_helper::is_band_known(uint_to_nr_band(502)));
+  EXPECT_TRUE(validate_du_high_config(parsed_cfg.config));
+}
+
+TEST_F(du_high_tactical_bands_config_test, unknown_tactical_band_preset_is_rejected)
+{
+  app.parse("--tactical_band_presets unknown_tactical_band");
+  autoderive_du_high_parameters_after_parsing(parsed_cfg.config);
+
+  EXPECT_FALSE(validate_du_high_config(parsed_cfg.config));
+}
