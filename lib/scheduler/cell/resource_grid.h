@@ -108,6 +108,12 @@ public:
                 crb_interval                         crbs,
                 const carrier_subslot_resource_grid* ignore_rg = nullptr) const;
 
+  /// Checks whether the provided symbol x CRB range collides with scheduled allocations, ignoring persistent
+  /// anti-jam PRB notches (last-resort fallback for RACH Msg3 / initial access under wideband jamming).
+  bool collides_ignoring_notch(ofdm_symbol_range                    symbols,
+                               crb_interval                         crbs,
+                               const carrier_subslot_resource_grid* ignore_rg = nullptr) const;
+
   /// Checks whether the provided symbol x CRB list collides with any other allocation in the carrier resource grid.
   /// \param symbols OFDM symbol interval of the allocation. Interval must fall within [0, 14).
   /// \param crbs List of CRBs, where CRB=0 corresponds to the CRB closest to pointA.
@@ -122,6 +128,10 @@ public:
   /// \param[in] symbols Range of OFDM symbols, where the search for available CRBs is carrier out.
   /// \return an CRB bitmap with bits set to one for unavailable CRBs.
   crb_bitmap used_crbs(crb_interval bwp_crb_lims, ofdm_symbol_range symbols) const;
+
+  /// Calculates occupied CRBs ignoring persistent anti-jam PRB notches (last-resort fallback for RACH Msg3 /
+  /// initial access when wideband notching leaves no unnotched contiguous PRBs).
+  crb_bitmap used_crbs_ignoring_notch(crb_interval bwp_crb_lims, ofdm_symbol_range symbols) const;
 
   /// \brief Calculates a bitmap where each bit set one represents a PRB that is occupied or unavailable.
   /// A PRB is considered occupied if it is already allocated in at least one OFDM symbol of the provided symbol range.
@@ -207,6 +217,9 @@ public:
   /// \return true if at least one symbol x RB of the grant is currently occupied in the resource grid.
   bool collides(grant_info grant, const cell_slot_resource_grid* ignore_rg = nullptr) const;
 
+  /// Checks whether a given grant collides with scheduled allocations, ignoring persistent anti-jam PRB notches.
+  bool collides_ignoring_notch(grant_info grant, const cell_slot_resource_grid* ignore_rg = nullptr) const;
+
   /// Checks whether a given symbol x RB range collides with any other allocation.
   /// \param scs Subcarrier spacing of the allocation.
   /// \param ofdm_symbols OFDM symbol interval of the allocation.
@@ -229,6 +242,9 @@ public:
   /// \return a CRB bitmap with bits set to one for unavailable CRBs.
   crb_bitmap used_crbs(const bwp_configuration& bwp_cfg, ofdm_symbol_range symbols) const;
 
+  /// Calculates occupied CRBs ignoring persistent anti-jam PRB notches.
+  crb_bitmap used_crbs_ignoring_notch(const bwp_configuration& bwp_cfg, ofdm_symbol_range symbols) const;
+
   /// \brief Calculates a bitmap where each bit set to one represents a CRB that is occupied or unavailable.
   /// A CRB is considered occupied if it is outside of the provided BWP CRB boundaries or if it is already allocated
   /// in at least one OFDM symbol of the provided OFDM symbol range.
@@ -237,6 +253,9 @@ public:
   /// \param[in] symbols Range of OFDM symbols, where the search for available CRBs is carrier out.
   /// \return a CRB bitmap with bits set to one for unavailable CRBs.
   crb_bitmap used_crbs(subcarrier_spacing scs, crb_interval crb_lims, ofdm_symbol_range symbols) const;
+
+  /// Calculates occupied CRBs ignoring persistent anti-jam PRB notches.
+  crb_bitmap used_crbs_ignoring_notch(subcarrier_spacing scs, crb_interval crb_lims, ofdm_symbol_range symbols) const;
 
   /// \brief Calculates a bitmap where each bit set to one represents a PRB that is occupied or unavailable.
   /// A PRB is considered occupied if it is already allocated in at least one OFDM symbol of the provided symbol range.

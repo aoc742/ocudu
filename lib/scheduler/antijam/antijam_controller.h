@@ -83,6 +83,9 @@ public:
   /// Returns the protected DL common resource mask (SSB and CORESET#0 CRBs).
   const crb_bitmap& protected_common_dl_mask() const { return protected_common_mask; }
 
+  /// Returns the protected UL common resource mask (common PUCCH CRBs per TS 38.213 Table 9.2.1-1).
+  const crb_bitmap& protected_common_ul_mask() const { return protected_ul_common_mask; }
+
   /// Resets runtime tracking state on cell deactivation.
   void stop();
 
@@ -99,8 +102,9 @@ private:
     std::array<float, MAX_NOF_PRBS> power_dbm{};
   };
 
-  void       drain_queued_observations(const cell_resource_allocator& res_grid);
+  void       drain_queued_observations(const cell_resource_allocator& res_grid, bool ingest_observations);
   crb_bitmap compute_protected_common_mask(const cell_configuration& cfg) const;
+  crb_bitmap compute_protected_ul_common_mask(const cell_configuration& cfg) const;
   crb_bitmap clamp_mask(const crb_bitmap& in, unsigned max_prbs) const;
   void       compute_effective_masks(crb_bitmap& eff_ul, crb_bitmap& eff_dl, bool& common_jammed) const;
   void       publish_status(const crb_bitmap& eff_ul,
@@ -117,6 +121,8 @@ private:
 
   /// Protected DL CRBs covering SSB and CORESET#0.
   crb_bitmap protected_common_mask;
+  /// Protected UL CRBs covering common PUCCH resources (TS 38.213 Table 9.2.1-1).
+  crb_bitmap protected_ul_common_mask;
 
   /// Real-time per-PRB UL interference monitor.
   ul_interference_monitor monitor;

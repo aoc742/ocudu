@@ -4,7 +4,9 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "apps/units/flexible_o_du/o_du_high/du_high/du_high_config_cli11_schema.h"
+#include "apps/units/flexible_o_du/o_du_high/du_high/du_high_config_translators.h"
 #include "apps/units/flexible_o_du/o_du_high/du_high/du_high_config_validator.h"
+#include "ocudu/du/du_high/du_high_configuration.h"
 #include "tests/ocudu_test_requirements.h"
 #include "ocudu/ran/band_helper.h"
 #include "ocudu/ran/configured_grant/cg_configuration.h"
@@ -395,6 +397,7 @@ TEST_F(du_high_tactical_bands_config_test, defense_and_mobile_yaml_toggles_defau
   EXPECT_FALSE(parsed_cfg.config.defense.sidelink_enabled);
   autoderive_du_high_parameters_after_parsing(parsed_cfg.config);
   EXPECT_TRUE(validate_du_high_config(parsed_cfg.config));
+  EXPECT_FALSE(generate_du_high_config(parsed_cfg.config).ran.sched_cfg.antijam_enabled);
 
   // Parse all toggles enabled via CLI11 subcommands.
   app.parse("pnt --enabled true "
@@ -413,6 +416,7 @@ TEST_F(du_high_tactical_bands_config_test, defense_and_mobile_yaml_toggles_defau
   EXPECT_TRUE(parsed_cfg.config.defense.ooda_enabled);
   EXPECT_TRUE(parsed_cfg.config.defense.sidelink_enabled);
   EXPECT_TRUE(validate_du_high_config(parsed_cfg.config));
+  EXPECT_TRUE(generate_du_high_config(parsed_cfg.config).ran.sched_cfg.antijam_enabled);
 
   // Invalid Tactical SON PCI bounds are rejected when enabled.
   parsed_cfg.config.defense.tactical_son_pci_min = 600;

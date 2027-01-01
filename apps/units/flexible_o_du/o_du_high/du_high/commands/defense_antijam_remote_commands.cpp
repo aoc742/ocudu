@@ -175,6 +175,7 @@ expected<nlohmann::json, std::string> antijam_status_remote_command::execute(con
   resp["active_ul_notched_prbs"]   = bitmap_to_json_array(status.active_ul_notch_mask);
   resp["active_dl_notched_prbs"]   = bitmap_to_json_array(status.active_dl_notch_mask);
   resp["protected_common_prbs"]    = bitmap_to_json_array(status.protected_common_mask);
+  resp["protected_ul_common_prbs"] = bitmap_to_json_array(status.protected_ul_common_mask);
   resp["common_resource_jammed"]   = status.common_resource_jammed;
   resp["baseline_noise_floor_dbm"] = status.mean_baseline_noise_dbm;
   resp["jammed_prb_ratio"]         = status.jammed_prb_ratio;

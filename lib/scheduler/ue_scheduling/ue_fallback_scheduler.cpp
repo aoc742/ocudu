@@ -1242,10 +1242,19 @@ ue_fallback_scheduler::schedule_ul_srb(ue&                                      
 
   const crb_interval init_ul_bwp_crbs = cell_cfg.params.ul_cfg_common.init_ul_bwp.generic_params.crbs;
 
-  crb_bitmap used_crbs = pusch_alloc.ul_res_grid.used_crbs(
-      cell_cfg.params.ul_cfg_common.init_ul_bwp.generic_params.scs, init_ul_bwp_crbs, pusch_td.symbols);
+  const subcarrier_spacing init_ul_bwp_scs = cell_cfg.params.ul_cfg_common.init_ul_bwp.generic_params.scs;
+  crb_bitmap used_crbs = pusch_alloc.ul_res_grid.used_crbs(init_ul_bwp_scs, init_ul_bwp_crbs, pusch_td.symbols);
   // Mark the CRBs used by PUCCH as occupied.
   used_crbs |= pucch_crbs;
+  const bool has_ul_notch             = pusch_alloc.ul_res_grid.get_prb_notch_mask(init_ul_bwp_scs).any();
+  bool       notch_ignored            = false;
+  auto       used_crbs_ignoring_notch = [&]() {
+    notch_ignored            = true;
+    crb_bitmap fallback_crbs =
+        pusch_alloc.ul_res_grid.used_crbs_ignoring_notch(init_ul_bwp_scs, init_ul_bwp_crbs, pusch_td.symbols);
+    fallback_crbs |= pucch_crbs;
+    return fallback_crbs;
+  };
 
   const bool is_retx = h_ul_retx.has_value();
 
@@ -1255,6 +1264,9 @@ ue_fallback_scheduler::schedule_ul_srb(ue&                                      
     return ul_srb_sched_outcome::next_ue;
   }
 
+  if (used_crbs.all() and has_ul_notch and not notch_ignored) {
+    used_crbs = used_crbs_ignoring_notch();
+  }
   if (used_crbs.all()) {
     logger.debug("ue={} rnti={} PUSCH allocation skipped. Cause: No more RBs available", u.ue_index, u.crnti);
     return ul_srb_sched_outcome::next_slot;
@@ -1278,6 +1290,10 @@ ue_fallback_scheduler::schedule_ul_srb(ue&                                      
     final_mcs_tbs.tbs             = h_ul_retx->get_grant_params().tbs;
 
     ue_grant_crbs = rb_helper::find_empty_interval_of_length(used_crbs, final_nof_prbs);
+    if ((ue_grant_crbs.empty() or ue_grant_crbs.length() < final_nof_prbs) and has_ul_notch and not notch_ignored) {
+      used_crbs     = used_crbs_ignoring_notch();
+      ue_grant_crbs = rb_helper::find_empty_interval_of_length(used_crbs, final_nof_prbs);
+    }
     if (ue_grant_crbs.empty() or ue_grant_crbs.length() < final_nof_prbs) {
       logger.debug("ue={} rnti={} PUSCH SRB allocation for re-tx skipped. Cause: available RBs {} < required RBs {}",
                    u.ue_index,
@@ -1319,6 +1335,11 @@ ue_fallback_scheduler::schedule_ul_srb(ue&                                      
     }
 
     ue_grant_crbs = rb_helper::find_empty_interval_of_length(used_crbs, prbs_tbs.nof_prbs);
+    if ((ue_grant_crbs.empty() or (ue_grant_crbs.length() <= min_allocable_prbs and mcs < min_mcs_for_1_prb)) and
+        has_ul_notch and not notch_ignored) {
+      used_crbs     = used_crbs_ignoring_notch();
+      ue_grant_crbs = rb_helper::find_empty_interval_of_length(used_crbs, prbs_tbs.nof_prbs);
+    }
     if (cell_cfg.use_msg3_transform_precoder()) {
       // Checks if the grant size is correct if transform precoding is enabled.
       auto valid_nof_rbs = transform_precoding::get_nof_prbs_lower_bound(ue_grant_crbs.length());

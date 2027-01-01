@@ -13,6 +13,8 @@
 #include "lib/scheduler/ue_context/ue_link_adaptation_controller.h"
 #include "nlohmann/json.hpp"
 #include "test_utils/config_generators.h"
+#include "test_utils/indication_generators.h"
+#include "test_utils/result_test_helpers.h"
 #include "test_utils/scheduler_test_simulator.h"
 #include "tests/ocudu_test_requirements.h"
 #include "tests/test_doubles/scheduler/cell_config_builder_profiles.h"
@@ -804,4 +806,333 @@ TEST(defense_antijam_test, def_aj_004_remote_commands_validation_and_execution)
   EXPECT_FALSE(status_cmd.execute(nlohmann::json{{"cell_index", 9999}}).has_value());
   EXPECT_FALSE(escape_cmd.execute(nlohmann::json{{"target_dl_arfcn", 999999}, {"force", true}}).has_value());
   EXPECT_FALSE(escape_cmd.execute(nlohmann::json{{"target_dl_arfcn", "bad_type"}}).has_value());
+}
+
+// ============================================================================
+// DEF-AJ-005: Startup Enablement, UL Common Control / RA Immunity & Auto-Recovery
+// ============================================================================
+
+TEST(defense_antijam_test, def_aj_005_disabled_by_default_ignores_crc_failures_and_never_notches)
+{
+  OCUDU_TEST_REQUIREMENTS("DEF-AJ-001", "DEF-AJ-002");
+
+  // Default scheduler_expert_config has antijam_enabled = false -> antijam_controller starts disabled.
+  scheduler_test_simulator sim(scheduler_test_sim_config{.max_scs  = subcarrier_spacing::kHz15,
+                                                         .auto_uci = true,
+                                                         .auto_crc = false});
+  auto cell_req = sched_config_helper::make_default_sched_cell_configuration_request();
+  sim.add_cell(cell_req);
+
+  const antijam_status init_st = sim.sched->get_antijam_status(to_du_cell_index(0));
+  EXPECT_EQ(init_st.mode, antijam_mode::disabled);
+  EXPECT_EQ(init_st.state, jammer_state::clean);
+  EXPECT_TRUE(init_st.active_ul_notch_mask.none());
+  EXPECT_TRUE(init_st.active_dl_notch_mask.none());
+  EXPECT_TRUE(init_st.protected_ul_common_mask.any());
+
+  const du_ue_index_t ue_idx  = to_du_ue_index(0);
+  const rnti_t        ue_rnti = to_rnti(0x4601);
+  auto                ue_req  = sched_config_helper::create_default_sched_ue_creation_request(cell_req.ran, {LCID_MIN_DRB});
+  ue_req.ue_index             = ue_idx;
+  ue_req.crnti                = ue_rnti;
+  sim.add_ue(ue_req);
+
+  ul_bsr_indication_message bsr{};
+  bsr.cell_index = to_du_cell_index(0);
+  bsr.ue_index   = ue_idx;
+  bsr.crnti      = ue_rnti;
+  bsr.type       = bsr_format::LONG_BSR;
+  bsr.reported_lcgs.push_back(ul_bsr_lcg_report{uint_to_lcg_id(0), 20000U});
+  sim.push_bsr(bsr);
+
+  // Inject repeated failing PUSCH CRCs at very low SINR AND high UL interference power reports while disabled.
+  auto jam_pwr = make_power_vec(sim.cell_cfg().nof_ul_prbs, -80.0F);
+  unsigned injected_failed_crcs = 0U;
+  for (unsigned i = 0; i != 30U; ++i) {
+    sim.run_slot();
+    sim.sched->handle_ul_prb_interference_report(to_du_cell_index(0), sim.last_result_slot(), jam_pwr);
+    const sched_result_copy* res = sim.last_sched_result(to_du_cell_index(0));
+    ASSERT_NE(res, nullptr);
+    for (const ul_sched_info& pusch : res->ul.puschs) {
+      if (pusch.pusch_cfg.rnti == ue_rnti) {
+        ul_crc_indication crc_ind{};
+        crc_ind.cell_index = to_du_cell_index(0);
+        crc_ind.sl_rx      = sim.last_result_slot();
+        ul_crc_pdu_indication pdu{};
+        pdu.ue_index       = ue_idx;
+        pdu.rnti           = ue_rnti;
+        pdu.harq_id        = pusch.pusch_cfg.harq_id;
+        pdu.tb_crc_success = false;
+        pdu.ul_sinr_dB     = -10.0F;
+        crc_ind.crcs.push_back(pdu);
+        sim.sched->handle_crc_indication(crc_ind);
+        ++injected_failed_crcs;
+      }
+    }
+  }
+  EXPECT_GT(injected_failed_crcs, 0U);
+
+  const antijam_status disabled_st = sim.sched->get_antijam_status(to_du_cell_index(0));
+  EXPECT_EQ(disabled_st.mode, antijam_mode::disabled);
+  EXPECT_EQ(disabled_st.state, jammer_state::clean);
+  EXPECT_TRUE(disabled_st.active_ul_notch_mask.none());
+  EXPECT_TRUE(disabled_st.active_dl_notch_mask.none());
+  EXPECT_EQ(disabled_st.total_jam_events, 0U);
+
+  // Switching to auto_detect activates monitoring; switching back to disabled resets jammer state and clears notches.
+  antijam_notch_command auto_cmd;
+  auto_cmd.cell_index = to_du_cell_index(0);
+  auto_cmd.mode       = antijam_mode::auto_detect;
+  sim.sched->handle_antijam_notch_command(auto_cmd);
+  sim.run_slot();
+  for (unsigned i = 0; i != 6U; ++i) {
+    sim.sched->handle_ul_prb_interference_report(to_du_cell_index(0), sim.last_result_slot(), jam_pwr);
+    sim.run_slot();
+  }
+  EXPECT_NE(sim.sched->get_antijam_status(to_du_cell_index(0)).state, jammer_state::clean);
+
+  antijam_notch_command disable_cmd;
+  disable_cmd.cell_index = to_du_cell_index(0);
+  disable_cmd.mode       = antijam_mode::disabled;
+  sim.sched->handle_antijam_notch_command(disable_cmd);
+  sim.run_slot();
+  const antijam_status cleared_st = sim.sched->get_antijam_status(to_du_cell_index(0));
+  EXPECT_EQ(cleared_st.mode, antijam_mode::disabled);
+  EXPECT_EQ(cleared_st.state, jammer_state::clean);
+  EXPECT_TRUE(cleared_st.active_ul_notch_mask.none());
+  EXPECT_TRUE(cleared_st.active_dl_notch_mask.none());
+}
+
+TEST(defense_antijam_test, def_aj_005_ul_pucch_protection_and_wideband_ra_attach_immunity)
+{
+  OCUDU_TEST_REQUIREMENTS("DEF-AJ-002");
+
+  scheduler_expert_config sched_cfg = config_helpers::make_default_scheduler_expert_config();
+  sched_cfg.antijam_enabled         = true;
+  scheduler_test_simulator sim(scheduler_test_sim_config{.sched_cfg = sched_cfg,
+                                                         .max_scs   = subcarrier_spacing::kHz15,
+                                                         .auto_uci  = true,
+                                                         .auto_crc  = true});
+  auto cell_req = sched_config_helper::make_default_sched_cell_configuration_request();
+  sim.add_cell(cell_req);
+
+  const antijam_status init_st = sim.sched->get_antijam_status(to_du_cell_index(0));
+  ASSERT_EQ(init_st.mode, antijam_mode::auto_detect);
+  ASSERT_TRUE(init_st.protected_ul_common_mask.any());
+
+  // Attempt to manually notch EVERY UL PRB in the cell (including band-edge PUCCH and all interior PRBs).
+  const unsigned        nof_ul_prbs = sim.cell_cfg().nof_ul_prbs;
+  antijam_notch_command full_ul_cmd;
+  full_ul_cmd.cell_index = to_du_cell_index(0);
+  full_ul_cmd.mode       = antijam_mode::manual;
+  full_ul_cmd.ul_notch_mask.resize(nof_ul_prbs);
+  full_ul_cmd.ul_notch_mask.fill(0, nof_ul_prbs);
+  sim.sched->handle_antijam_notch_command(full_ul_cmd);
+  sim.run_slot();
+
+  const antijam_status notch_st = sim.sched->get_antijam_status(to_du_cell_index(0));
+  EXPECT_TRUE(notch_st.common_resource_jammed);
+  // Every protected UL PUCCH CRB must remain unnotched.
+  notch_st.protected_ul_common_mask.for_each(0, notch_st.protected_ul_common_mask.size(), [&](size_t crb) {
+    EXPECT_FALSE(notch_st.active_ul_notch_mask.test(crb))
+        << "Protected UL PUCCH CRB " << crb << " was notched out of UL grid";
+  });
+  // Non-PUCCH interior PRBs are still notched for normal UE data.
+  EXPECT_GT(notch_st.active_ul_notch_mask.count(), 0U);
+
+  // 1. Trigger a fresh 4-step RACH while ALL interior UL PRBs are notched -> RAR + Msg3 PUSCH MUST still be scheduled!
+  const rnti_t            tc_rnti = to_rnti(0x4602);
+  rach_indication_message rach_ind{to_du_cell_index(0), sim.next_slot_rx(), {{0, 0, {}}}};
+  rach_ind.occasions[0].preambles.push_back({1U, tc_rnti, phy_time_unit{}});
+  sim.sched->handle_rach_indication(rach_ind);
+
+  bool rar_scheduled  = false;
+  bool msg3_scheduled = false;
+  for (unsigned i = 0; i != 30U and not(rar_scheduled and msg3_scheduled); ++i) {
+    sim.run_slot();
+    const sched_result_copy* res = sim.last_sched_result(to_du_cell_index(0));
+    ASSERT_NE(res, nullptr);
+    if (not res->dl.rar_grants.empty()) {
+      rar_scheduled = true;
+    }
+    for (const ul_sched_info& pusch : res->ul.puschs) {
+      if (pusch.pusch_cfg.rnti == tc_rnti) {
+        msg3_scheduled = true;
+      }
+    }
+  }
+  EXPECT_TRUE(rar_scheduled) << "RAR PDSCH was starved under wideband UL anti-jam notch";
+  EXPECT_TRUE(msg3_scheduled) << "Msg3 PUSCH was starved under wideband UL anti-jam notch";
+
+  // 2. Create a fallback UE (post-Msg3 UL-CCCH) and verify Msg4 ConRes CE + common PUCCH HARQ-ACK are scheduled!
+  auto ue_req               = sched_config_helper::create_default_sched_ue_creation_request(cell_req.ran, {});
+  ue_req.ue_index           = to_du_ue_index(0);
+  ue_req.crnti              = tc_rnti;
+  ue_req.starts_in_fallback = true;
+  ue_req.ul_ccch_slot_rx    = sim.next_slot.without_hyper_sfn();
+  sim.add_ue(ue_req, false);
+
+  bool conres_scheduled       = false;
+  bool common_pucch_scheduled = false;
+  for (unsigned i = 0; i != 30U and not(conres_scheduled and common_pucch_scheduled); ++i) {
+    sim.run_slot();
+    const sched_result_copy* res = sim.last_sched_result(to_du_cell_index(0));
+    ASSERT_NE(res, nullptr);
+    if (const dl_msg_alloc* pdsch = find_ue_pdsch(tc_rnti, *res); pdsch != nullptr) {
+      for (const auto& tb : pdsch->tb_list) {
+        for (const auto& lc : tb.lc_chs_to_sched) {
+          if (lc.lcid == lcid_dl_sch_t::UE_CON_RES_ID) {
+            conres_scheduled = true;
+          }
+        }
+      }
+    }
+    for (const pucch_info& pucch : res->ul.pucchs) {
+      if (pucch.crnti == tc_rnti and pucch.uci_bits.harq_ack_nof_bits > 0) {
+        common_pucch_scheduled = true;
+      }
+    }
+  }
+  EXPECT_TRUE(conres_scheduled) << "Msg4 ConRes CE was starved under wideband UL anti-jam notch";
+  EXPECT_TRUE(common_pucch_scheduled) << "Common PUCCH HARQ-ACK for Msg4 ConRes CE was blocked by UL anti-jam notch";
+}
+
+TEST(defense_antijam_test, def_aj_005_crc_notch_auto_recovers_after_holdover_without_power_reports)
+{
+  OCUDU_TEST_REQUIREMENTS("DEF-AJ-001", "DEF-AJ-002");
+
+  // Part 1: Direct monitor test for CRC-only holdover decay vs power-confirmed hysteresis.
+  ul_interference_monitor_config cfg;
+  cfg.nof_prbs                 = 51U;
+  cfg.initial_noise_floor_dbm  = -110.0F;
+  cfg.jam_threshold_db         = 12.0F;
+  cfg.clear_threshold_db       = 6.0F;
+  cfg.detect_slots             = 2U;
+  cfg.clear_slots              = 3U;
+  cfg.crc_fail_burst_threshold = 4U;
+  cfg.sinr_drop_threshold_db   = -3.0F;
+  cfg.crc_notch_hold_slots     = 20U;
+
+  ul_interference_monitor mon(cfg);
+  slot_point              sl(1, 0);
+
+  // Trigger CRC-only notch on PRBs [10..16) via 2 low-SINR CRC failures.
+  mon.observe_pusch_crc(sl++, crb_interval{10, 16}, false, -6.0F);
+  mon.observe_pusch_crc(sl++, crb_interval{10, 16}, false, -6.0F);
+  ASSERT_EQ(mon.state(), jammer_state::narrowband_jamming);
+  ASSERT_EQ(mon.jammed_prb_mask().count(), 6U);
+
+  // Advance holdover - 1 slots -> still jammed.
+  for (unsigned i = 0; i != cfg.crc_notch_hold_slots - 1U; ++i) {
+    mon.on_slot(sl++);
+    EXPECT_EQ(mon.state(), jammer_state::narrowband_jamming);
+    EXPECT_EQ(mon.jammed_prb_mask().count(), 6U);
+  }
+  // On the holdover-th slot -> automatically released back to clean for re-probing!
+  mon.on_slot(sl++);
+  EXPECT_EQ(mon.state(), jammer_state::clean);
+  EXPECT_TRUE(mon.jammed_prb_mask().none());
+
+  // Confirm power-detected notches are governed by power hysteresis, NOT prematurely cleared by CRC TTL.
+  auto jam_pwr = make_power_vec(51U, -110.0F);
+  jam_pwr[25]  = -90.0F;
+  mon.observe_prb_power(sl++, jam_pwr);
+  mon.observe_prb_power(sl++, jam_pwr);
+  ASSERT_TRUE(mon.jammed_prb_mask().test(25));
+  for (unsigned i = 0; i != cfg.crc_notch_hold_slots * 2U; ++i) {
+    mon.on_slot(sl++);
+  }
+  EXPECT_TRUE(mon.jammed_prb_mask().test(25));
+  EXPECT_EQ(mon.state(), jammer_state::narrowband_jamming);
+
+  // Confirm live RF power above clear_threshold_db upgrades a CRC-only notch into power-governed hysteresis.
+  mon.reset();
+  mon.observe_pusch_crc(sl++, crb_interval{18, 20}, false, -6.0F);
+  mon.observe_pusch_crc(sl++, crb_interval{18, 20}, false, -6.0F);
+  ASSERT_TRUE(mon.jammed_prb_mask().test(18));
+  auto mid_pwr = make_power_vec(51U, -110.0F);
+  mid_pwr[18]  = -101.0F; // +9 dB: above clear_threshold_db (+6 dB), confirming ongoing interference.
+  mon.observe_prb_power(sl++, mid_pwr);
+  for (unsigned i = 0; i != cfg.crc_notch_hold_slots * 2U; ++i) {
+    mon.on_slot(sl++);
+  }
+  EXPECT_TRUE(mon.jammed_prb_mask().test(18));
+  EXPECT_FALSE(mon.jammed_prb_mask().test(19));
+
+  // Confirm crc_notch_hold_slots == 0 disables slot-based auto-release cleanly without underflow.
+  ul_interference_monitor_config no_decay_cfg = cfg;
+  no_decay_cfg.crc_notch_hold_slots           = 0U;
+  mon.reconfigure(no_decay_cfg);
+  mon.observe_pusch_crc(sl++, crb_interval{10, 12}, false, -6.0F);
+  mon.observe_pusch_crc(sl++, crb_interval{10, 12}, false, -6.0F);
+  ASSERT_TRUE(mon.jammed_prb_mask().test(10));
+  for (unsigned i = 0; i != 50U; ++i) {
+    mon.on_slot(sl++);
+  }
+  EXPECT_TRUE(mon.jammed_prb_mask().test(10));
+
+  // Part 2: End-to-end scheduler test: CRC burst notches PRBs, then slot holdover automatically re-enables them.
+  scheduler_expert_config sched_cfg = config_helpers::make_default_scheduler_expert_config();
+  sched_cfg.antijam_enabled         = true;
+  scheduler_test_simulator sim(scheduler_test_sim_config{.sched_cfg = sched_cfg,
+                                                         .max_scs   = subcarrier_spacing::kHz15,
+                                                         .auto_uci  = true,
+                                                         .auto_crc  = false});
+  auto cell_req = sched_config_helper::make_default_sched_cell_configuration_request();
+  sim.add_cell(cell_req);
+
+  antijam_config aj_cfg;
+  aj_cfg.mode                         = antijam_mode::auto_detect;
+  aj_cfg.monitor.crc_notch_hold_slots = 30U;
+  sim.sched->configure_antijam(to_du_cell_index(0), aj_cfg);
+
+  const du_ue_index_t ue_idx  = to_du_ue_index(0);
+  const rnti_t        ue_rnti = to_rnti(0x4601);
+  auto                ue_req  = sched_config_helper::create_default_sched_ue_creation_request(cell_req.ran, {LCID_MIN_DRB});
+  ue_req.ue_index             = ue_idx;
+  ue_req.crnti                = ue_rnti;
+  sim.add_ue(ue_req);
+
+  ul_bsr_indication_message bsr{};
+  bsr.cell_index = to_du_cell_index(0);
+  bsr.ue_index   = ue_idx;
+  bsr.crnti      = ue_rnti;
+  bsr.type       = bsr_format::LONG_BSR;
+  bsr.reported_lcgs.push_back(ul_bsr_lcg_report{uint_to_lcg_id(0), 20000U});
+  sim.push_bsr(bsr);
+
+  // Inject failing low-SINR CRCs on real scheduled PUSCHs until the monitor transitions to jamming.
+  bool jammed_by_crc = false;
+  for (unsigned i = 0; i != 40U and not jammed_by_crc; ++i) {
+    sim.run_slot();
+    const sched_result_copy* res = sim.last_sched_result(to_du_cell_index(0));
+    ASSERT_NE(res, nullptr);
+    for (const ul_sched_info& pusch : res->ul.puschs) {
+      if (pusch.pusch_cfg.rnti == ue_rnti) {
+        ul_crc_indication crc_ind{};
+        crc_ind.cell_index = to_du_cell_index(0);
+        crc_ind.sl_rx      = sim.last_result_slot();
+        ul_crc_pdu_indication pdu{};
+        pdu.ue_index       = ue_idx;
+        pdu.rnti           = ue_rnti;
+        pdu.harq_id        = pusch.pusch_cfg.harq_id;
+        pdu.tb_crc_success = false;
+        pdu.ul_sinr_dB     = -8.0F;
+        crc_ind.crcs.push_back(pdu);
+        sim.sched->handle_crc_indication(crc_ind);
+      }
+    }
+    if (sim.sched->get_antijam_status(to_du_cell_index(0)).state != jammer_state::clean) {
+      jammed_by_crc = true;
+    }
+  }
+  ASSERT_TRUE(jammed_by_crc) << "Expected failing UL CRCs to trigger anti-jam notching";
+
+  // Stop injecting CRC failures and advance past crc_notch_hold_slots -> PRBs must auto-recover to clean!
+  for (unsigned i = 0; i != 40U; ++i) {
+    sim.run_slot();
+  }
+  const antijam_status recovered_st = sim.sched->get_antijam_status(to_du_cell_index(0));
+  EXPECT_EQ(recovered_st.state, jammer_state::clean);
+  EXPECT_TRUE(recovered_st.active_ul_notch_mask.none());
 }

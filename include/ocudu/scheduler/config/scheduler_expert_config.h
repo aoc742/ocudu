@@ -307,6 +307,8 @@ struct scheduler_expert_config {
   scheduler_ue_expert_config     ue;
   bool                           log_broadcast_messages       = false;
   bool                           log_high_latency_diagnostics = false;
+  /// Enables automatic anti-jam UL interference monitoring and PRB notching at cell startup.
+  bool                           antijam_enabled              = false;
 };
 
 } // namespace ocudu

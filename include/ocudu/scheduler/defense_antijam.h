@@ -86,6 +86,10 @@ struct ul_interference_monitor_config {
   static constexpr float DEFAULT_CRC_FAIL_PENALTY_DB = 15.0F;
   /// [Implementation-defined] Default UL SINR threshold in dB below which CRC failures accelerate detection.
   static constexpr float DEFAULT_SINR_DROP_THRESHOLD_DB = -3.0F;
+  /// [Implementation-defined] Default holdover duration in slots before a CRC-only notched PRB is automatically
+  /// released for re-probing when no live per-PRB RF power reports confirm ongoing interference (~1.0 s at 30 kHz SCS).
+  /// Set to 0 to disable slot-based automatic CRC-notch decay.
+  static constexpr unsigned DEFAULT_CRC_NOTCH_HOLD_SLOTS = 2000U;
 
   /// Number of active PRBs monitored in the cell carrier or BWP (1..MAX_NOF_PRBS).
   unsigned nof_prbs = MAX_NOF_PRBS;
@@ -109,6 +113,8 @@ struct ul_interference_monitor_config {
   float crc_fail_penalty_db = DEFAULT_CRC_FAIL_PENALTY_DB;
   /// UL SINR threshold in dB below which CRC failures count with accelerated detection.
   float sinr_drop_threshold_db = DEFAULT_SINR_DROP_THRESHOLD_DB;
+  /// Holdover duration in slots before a CRC-only notched PRB auto-releases for re-probing (0 = disabled).
+  unsigned crc_notch_hold_slots = DEFAULT_CRC_NOTCH_HOLD_SLOTS;
 };
 
 /// Configuration for EW-adaptive link adaptation under active jamming.
@@ -182,7 +188,7 @@ struct escape_channel_config {
 struct antijam_config {
   /// Initial operating mode of the anti-jam controller.
   antijam_mode mode = antijam_mode::auto_detect;
-  /// Protects SSB and CORESET#0 CRBs from being masked out of the DL resource grid.
+  /// Protects DL common resources (SSB and CORESET#0) and UL PUCCH CRBs from being notched out of the resource grid.
   bool protect_common_resources = true;
   /// Mirror auto-detected UL jammed PRBs into DL notching for TDD reciprocal channels.
   bool mirror_ul_notch_to_dl = false;
@@ -206,7 +212,9 @@ struct antijam_status {
   crb_bitmap active_dl_notch_mask;
   /// Protected DL common resource mask (SSB and CORESET#0 CRBs).
   crb_bitmap protected_common_mask;
-  /// True when detected interference or a requested DL notch overlaps protected SSB or CORESET#0 CRBs.
+  /// Protected UL common resource mask (common PUCCH CRBs per TS 38.213 Table 9.2.1-1).
+  crb_bitmap protected_ul_common_mask;
+  /// True when detected interference or a requested notch overlaps protected DL SSB/CORESET#0 or UL PUCCH CRBs.
   bool common_resource_jammed = false;
   /// Mean baseline noise floor across active PRBs in dBm.
   float mean_baseline_noise_dbm = ul_interference_monitor_config::DEFAULT_INITIAL_NOISE_FLOOR_DBM;

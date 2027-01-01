@@ -1589,6 +1589,9 @@ static scheduler_expert_config generate_scheduler_expert_config(const du_high_un
   out_cfg.log_broadcast_messages       = config.loggers.broadcast_enabled;
   out_cfg.log_high_latency_diagnostics = config.loggers.high_latency_diagnostics_enabled;
 
+  // Defense anti-jam subsystem startup enablement.
+  out_cfg.antijam_enabled = config.defense.antijam_enabled;
+
   const error_type<std::string> error = is_scheduler_expert_config_valid(out_cfg);
   if (!error) {
     report_error("Invalid scheduler expert configuration detected.\n");
