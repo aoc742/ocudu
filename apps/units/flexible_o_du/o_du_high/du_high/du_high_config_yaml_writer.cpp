@@ -1354,6 +1354,7 @@ void ocudu::fill_du_high_config_in_yaml_schema(YAML::Node& node, const du_high_p
     def["lpi_enabled"]                     = config.defense.lpi_enabled;
     def["stealth_power_enabled"]           = config.defense.stealth_power_enabled;
     def["antijam_enabled"]                 = config.defense.antijam_enabled;
+    def["deconfliction_enabled"]           = config.defense.deconfliction_enabled;
     def["uac_barring_enabled"]             = config.defense.uac_barring_enabled;
     def["sync_hop_enabled"]                = config.defense.sync_hop_enabled;
     def["tactical_son_enabled"]            = config.defense.tactical_son_enabled;

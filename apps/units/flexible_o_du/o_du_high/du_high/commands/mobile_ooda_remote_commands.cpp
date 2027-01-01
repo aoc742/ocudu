@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "apps/units/flexible_o_du/o_du_high/du_high/commands/mobile_ooda_remote_commands.h"
+#include "apps/units/flexible_o_du/o_du_high/du_high/commands/mobile_rf_remote_commands.h"
 #include "ocudu/ocudulog/ocudulog.h"
 #include "nlohmann/json.hpp"
 #include "fmt/format.h"
@@ -157,6 +158,11 @@ void ocudu::register_mobile_ooda_commands(
       (void)emcon_handler->set_emcon_mode(mode);
     }
     (void)sidelink_ctrl.on_emcon_mode_changed(mode);
+  };
+  cbs.on_replan_son = [](const ooda_action_event&) {
+    if (tactical_son_runtime::instance().is_enabled()) {
+      (void)tactical_son_runtime::instance().compute_plan(false);
+    }
   };
   cbs.on_audit_event = [](std::string_view audit_json, const ooda_action_event&) {
     auto& logger = ocudulog::fetch_basic_logger("DU-MNG");

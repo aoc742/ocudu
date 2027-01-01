@@ -265,10 +265,66 @@ static application_unit_commands create_application_unit_commands(
       commands.remote.push_back(std::make_unique<antijam_status_remote_command>(*aj_ctrl));
       commands.remote.push_back(std::make_unique<antijam_escape_trigger_remote_command>(*aj_ctrl));
     }
+    if (def_cfg.deconfliction_enabled or def_cfg.antijam_enabled) {
+      commands.remote.push_back(std::make_unique<icic_mask_set_remote_command>(*aj_ctrl));
+      commands.remote.push_back(std::make_unique<icic_status_remote_command>(*aj_ctrl));
+    }
     if (def_cfg.sync_hop_enabled) {
       commands.remote.push_back(std::make_unique<sync_hop_schedule_remote_command>(*aj_ctrl));
       commands.remote.push_back(std::make_unique<sync_hop_status_remote_command>(*aj_ctrl));
     }
+  }
+
+  if (def_cfg.tactical_son_enabled or def_cfg.deconfliction_enabled) {
+    defense::tactical_son_config son_cfg;
+    son_cfg.replan_cooldown = std::chrono::milliseconds{def_cfg.tactical_son_cooldown_ms};
+    const pci_t    init_pci   = du_hi_unit_cfg.cells_cfg.empty() ? 1U : du_hi_unit_cfg.cells_cfg.front().cell.pci;
+    const arfcn_t  init_arfcn = du_hi_unit_cfg.cells_cfg.empty() ? arfcn_t{632628}
+                                                                 : du_hi_unit_cfg.cells_cfg.front().cell.dl_f_ref_arfcn;
+    const uint16_t init_prach = du_hi_unit_cfg.cells_cfg.empty()
+                                    ? 1U
+                                    : du_hi_unit_cfg.cells_cfg.front().cell.prach_cfg.prach_root_sequence_index;
+
+    // Seed authorized ARFCN candidates: current channel plus +/- 20 MHz and +/- 40 MHz non-overlapping n78 offsets
+    // (1334 NR-ARFCN steps = ~20.01 MHz in 3000..24250 MHz 15 kHz raster).
+    son_cfg.candidate_dl_arfcns.push_back(init_arfcn);
+    if (init_arfcn.value() >= 620000U and init_arfcn.value() <= 653333U) {
+      if (init_arfcn.value() + 1334U <= 653333U) {
+        son_cfg.candidate_dl_arfcns.push_back(arfcn_t{init_arfcn.value() + 1334U});
+      }
+      if (init_arfcn.value() >= 620000U + 1334U) {
+        son_cfg.candidate_dl_arfcns.push_back(arfcn_t{init_arfcn.value() - 1334U});
+      }
+      if (init_arfcn.value() + 2668U <= 653333U) {
+        son_cfg.candidate_dl_arfcns.push_back(arfcn_t{init_arfcn.value() + 2668U});
+      }
+    }
+    const uint16_t pci_lo = std::min<uint16_t>(def_cfg.tactical_son_pci_min, MAX_PCI);
+    const uint16_t pci_hi = std::min<uint16_t>(std::max<uint16_t>(pci_lo, def_cfg.tactical_son_pci_max),
+                                               static_cast<uint16_t>(std::min<unsigned>(pci_lo + 31U, MAX_PCI)));
+    for (uint16_t p = pci_lo; p <= pci_hi; ++p) {
+      son_cfg.candidate_pcis.push_back(static_cast<pci_t>(p));
+    }
+    if (std::find(son_cfg.candidate_pcis.begin(), son_cfg.candidate_pcis.end(), init_pci) ==
+        son_cfg.candidate_pcis.end()) {
+      son_cfg.candidate_pcis.push_back(init_pci);
+    }
+    son_cfg.candidate_prach_roots = {init_prach,
+                                     static_cast<uint16_t>((init_prach + 16U) % 138U),
+                                     static_cast<uint16_t>((init_prach + 32U) % 138U),
+                                     static_cast<uint16_t>((init_prach + 48U) % 138U)};
+
+    defense::son_rf_plan init_plan;
+    init_plan.dl_arfcn                 = init_arfcn;
+    init_plan.pci                      = init_pci;
+    init_plan.prach_root_seq_idx       = init_prach;
+    init_plan.recommended_tx_power_dbm = son_cfg.max_tx_power_dbm;
+    init_plan.reason                   = "initial_cell_config";
+
+    tactical_son_runtime::instance().configure(std::move(son_cfg), init_plan);
+    commands.remote.push_back(std::make_unique<son_observe_neighbor_remote_command>(tactical_son_runtime::instance()));
+    commands.remote.push_back(std::make_unique<son_plan_remote_command>(tactical_son_runtime::instance()));
+    commands.remote.push_back(std::make_unique<son_status_remote_command>(tactical_son_runtime::instance()));
   }
 
   if (du_hi_unit_cfg.pnt.enabled) {

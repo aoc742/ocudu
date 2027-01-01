@@ -418,13 +418,18 @@ std::optional<remote_control_role> remote_command_dispatcher::resolve_required_r
   // Built-in viewer (read-only) commands.
   if (cmd_value == "version" || cmd_value == "help" || cmd_value == "defense_health" ||
       cmd_value == "metrics_subscribe" || cmd_value == "metrics_unsubscribe" || cmd_value == "status" ||
-      cmd_value == "metrics") {
+      cmd_value == "metrics" || cmd_value == "icic_status" || cmd_value == "son_status" ||
+      cmd_value == "antijam_status" || cmd_value == "emcon_status" || cmd_value == "sync_hop_status" ||
+      cmd_value == "ooda_status" || cmd_value == "mobility_observed_neighbors" || cmd_value == "cell_status") {
     return remote_control_role::viewer;
   }
 
   // Built-in operator (tactical / operational RAN control) commands.
   if (cmd_value == "cell" || starts_with(cmd_value, "cell_") || cmd_value == "emcon" ||
       starts_with(cmd_value, "emcon_") || cmd_value == "antijam" || starts_with(cmd_value, "antijam_") ||
+      cmd_value == "icic_mask_set" || starts_with(cmd_value, "icic_") || starts_with(cmd_value, "son_") ||
+      cmd_value == "stealth_power_set" || cmd_value == "lpi_set" || starts_with(cmd_value, "sync_hop_") ||
+      starts_with(cmd_value, "ooda_") || starts_with(cmd_value, "mobility_") || starts_with(cmd_value, "trigger_") ||
       cmd_value == "uac" || starts_with(cmd_value, "uac_") || cmd_value == "pnt" || starts_with(cmd_value, "pnt_") ||
       cmd_value == "tx_gain" || cmd_value == "rx_gain" || starts_with(cmd_value, "carrier_") ||
       starts_with(cmd_value, "spectrum_")) {

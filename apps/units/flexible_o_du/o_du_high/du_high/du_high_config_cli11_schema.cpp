@@ -3411,6 +3411,11 @@ static void configure_cli11_du_defense_args(CLI::App& app, du_high_unit_defense_
              "Enable anti-jam PRB notching and escape-channel commands (DEF-AJ-001..004)")
       ->capture_default_str();
   add_option(app,
+             "--deconfliction_enabled",
+             def_params.deconfliction_enabled,
+             "Enable co-located network deconfliction and data-plane ICIC PRB partitioning commands (CND-ICI)")
+      ->capture_default_str();
+  add_option(app,
              "--uac_barring_enabled",
              def_params.uac_barring_enabled,
              "Enable live SIB1 UAC Access-Identity barring command uac_barring_set (DEF-DDIL-003)")

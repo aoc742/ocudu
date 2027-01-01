@@ -961,7 +961,7 @@ void intra_slice_scheduler::update_used_dl_vrbs(const dl_ran_slice_candidate& sl
     }
   }
 
-  prb_bitmap used_prbs = cell_alloc[pdsch_slot].dl_res_grid.used_prbs(
+  prb_bitmap used_prbs = cell_alloc[pdsch_slot].dl_res_grid.used_prbs_for_ue_data(
       init_dl_bwp.generic_params.scs, ss_info.dl_crb_lims, symbols_to_check);
   // Mark as used the PRBs that fall outside the CRB limits.
   const auto prb_lims = crb_to_prb(ss_info.dl_crb_lims,
@@ -1035,6 +1035,6 @@ void intra_slice_scheduler::update_used_ul_vrbs(const ul_ran_slice_candidate& sl
   }
 
   used_ul_vrbs = cell_alloc[pusch_slot]
-                     .ul_res_grid.used_prbs(init_ul_bwp.generic_params.scs, ul_crb_lims, symbols_to_check)
+                     .ul_res_grid.used_prbs_for_ue_data(init_ul_bwp.generic_params.scs, ul_crb_lims, symbols_to_check)
                      .convert_to<vrb_bitmap>();
 }

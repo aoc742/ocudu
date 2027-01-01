@@ -388,6 +388,24 @@ void scheduler_impl::configure_antijam(du_cell_index_t cell_index, const antijam
   cells[cell_index]->configure_antijam(cfg);
 }
 
+expected<icic_prb_status, std::string> scheduler_impl::handle_icic_mask_command(const icic_prb_mask_command& cmd)
+{
+  if (not cells.contains(cmd.cell_index)) {
+    return make_unexpected(fmt::format("Cell index {} does not exist", fmt::underlying(cmd.cell_index)));
+  }
+  return cells[cmd.cell_index]->handle_icic_mask_command(cmd);
+}
+
+icic_prb_status scheduler_impl::get_icic_status(du_cell_index_t cell_index) const
+{
+  if (not cells.contains(cell_index)) {
+    icic_prb_status status;
+    status.cell_index = cell_index;
+    return status;
+  }
+  return cells[cell_index]->get_icic_status();
+}
+
 expected<sync_hop_status, std::string> scheduler_impl::schedule_sync_hop(du_cell_index_t         cell_index,
                                                                          const sync_hop_request& req)
 {

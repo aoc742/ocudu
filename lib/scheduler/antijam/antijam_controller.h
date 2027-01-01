@@ -40,6 +40,12 @@ public:
   /// Enqueues an operator PRB notching command to take effect on the next slot boundary.
   void handle_notch_command(const antijam_notch_command& cmd);
 
+  /// Enqueues a data-plane ICIC PRB avoidance mask command (UE PDSCH/PUSCH only) for the next slot boundary.
+  expected<icic_prb_status, std::string> handle_icic_mask_command(const icic_prb_mask_command& cmd);
+
+  /// Returns a lock-free telemetry snapshot of the data-plane ICIC PRB mask state.
+  icic_prb_status get_icic_status() const;
+
   /// Enqueues per-PRB UL power observations in dBm from any thread for lock-free slot-thread ingestion.
   void enqueue_ul_prb_power(slot_point sl_rx, span<const float> prb_power_dbm);
 
@@ -93,6 +99,11 @@ private:
     crb_bitmap   dl_mask;
   };
 
+  struct pending_icic_state {
+    crb_bitmap dl_mask;
+    crb_bitmap ul_mask;
+  };
+
   struct queued_prb_power_report {
     slot_point                      sl_rx;
     uint16_t                        nof_prbs = 0;
@@ -137,6 +148,9 @@ private:
   bool       masks_initialized = false;
   crb_bitmap applied_ul_mask;
   crb_bitmap applied_dl_mask;
+  bool       icic_masks_initialized = false;
+  crb_bitmap applied_ul_icic_mask;
+  crb_bitmap applied_dl_icic_mask;
 
   /// Last jammer state and UE count propagated to UE link adaptation controllers.
   jammer_state last_la_state    = jammer_state::clean;
@@ -150,6 +164,13 @@ private:
   pending_notch_state           notch_mailbox{};
   std::atomic<uint64_t>         pending_notch_version{0};
   uint64_t                      applied_notch_version = 0;
+
+  /// Lock-free mailbox for data-plane ICIC PRB masks from remote-control threads.
+  mutable std::mutex            icic_cmd_mutex;
+  mutable std::atomic<uint64_t> icic_mailbox_seq{0};
+  pending_icic_state            icic_mailbox{};
+  std::atomic<uint64_t>         pending_icic_version{0};
+  uint64_t                      applied_icic_version = 0;
 
   /// Lock-free queues for cross-thread per-PRB power reports and UL CRC indications.
   concurrent_queue<queued_prb_power_report, concurrent_queue_policy::lockfree_mpmc> queued_power_reports;

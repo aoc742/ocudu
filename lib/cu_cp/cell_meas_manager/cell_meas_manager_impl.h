@@ -6,6 +6,9 @@
 #pragma once
 
 #include "../ue_manager/ue_manager_impl.h"
+#include "ocudu/cu_cp/cu_cp_command_handler.h"
+#include <chrono>
+#include <set>
 
 namespace ocudu::ocucp {
 
@@ -102,6 +105,10 @@ public:
 
   expected<std::pair<unsigned, nr_cell_identity>> find_neighbour_nci(pci_t pci);
 
+  /// Returns recently observed neighbor cells (including unknown/foreign co-channel PCIs) within \p max_age.
+  std::vector<observed_neighbor_cell_info>
+  get_observed_neighbors(std::chrono::milliseconds max_age = std::chrono::milliseconds{30000}) const;
+
 private:
   /// \brief Generate measurement objects for the given cell configuration.
   void generate_measurement_objects_for_serving_cells();
@@ -119,6 +126,22 @@ private:
                                                          const std::optional<rrc_meas_cfg>& current_meas_config);
 
   void store_measurement_results(cu_cp_ue_index_t ue_index, const rrc_meas_results& meas_results);
+  void record_observed_neighbors(cu_cp_ue_index_t ue_index,
+                                 nr_cell_identity serving_nci,
+                                 const rrc_meas_results& meas_results);
+
+  struct observed_neighbor_entry {
+    pci_t                                 pci = 0;
+    ssb_frequency_t                       ssb_arfcn = 0;
+    float                                 rsrp_dbm = -140.0F;
+    std::optional<pci_t>                  serving_pci;
+    std::optional<float>                  serving_rsrp_dbm;
+    bool                                  is_known_neighbor = false;
+    std::set<cu_cp_ue_index_t>            reporting_ues;
+    std::chrono::steady_clock::time_point last_seen{};
+  };
+
+  static constexpr size_t max_observed_neighbors = 64U;
 
   cell_meas_manager_config             cfg;
   cell_meas_mobility_manager_notifier& mobility_mng_notifier;
@@ -128,6 +151,7 @@ private:
   std::unordered_map<ssb_frequency_t, rrc_meas_obj_nr>               ssb_freq_to_meas_object;
   std::unordered_map<ssb_frequency_t, std::vector<nr_cell_identity>> ssb_freq_to_ncis;
   std::map<nr_cell_identity, serving_cell_meas_config>               nci_to_serving_cell_meas_config;
+  std::map<std::pair<ssb_frequency_t, pci_t>, observed_neighbor_entry> observed_neighbors;
 
   ocudulog::basic_logger& logger;
 };

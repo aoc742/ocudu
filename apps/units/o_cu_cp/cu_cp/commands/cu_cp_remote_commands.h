@@ -291,6 +291,27 @@ public:
   expected<nlohmann::json, std::string> execute(const nlohmann::json& json) override;
 };
 
+/// \brief Remote command that returns recently observed neighbor cells (including foreign/unknown co-channel PCIs).
+class mobility_observed_neighbors_remote_command : public app_services::remote_command
+{
+  ocucp::cu_cp_command_handler& cu_cp;
+
+public:
+  explicit mobility_observed_neighbors_remote_command(ocucp::cu_cp_command_handler& cu_cp_) : cu_cp(cu_cp_) {}
+
+  // See interface for documentation.
+  std::string_view get_name() const override { return "mobility_observed_neighbors"; }
+
+  // See interface for documentation.
+  std::string_view get_description() const override
+  {
+    return "Return recently observed neighbor cells (including unknown/foreign co-channel PCIs) from UE reports";
+  }
+
+  // See interface for documentation.
+  expected<nlohmann::json, std::string> execute(const nlohmann::json& json) override;
+};
+
 /// \brief Remote command that triggers the handover of a UE to a target cell.
 ///
 /// The UE is identified by its serving cell PCI and RNTI; the target by PCI, PLMN and TAC. The command

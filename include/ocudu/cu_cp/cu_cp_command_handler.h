@@ -11,8 +11,24 @@
 #include "ocudu/ran/meas_types.h"
 #include "ocudu/ran/rnti.h"
 #include "ocudu/ran/tac.h"
+#include <chrono>
+#include <optional>
+#include <vector>
 
 namespace ocudu::ocucp {
+
+/// Neighbor cell RF observation captured from 3GPP UE MeasurementReports (including unknown/foreign co-channel cells).
+struct observed_neighbor_cell_info {
+  pci_t                pci                = 0;
+  ssb_frequency_t      ssb_arfcn          = 0;
+  float                rsrp_dbm           = -140.0F;
+  std::optional<pci_t> serving_pci;
+  std::optional<float> serving_rsrp_dbm;
+  std::optional<float> estimated_sir_db;
+  bool                 is_known_neighbor  = false;
+  uint32_t             reporting_ue_count = 0;
+  uint64_t             age_ms             = 0;
+};
 
 class cu_cp_mobility_command_handler
 {
@@ -131,6 +147,13 @@ public:
   /// \brief Set or clear the serving-cell periodical report config of a cell.
   /// \return True if the cell exists and the periodic report was updated.
   virtual bool set_periodic_report(nr_cell_identity nci, std::optional<report_cfg_id_t> report_cfg_id) = 0;
+
+  /// \brief Return recently observed neighbor cells (including unknown/foreign co-channel PCIs) from UE reports.
+  virtual std::vector<observed_neighbor_cell_info>
+  get_observed_neighbors(std::chrono::milliseconds max_age = std::chrono::milliseconds{30000})
+  {
+    return {};
+  }
 };
 
 /// Handler for external commands to the CU-CP.

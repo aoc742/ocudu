@@ -206,3 +206,178 @@ expected<nlohmann::json, std::string> sync_hop_status_remote_command::execute(co
 
   return status_to_json(handler.get_sync_hop_status(cell_index));
 }
+
+namespace {
+
+nlohmann::json son_plan_to_json(const defense::son_rf_plan& plan, uint64_t replan_count)
+{
+  nlohmann::json j;
+  j["dl_arfcn"]                 = plan.dl_arfcn.value();
+  j["pci"]                      = plan.pci;
+  j["prach_root_seq_idx"]       = plan.prach_root_seq_idx;
+  j["recommended_tx_power_dbm"] = plan.recommended_tx_power_dbm;
+  j["collision_score"]          = plan.collision_score;
+  j["replan_count"]             = replan_count;
+  j["reason"]                   = plan.reason;
+  j["collisions"]               = {
+      {"exact_pci", plan.collisions.exact_pci_collision},
+      {"pci_mod3", plan.collisions.pci_mod3_collision},
+      {"pci_mod6", plan.collisions.pci_mod6_collision},
+      {"pci_mod30", plan.collisions.pci_mod30_collision},
+      {"prach_overlap", plan.collisions.prach_root_overlap},
+      {"co_channel_friendly", plan.collisions.co_channel_friendly_interference},
+  };
+  return j;
+}
+
+} // namespace
+
+tactical_son_runtime& tactical_son_runtime::instance()
+{
+  static tactical_son_runtime inst;
+  return inst;
+}
+
+tactical_son_runtime::tactical_son_runtime(defense::tactical_son_config cfg) : planner(std::move(cfg)) {}
+
+void tactical_son_runtime::configure(defense::tactical_son_config cfg, const defense::son_rf_plan& initial_plan)
+{
+  std::lock_guard<std::mutex> lock(mtx);
+  planner.reconfigure(std::move(cfg));
+  planner.set_active_plan(initial_plan);
+  enabled = true;
+}
+
+size_t tactical_son_runtime::observe_neighbor(const defense::neighbor_cell_observation& obs)
+{
+  std::lock_guard<std::mutex> lock(mtx);
+  planner.observe_neighbor(obs);
+  planner.prune_expired();
+  return planner.observations().size();
+}
+
+expected<defense::son_rf_plan, std::string> tactical_son_runtime::compute_plan(bool force)
+{
+  std::lock_guard<std::mutex> lock(mtx);
+  return planner.compute_plan(defense::tactical_son_planner::clock_t::now(), force);
+}
+
+bool tactical_son_runtime::is_enabled() const
+{
+  std::lock_guard<std::mutex> lock(mtx);
+  return enabled;
+}
+
+nlohmann::json tactical_son_runtime::get_status_json() const
+{
+  std::lock_guard<std::mutex> lock(mtx);
+  nlohmann::json              resp;
+  resp["enabled"]           = enabled;
+  resp["replan_count"]      = planner.replan_count();
+  resp["in_cooldown"]       = planner.is_in_cooldown();
+  resp["observation_count"] = planner.observations().size();
+  if (planner.active_plan().has_value()) {
+    resp["active_plan"] = son_plan_to_json(*planner.active_plan(), planner.replan_count());
+  } else {
+    resp["active_plan"] = nullptr;
+  }
+  nlohmann::json obs_arr = nlohmann::json::array();
+  for (const auto& obs : planner.observations()) {
+    obs_arr.push_back({
+        {"pci", obs.pci},
+        {"dl_arfcn", obs.dl_arfcn.value()},
+        {"rsrp_dbm", obs.rsrp_dbm},
+        {"prach_root_seq_idx", obs.prach_root_seq_idx},
+        {"is_friendly_blue", obs.is_friendly_blue},
+    });
+  }
+  resp["observations"] = std::move(obs_arr);
+  return resp;
+}
+
+expected<nlohmann::json, std::string> son_observe_neighbor_remote_command::execute(const nlohmann::json& json)
+{
+  if (not json.is_object()) {
+    return make_unexpected<std::string>("Command payload must be a JSON object");
+  }
+  const auto pci_it   = json.find("pci");
+  const auto arfcn_it = json.find("dl_arfcn");
+  const auto rsrp_it  = json.find("rsrp_dbm");
+  if (pci_it == json.end() or arfcn_it == json.end() or rsrp_it == json.end()) {
+    return make_unexpected<std::string>("Fields 'pci', 'dl_arfcn', and 'rsrp_dbm' are required");
+  }
+
+  uint64_t pci_val = 0;
+  if (auto res = parse_uint_range(pci_val, *pci_it, 0U, MAX_PCI, "pci"); not res.has_value()) {
+    return make_unexpected(res.error());
+  }
+  arfcn_t dl_arfcn{0};
+  if (auto res = parse_arfcn_field(dl_arfcn, *arfcn_it, "dl_arfcn"); not res.has_value()) {
+    return make_unexpected(res.error());
+  }
+  if (rsrp_it->is_boolean() or not rsrp_it->is_number()) {
+    return make_unexpected<std::string>("'rsrp_dbm' must be a number");
+  }
+  const double rsrp_val = rsrp_it->get<double>();
+  if (not std::isfinite(rsrp_val) or rsrp_val < -160.0 or rsrp_val > 0.0) {
+    return make_unexpected<std::string>("'rsrp_dbm' must be finite and within [-160, 0]");
+  }
+
+  defense::neighbor_cell_observation obs;
+  obs.pci         = static_cast<pci_t>(pci_val);
+  obs.dl_arfcn    = dl_arfcn;
+  obs.rsrp_dbm    = static_cast<float>(rsrp_val);
+  obs.observed_at = defense::tactical_son_planner::clock_t::now();
+
+  if (auto prach_it = json.find("prach_root_seq_idx"); prach_it != json.end() and not prach_it->is_null()) {
+    uint64_t prach_val = 0;
+    if (auto res = parse_uint_range(prach_val, *prach_it, 0U, 837U, "prach_root_seq_idx"); not res.has_value()) {
+      return make_unexpected(res.error());
+    }
+    obs.prach_root_seq_idx = static_cast<uint16_t>(prach_val);
+  }
+  if (auto blue_it = json.find("is_friendly_blue"); blue_it != json.end() and not blue_it->is_null()) {
+    if (not blue_it->is_boolean()) {
+      return make_unexpected<std::string>("'is_friendly_blue' must be a boolean");
+    }
+    obs.is_friendly_blue = blue_it->get<bool>();
+  }
+
+  const size_t count = runtime.observe_neighbor(obs);
+  nlohmann::json resp;
+  resp["observed_count"] = count;
+  resp["pci"]            = obs.pci;
+  resp["dl_arfcn"]       = obs.dl_arfcn.value();
+  resp["rsrp_dbm"]       = obs.rsrp_dbm;
+  return resp;
+}
+
+expected<nlohmann::json, std::string> son_plan_remote_command::execute(const nlohmann::json& json)
+{
+  if (not json.is_null() and not json.is_object()) {
+    return make_unexpected<std::string>("Command payload must be a JSON object or empty");
+  }
+  bool force = false;
+  if (json.is_object()) {
+    if (auto fit = json.find("force"); fit != json.end()) {
+      if (not fit->is_boolean()) {
+        return make_unexpected<std::string>("'force' must be a boolean");
+      }
+      force = fit->get<bool>();
+    }
+  }
+  auto res = runtime.compute_plan(force);
+  if (not res.has_value()) {
+    return make_unexpected(res.error());
+  }
+  const auto status = runtime.get_status_json();
+  return son_plan_to_json(res.value(), status.value("replan_count", uint64_t{0}));
+}
+
+expected<nlohmann::json, std::string> son_status_remote_command::execute(const nlohmann::json& json)
+{
+  if (not json.is_null() and not json.is_object()) {
+    return make_unexpected<std::string>("Command payload must be a JSON object or empty");
+  }
+  return runtime.get_status_json();
+}

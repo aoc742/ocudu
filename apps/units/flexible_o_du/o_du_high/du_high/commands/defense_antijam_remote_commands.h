@@ -73,4 +73,46 @@ public:
   expected<nlohmann::json, std::string> execute(const nlohmann::json& json) override;
 };
 
+/// Remote command that sets data-plane ICIC PRB avoidance masks (UE PDSCH/PUSCH only; control channels preserved).
+class icic_mask_set_remote_command : public app_services::remote_command
+{
+  scheduler_antijam_handler& handler;
+
+public:
+  explicit icic_mask_set_remote_command(scheduler_antijam_handler& handler_) : handler(handler_) {}
+
+  // See interface for documentation.
+  std::string_view get_name() const override { return "icic_mask_set"; }
+
+  // See interface for documentation.
+  std::string_view get_description() const override
+  {
+    return "Configures zero-downtime data-plane ICIC DL/UL PRB avoidance masks (preserves SSB, CORESET#0, PRACH, PUCCH)";
+  }
+
+  // See interface for documentation.
+  expected<nlohmann::json, std::string> execute(const nlohmann::json& json) override;
+};
+
+/// Remote command that reports live data-plane ICIC PRB mask and interference state for a cell.
+class icic_status_remote_command : public app_services::remote_command
+{
+  scheduler_antijam_handler& handler;
+
+public:
+  explicit icic_status_remote_command(scheduler_antijam_handler& handler_) : handler(handler_) {}
+
+  // See interface for documentation.
+  std::string_view get_name() const override { return "icic_status"; }
+
+  // See interface for documentation.
+  std::string_view get_description() const override
+  {
+    return "Returns active data-plane ICIC DL/UL PRB masks, usable PRB counts, and interference telemetry";
+  }
+
+  // See interface for documentation.
+  expected<nlohmann::json, std::string> execute(const nlohmann::json& json) override;
+};
+
 } // namespace ocudu

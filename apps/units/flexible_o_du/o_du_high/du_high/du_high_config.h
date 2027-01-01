@@ -1883,6 +1883,8 @@ struct du_high_unit_defense_config {
   bool stealth_power_enabled = false;
   /// Enables real-time anti-jam PRB notching and escape-channel commands (DEF-AJ-001..004).
   bool antijam_enabled = false;
+  /// Enables co-located network deconfliction and data-plane ICIC PRB partitioning commands (CND-ICI).
+  bool deconfliction_enabled = false;
   /// Enables dynamic SIB1 UAC Access-Identity barring remote command (uac_barring_set) (DEF-DDIL-003).
   bool uac_barring_enabled = false;
   /// Enables SFN-aligned synchronized bubble frequency hopping commands (sync_hop_schedule/status) (MOB-RF-002).

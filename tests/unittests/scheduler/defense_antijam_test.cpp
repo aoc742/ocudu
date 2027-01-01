@@ -4,6 +4,7 @@
 // Portions of this file may implement 3GPP specifications, which may be subject to additional licensing requirements.
 
 #include "apps/units/flexible_o_du/o_du_high/du_high/commands/defense_antijam_remote_commands.h"
+#include "apps/units/flexible_o_du/o_du_high/du_high/commands/mobile_rf_remote_commands.h"
 #include "lib/scheduler/antijam/antijam_controller.h"
 #include "lib/scheduler/antijam/escape_channel_controller.h"
 #include "lib/scheduler/antijam/ul_interference_monitor.h"
@@ -804,4 +805,167 @@ TEST(defense_antijam_test, def_aj_004_remote_commands_validation_and_execution)
   EXPECT_FALSE(status_cmd.execute(nlohmann::json{{"cell_index", 9999}}).has_value());
   EXPECT_FALSE(escape_cmd.execute(nlohmann::json{{"target_dl_arfcn", 999999}, {"force", true}}).has_value());
   EXPECT_FALSE(escape_cmd.execute(nlohmann::json{{"target_dl_arfcn", "bad_type"}}).has_value());
+}
+
+// ============================================================================
+// CND-ICI: Zero-Downtime Data-Plane ICIC PRB Partitioning & Tactical SON WS
+// ============================================================================
+
+TEST(defense_antijam_test, cnd_ici_data_plane_icic_mask_preserves_control_and_isolates_ue_pdsch_pusch)
+{
+  OCUDU_TEST_REQUIREMENTS("CND-ICI-001", "CND-ICI-004");
+
+  scheduler_test_simulator sim(scheduler_test_sim_config{.max_scs  = subcarrier_spacing::kHz15,
+                                                         .auto_uci = true,
+                                                         .auto_crc = true});
+  auto cell_req = sched_config_helper::make_default_sched_cell_configuration_request();
+  sim.add_cell(cell_req);
+
+  const du_ue_index_t ue_idx  = to_du_ue_index(0);
+  const rnti_t        ue_rnti = to_rnti(0x4601);
+  auto                ue_req  = sched_config_helper::create_default_sched_ue_creation_request(cell_req.ran, {LCID_MIN_DRB});
+  ue_req.ue_index             = ue_idx;
+  ue_req.crnti                = ue_rnti;
+  sim.add_ue(ue_req);
+
+  const unsigned nof_dl_prbs = sim.cell_cfg().nof_dl_prbs;
+  const unsigned nof_ul_prbs = sim.cell_cfg().nof_ul_prbs;
+  ASSERT_GE(nof_dl_prbs, 20U);
+  ASSERT_GE(nof_ul_prbs, 20U);
+
+  icic_mask_set_remote_command set_cmd(*sim.sched);
+  icic_status_remote_command   status_cmd(*sim.sched);
+
+  EXPECT_EQ(set_cmd.get_name(), "icic_mask_set");
+  EXPECT_EQ(status_cmd.get_name(), "icic_status");
+
+  // Partition: mask lower half [0..half) including SSB/CORESET#0 CRBs and lower band-edge PUCCH CRBs!
+  // Unlike anti-jam prb_notch_mask, data-plane ICIC MUST accept masking [0..half) cleanly without stripping
+  // SSB/CORESET#0 or breaking PUCCH/SSB control allocations.
+  const unsigned half       = nof_dl_prbs / 2U;
+  nlohmann::json lower_prbs = nlohmann::json::array();
+  for (unsigned p = 0U; p < half; ++p) {
+    lower_prbs.push_back(p);
+  }
+
+  auto set_res = set_cmd.execute(nlohmann::json{
+      {"cell_index", 0},
+      {"dl_masked_prbs", lower_prbs},
+      {"ul_masked_prbs", lower_prbs},
+  });
+  ASSERT_TRUE(set_res.has_value()) << set_res.error();
+  EXPECT_TRUE(set_res.value()["icic_active"].get<bool>());
+  EXPECT_EQ(set_res.value()["dl_masked_count"].get<unsigned>(), half);
+  EXPECT_EQ(set_res.value()["ul_masked_count"].get<unsigned>(), half);
+
+  dl_buffer_state_indication_message dl_bo{ue_idx, LCID_MIN_DRB, 40000U};
+  sim.push_dl_buffer_state(dl_bo);
+  ul_bsr_indication_message bsr{};
+  bsr.cell_index = to_du_cell_index(0);
+  bsr.ue_index   = ue_idx;
+  bsr.crnti      = ue_rnti;
+  bsr.type       = bsr_format::LONG_BSR;
+  bsr.reported_lcgs.push_back(ul_bsr_lcg_report{uint_to_lcg_id(0), 40000U});
+  sim.push_bsr(bsr);
+
+  unsigned observed_pdsch_grants = 0U;
+  unsigned observed_pusch_grants = 0U;
+
+  // Run several slots with active UE DL & UL traffic.
+  for (unsigned i = 0; i < 40U; ++i) {
+    sim.run_slot();
+    const sched_result_copy* res = sim.last_sched_result(to_du_cell_index(0));
+    ASSERT_NE(res, nullptr);
+
+    // Every scheduled UE PDSCH grant MUST stay strictly inside [half, nof_dl_prbs).
+    for (const dl_msg_alloc& pdsch : res->dl.ue_grants) {
+      ++observed_pdsch_grants;
+      if (pdsch.pdsch_cfg.rbs.is_type1()) {
+        const vrb_interval vrbs = pdsch.pdsch_cfg.rbs.type1();
+        EXPECT_GE(vrbs.start(), half) << "UE PDSCH leaked into ICIC-masked lower PRBs";
+      }
+    }
+    // Every scheduled UE PUSCH grant MUST stay strictly inside [half, nof_ul_prbs).
+    for (const ul_sched_info& pusch : res->ul.puschs) {
+      ++observed_pusch_grants;
+      if (pusch.pusch_cfg.rbs.is_type1()) {
+        const vrb_interval vrbs = pusch.pusch_cfg.rbs.type1();
+        EXPECT_GE(vrbs.start(), half) << "UE PUSCH leaked into ICIC-masked lower PRBs";
+      }
+    }
+  }
+  EXPECT_GT(observed_pdsch_grants, 0U);
+  EXPECT_GT(observed_pusch_grants, 0U);
+
+  // Verify icic_status reports accurate active masks and PRB counts.
+  auto st_res = status_cmd.execute(nlohmann::json::object());
+  ASSERT_TRUE(st_res.has_value()) << st_res.error();
+  EXPECT_TRUE(st_res.value()["icic_active"].get<bool>());
+  EXPECT_EQ(st_res.value()["nof_dl_prbs"].get<unsigned>(), nof_dl_prbs);
+  EXPECT_EQ(st_res.value()["nof_ul_prbs"].get<unsigned>(), nof_ul_prbs);
+  EXPECT_EQ(st_res.value()["dl_masked_count"].get<unsigned>(), half);
+  EXPECT_EQ(st_res.value()["ul_masked_count"].get<unsigned>(), half);
+
+  // Verify safety guard: attempting to mask ALL PRBs in a cell is rejected.
+  nlohmann::json all_prbs = nlohmann::json::array();
+  for (unsigned p = 0U; p < nof_dl_prbs; ++p) {
+    all_prbs.push_back(p);
+  }
+  EXPECT_FALSE(set_cmd.execute(nlohmann::json{{"dl_masked_prbs", all_prbs}}).has_value());
+
+  // Verify clear resets both DL and UL ICIC masks cleanly.
+  auto clr_res = set_cmd.execute(nlohmann::json{{"clear", true}});
+  ASSERT_TRUE(clr_res.has_value()) << clr_res.error();
+  EXPECT_FALSE(clr_res.value()["icic_active"].get<bool>());
+  EXPECT_EQ(clr_res.value()["dl_masked_count"].get<unsigned>(), 0U);
+  EXPECT_EQ(clr_res.value()["ul_masked_count"].get<unsigned>(), 0U);
+}
+
+TEST(defense_antijam_test, cnd_ici_tactical_son_remote_commands_detect_and_resolve_collision)
+{
+  OCUDU_TEST_REQUIREMENTS("CND-ICI-006", "MOB-RF-001");
+
+  defense::tactical_son_config cfg;
+  cfg.candidate_dl_arfcns   = {arfcn_t{632628}, arfcn_t{633962}, arfcn_t{635296}};
+  cfg.candidate_pcis        = {1U, 2U, 3U, 4U, 5U, 6U};
+  cfg.candidate_prach_roots = {1U, 17U, 33U};
+  cfg.replan_cooldown       = std::chrono::milliseconds{0};
+
+  defense::son_rf_plan init_plan;
+  init_plan.dl_arfcn                 = arfcn_t{632628};
+  init_plan.pci                      = 1U;
+  init_plan.prach_root_seq_idx       = 1U;
+  init_plan.recommended_tx_power_dbm = 30.0F;
+  init_plan.reason                   = "initial";
+
+  tactical_son_runtime runtime;
+  runtime.configure(cfg, init_plan);
+
+  son_observe_neighbor_remote_command obs_cmd(runtime);
+  son_plan_remote_command             plan_cmd(runtime);
+  son_status_remote_command           status_cmd(runtime);
+
+  // Observe a co-channel foreign neighbor with mod-3 colliding PCI=4 (and exact PRACH root=1) at strong RSRP -70 dBm.
+  auto obs_res = obs_cmd.execute(nlohmann::json{
+      {"pci", 4},
+      {"dl_arfcn", 632628},
+      {"rsrp_dbm", -70.0},
+      {"prach_root_seq_idx", 1},
+      {"is_friendly_blue", true},
+  });
+  ASSERT_TRUE(obs_res.has_value()) << obs_res.error();
+  EXPECT_EQ(obs_res.value()["observed_count"].get<unsigned>(), 1U);
+
+  // Trigger Tactical SON replan -> should escape to a clean non-overlapping ARFCN with collision_score == 0.
+  auto plan_res = plan_cmd.execute(nlohmann::json{{"force", true}});
+  ASSERT_TRUE(plan_res.has_value()) << plan_res.error();
+  EXPECT_NE(plan_res.value()["dl_arfcn"].get<uint32_t>(), 632628U);
+  EXPECT_DOUBLE_EQ(plan_res.value()["collision_score"].get<double>(), 0.0);
+  EXPECT_FALSE(plan_res.value()["collisions"]["co_channel_friendly"].get<bool>());
+
+  auto st_res = status_cmd.execute(nlohmann::json::object());
+  ASSERT_TRUE(st_res.has_value()) << st_res.error();
+  EXPECT_TRUE(st_res.value()["enabled"].get<bool>());
+  EXPECT_EQ(st_res.value()["observation_count"].get<unsigned>(), 1U);
+  EXPECT_EQ(st_res.value()["replan_count"].get<unsigned>(), 1U);
 }

@@ -3963,6 +3963,16 @@ bool cu_cp_impl::set_periodic_report(nr_cell_identity nci, std::optional<report_
       .value_or(false);
 }
 
+std::vector<observed_neighbor_cell_info> cu_cp_impl::get_observed_neighbors(std::chrono::milliseconds max_age)
+{
+  return dispatch_bounded<std::vector<observed_neighbor_cell_info>>(
+             cu_cp_executor,
+             logger,
+             "get_observed_neighbors",
+             [this, max_age]() { return cell_meas_mng.get_observed_neighbors(max_age); })
+      .value_or(std::vector<observed_neighbor_cell_info>{});
+}
+
 async_task<xnap_iab_resource_coordination_response>
 cu_cp_impl::handle_xnap_iab_resource_coordination_request(const xnap_iab_resource_coordination_request& request)
 {

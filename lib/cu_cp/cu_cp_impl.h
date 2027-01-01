@@ -282,6 +282,8 @@ public:
   bool update_report_config(report_cfg_id_t report_cfg_id, const rrc_report_cfg_nr& report_cfg) override;
   bool remove_report_config(report_cfg_id_t report_cfg_id) override;
   bool set_periodic_report(nr_cell_identity nci, std::optional<report_cfg_id_t> report_cfg_id) override;
+  std::vector<observed_neighbor_cell_info>
+  get_observed_neighbors(std::chrono::milliseconds max_age = std::chrono::milliseconds{30000}) override;
 
   // cu_cp_amf_reconnection_handler.
   void handle_amf_reconnection(cu_cp_amf_index_t amf_index) override;

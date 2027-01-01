@@ -83,6 +83,8 @@ public:
                                          slot_point        sl_rx,
                                          span<const float> prb_power_dbm) override;
   void configure_antijam(du_cell_index_t cell_index, const antijam_config& cfg) override;
+  expected<icic_prb_status, std::string> handle_icic_mask_command(const icic_prb_mask_command& cmd) override;
+  icic_prb_status                        get_icic_status(du_cell_index_t cell_index) const override;
 
   // Synchronized bubble frequency hop control.
   expected<sync_hop_status, std::string> schedule_sync_hop(du_cell_index_t         cell_index,

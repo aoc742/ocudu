@@ -235,3 +235,89 @@ expected<nlohmann::json, std::string> antijam_escape_trigger_remote_command::exe
   resp["priority"]       = selected.priority;
   return resp;
 }
+
+namespace {
+
+nlohmann::json icic_status_to_json(const icic_prb_status& st)
+{
+  nlohmann::json resp;
+  resp["cell_index"]               = fmt::underlying(st.cell_index);
+  resp["icic_active"]              = st.active_dl_icic_mask.any() or st.active_ul_icic_mask.any();
+  resp["nof_dl_prbs"]              = st.nof_dl_prbs;
+  resp["nof_ul_prbs"]              = st.nof_ul_prbs;
+  resp["active_dl_icic_masked_prbs"] = bitmap_to_json_array(st.active_dl_icic_mask);
+  resp["active_ul_icic_masked_prbs"] = bitmap_to_json_array(st.active_ul_icic_mask);
+  resp["dl_masked_count"]          = st.active_dl_icic_mask.count();
+  resp["ul_masked_count"]          = st.active_ul_icic_mask.count();
+  resp["jammer_state"]             = std::string(to_string(st.antijam.state));
+  resp["jammed_prb_ratio"]         = st.antijam.jammed_prb_ratio;
+  resp["baseline_noise_floor_dbm"] = st.antijam.mean_baseline_noise_dbm;
+  return resp;
+}
+
+} // namespace
+
+expected<nlohmann::json, std::string> icic_mask_set_remote_command::execute(const nlohmann::json& json)
+{
+  if (not json.is_object()) {
+    return make_unexpected<std::string>("Command payload must be a JSON object");
+  }
+
+  icic_prb_mask_command cmd;
+  if (auto res = parse_cell_index(cmd.cell_index, json); not res.has_value()) {
+    return make_unexpected(res.error());
+  }
+
+  const auto clear_it = json.find("clear");
+  const auto dl_it    = json.find("dl_masked_prbs");
+  const auto ul_it    = json.find("ul_masked_prbs");
+
+  if (clear_it != json.end()) {
+    if (not clear_it->is_boolean()) {
+      return make_unexpected<std::string>("'clear' value type must be a boolean");
+    }
+    cmd.clear = clear_it->get<bool>();
+  }
+
+  if (not cmd.clear and dl_it == json.end() and ul_it == json.end()) {
+    return make_unexpected<std::string>("At least one of 'clear', 'dl_masked_prbs', or 'ul_masked_prbs' must be set");
+  }
+
+  if (dl_it != json.end() and not dl_it->is_null()) {
+    crb_bitmap bm;
+    if (auto res = parse_prb_list(bm, *dl_it, "dl_masked_prbs"); not res.has_value()) {
+      return make_unexpected(res.error());
+    }
+    cmd.dl_masked_prbs = std::move(bm);
+  }
+
+  if (ul_it != json.end() and not ul_it->is_null()) {
+    crb_bitmap bm;
+    if (auto res = parse_prb_list(bm, *ul_it, "ul_masked_prbs"); not res.has_value()) {
+      return make_unexpected(res.error());
+    }
+    cmd.ul_masked_prbs = std::move(bm);
+  }
+
+  auto res = handler.handle_icic_mask_command(cmd);
+  if (not res.has_value()) {
+    return make_unexpected(res.error());
+  }
+  return icic_status_to_json(res.value());
+}
+
+expected<nlohmann::json, std::string> icic_status_remote_command::execute(const nlohmann::json& json)
+{
+  if (not json.is_null() and not json.is_object()) {
+    return make_unexpected<std::string>("Command payload must be a JSON object or empty");
+  }
+
+  du_cell_index_t cell_index = to_du_cell_index(0);
+  if (json.is_object()) {
+    if (auto res = parse_cell_index(cell_index, json); not res.has_value()) {
+      return make_unexpected(res.error());
+    }
+  }
+
+  return icic_status_to_json(handler.get_icic_status(cell_index));
+}

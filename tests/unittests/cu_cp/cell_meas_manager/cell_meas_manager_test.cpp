@@ -1682,3 +1682,52 @@ TEST_F(cell_meas_manager_test, when_serving_cell_is_removed_then_removal_only_co
   EXPECT_TRUE(rem_cfg.value().meas_obj_to_add_mod_list.empty());
   EXPECT_FALSE(rem_cfg.value().meas_obj_to_rem_list.empty());
 }
+
+TEST_F(cell_meas_manager_test, when_foreign_neighbor_reported_then_observed_neighbors_captures_pci_rsrp_and_sir)
+{
+  create_default_manager();
+
+  cu_cp_ue_index_t ue_index = ue_mng.add_ue(uint_to_cu_cp_du_index(0));
+  ASSERT_NE(ue_index, cu_cp_ue_index_t::invalid);
+  ASSERT_TRUE(ue_mng.set_plmn(ue_index, plmn_identity::test_value()));
+
+  gnb_id_t         gnb_id{0x19b, 32};
+  nr_cell_identity nci_a = nr_cell_identity::create(gnb_id, 0).value();
+
+  std::optional<rrc_meas_cfg> meas_cfg = manager->get_measurement_config(ue_index, nci_a);
+  ASSERT_TRUE(meas_cfg.has_value());
+  ASSERT_FALSE(meas_cfg.value().meas_id_to_add_mod_list.empty());
+
+  const meas_id_t active_meas_id = meas_cfg.value().meas_id_to_add_mod_list.front().meas_id;
+
+  // Build a MeasurementReport containing serving RSRP=96 (-60 dBm) and an UNKNOWN/FOREIGN neighbor PCI=777
+  // at RSRP=84 (-72 dBm) -> expected estimated_sir_db = +12.0 dB.
+  rrc_meas_results results;
+  results.meas_id = active_meas_id;
+
+  rrc_meas_result_serv_mo serv_mo;
+  serv_mo.serv_cell_id                                                     = 0;
+  serv_mo.meas_result_serving_cell.cell_results.results_ssb_cell.emplace();
+  serv_mo.meas_result_serving_cell.cell_results.results_ssb_cell->rsrp = 96;
+  results.meas_result_serving_mo_list.emplace(0, serv_mo);
+
+  rrc_meas_result_nr foreign_cell;
+  foreign_cell.pci = 777;
+  foreign_cell.cell_results.results_ssb_cell.emplace();
+  foreign_cell.cell_results.results_ssb_cell->rsrp = 84;
+  results.meas_result_neigh_cells.emplace();
+  results.meas_result_neigh_cells->meas_result_list_nr.push_back(foreign_cell);
+
+  manager->report_measurement(ue_index, results);
+
+  const auto observed = manager->get_observed_neighbors(std::chrono::milliseconds{30000});
+  ASSERT_EQ(observed.size(), 1U);
+  EXPECT_EQ(observed[0].pci, 777U);
+  EXPECT_FLOAT_EQ(observed[0].rsrp_dbm, -72.0F);
+  ASSERT_TRUE(observed[0].serving_rsrp_dbm.has_value());
+  EXPECT_FLOAT_EQ(*observed[0].serving_rsrp_dbm, -60.0F);
+  ASSERT_TRUE(observed[0].estimated_sir_db.has_value());
+  EXPECT_FLOAT_EQ(*observed[0].estimated_sir_db, 12.0F);
+  EXPECT_FALSE(observed[0].is_known_neighbor);
+  EXPECT_EQ(observed[0].reporting_ue_count, 1U);
+}

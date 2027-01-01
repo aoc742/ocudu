@@ -115,6 +115,16 @@ antijam_status cell_scheduler::get_antijam_status() const
   return antijam_ctrl.get_status();
 }
 
+expected<icic_prb_status, std::string> cell_scheduler::handle_icic_mask_command(const icic_prb_mask_command& cmd)
+{
+  return antijam_ctrl.handle_icic_mask_command(cmd);
+}
+
+icic_prb_status cell_scheduler::get_icic_status() const
+{
+  return antijam_ctrl.get_icic_status();
+}
+
 expected<escape_channel_entry, std::string>
 cell_scheduler::trigger_antijam_escape(const antijam_escape_command& cmd)
 {

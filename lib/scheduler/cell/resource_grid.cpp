@@ -21,7 +21,8 @@ static subcarrier_spacing get_max_scs(const dl_config_common& dl_cfg)
 carrier_subslot_resource_grid::carrier_subslot_resource_grid(const scs_specific_carrier& carrier_cfg_) :
   carrier_cfg(carrier_cfg_),
   slot_rbs(NOF_OFDM_SYM_PER_SLOT_NORMAL_CP * carrier_cfg.carrier_bandwidth),
-  prb_notch_mask(std::min<size_t>(carrier_cfg.offset_to_carrier + carrier_cfg.carrier_bandwidth, MAX_NOF_PRBS))
+  prb_notch_mask(std::min<size_t>(carrier_cfg.offset_to_carrier + carrier_cfg.carrier_bandwidth, MAX_NOF_PRBS)),
+  icic_prb_mask(std::min<size_t>(carrier_cfg.offset_to_carrier + carrier_cfg.carrier_bandwidth, MAX_NOF_PRBS))
 {
 }
 
@@ -39,6 +40,22 @@ void carrier_subslot_resource_grid::set_prb_notch_mask(const crb_bitmap& mask)
 void carrier_subslot_resource_grid::clear_prb_notch_mask()
 {
   prb_notch_mask.reset();
+}
+
+void carrier_subslot_resource_grid::set_icic_prb_mask(const crb_bitmap& mask)
+{
+  icic_prb_mask.reset();
+  const size_t start_crb = offset();
+  const size_t stop_crb  = std::min<size_t>(mask.size(), icic_prb_mask.size());
+  if (start_crb >= stop_crb) {
+    return;
+  }
+  mask.for_each(start_crb, stop_crb, [this](size_t crb) { icic_prb_mask.set(crb); });
+}
+
+void carrier_subslot_resource_grid::clear_icic_prb_mask()
+{
+  icic_prb_mask.reset();
 }
 
 void carrier_subslot_resource_grid::clear()
@@ -185,6 +202,26 @@ prb_bitmap carrier_subslot_resource_grid::used_prbs(crb_interval bwp_crb_lims, o
   return prb_bits;
 }
 
+crb_bitmap carrier_subslot_resource_grid::used_crbs_for_ue_data(crb_interval      bwp_crb_lims,
+                                                                ofdm_symbol_range symbols) const
+{
+  crb_bitmap crb_bits = used_crbs(bwp_crb_lims, symbols);
+  if (icic_prb_mask.any()) {
+    crb_bits |= icic_prb_mask.slice(offset(), offset() + nof_rbs());
+  }
+  return crb_bits;
+}
+
+prb_bitmap carrier_subslot_resource_grid::used_prbs_for_ue_data(crb_interval      bwp_crb_lims,
+                                                                ofdm_symbol_range symbols) const
+{
+  prb_bitmap prb_bits = used_prbs(bwp_crb_lims, symbols);
+  if (icic_prb_mask.any()) {
+    prb_bits |= icic_prb_mask.slice(bwp_crb_lims.start(), bwp_crb_lims.stop()).convert_to<prb_bitmap>();
+  }
+  return prb_bits;
+}
+
 bool carrier_subslot_resource_grid::all_set(ofdm_symbol_range symbols, crb_interval crbs) const
 {
   ocudu_sanity_check(rb_dims().contains(crbs), "CRB interval out-of-bounds");
@@ -305,6 +342,22 @@ cell_slot_resource_grid::used_prbs(subcarrier_spacing scs, crb_interval crb_lims
   return carrier.subslot_rbs.used_prbs(crb_lims, symbols);
 }
 
+crb_bitmap cell_slot_resource_grid::used_crbs_for_ue_data(subcarrier_spacing scs,
+                                                          crb_interval       crb_lims,
+                                                          ofdm_symbol_range  symbols) const
+{
+  const carrier_resource_grid& carrier = get_carrier(scs);
+  return carrier.subslot_rbs.used_crbs_for_ue_data(crb_lims, symbols);
+}
+
+prb_bitmap cell_slot_resource_grid::used_prbs_for_ue_data(subcarrier_spacing scs,
+                                                          crb_interval       crb_lims,
+                                                          ofdm_symbol_range  symbols) const
+{
+  const carrier_resource_grid& carrier = get_carrier(scs);
+  return carrier.subslot_rbs.used_prbs_for_ue_data(crb_lims, symbols);
+}
+
 bool cell_slot_resource_grid::all_set(grant_info grant) const
 {
   const auto& carrier = get_carrier(grant.scs);
@@ -347,6 +400,28 @@ crb_bitmap cell_slot_resource_grid::get_prb_notch_mask() const
     return {};
   }
   return carrier_grids.front().subslot_rbs.get_prb_notch_mask();
+}
+
+void cell_slot_resource_grid::set_icic_prb_mask(const crb_bitmap& mask)
+{
+  for (auto& carrier : carrier_grids) {
+    carrier.subslot_rbs.set_icic_prb_mask(mask);
+  }
+}
+
+void cell_slot_resource_grid::clear_icic_prb_mask()
+{
+  for (auto& carrier : carrier_grids) {
+    carrier.subslot_rbs.clear_icic_prb_mask();
+  }
+}
+
+crb_bitmap cell_slot_resource_grid::get_icic_prb_mask() const
+{
+  if (carrier_grids.empty()) {
+    return {};
+  }
+  return carrier_grids.front().subslot_rbs.get_icic_prb_mask();
 }
 
 cell_slot_resource_grid::carrier_resource_grid& cell_slot_resource_grid::get_carrier(subcarrier_spacing scs)
@@ -512,4 +587,48 @@ crb_bitmap cell_resource_allocator::get_dl_prb_notch_mask() const
     return {};
   }
   return slots[0].dl_res_grid.get_prb_notch_mask();
+}
+
+void cell_resource_allocator::set_ul_icic_prb_mask(const crb_bitmap& mask)
+{
+  for (auto& slot : slots) {
+    slot.ul_res_grid.set_icic_prb_mask(mask);
+  }
+}
+
+void cell_resource_allocator::set_dl_icic_prb_mask(const crb_bitmap& mask)
+{
+  for (auto& slot : slots) {
+    slot.dl_res_grid.set_icic_prb_mask(mask);
+  }
+}
+
+void cell_resource_allocator::clear_ul_icic_prb_mask()
+{
+  for (auto& slot : slots) {
+    slot.ul_res_grid.clear_icic_prb_mask();
+  }
+}
+
+void cell_resource_allocator::clear_dl_icic_prb_mask()
+{
+  for (auto& slot : slots) {
+    slot.dl_res_grid.clear_icic_prb_mask();
+  }
+}
+
+crb_bitmap cell_resource_allocator::get_ul_icic_prb_mask() const
+{
+  if (slots.empty()) {
+    return {};
+  }
+  return slots[0].ul_res_grid.get_icic_prb_mask();
+}
+
+crb_bitmap cell_resource_allocator::get_dl_icic_prb_mask() const
+{
+  if (slots.empty()) {
+    return {};
+  }
+  return slots[0].dl_res_grid.get_icic_prb_mask();
 }

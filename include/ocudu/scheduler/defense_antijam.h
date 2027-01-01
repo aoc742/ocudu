@@ -241,6 +241,24 @@ struct antijam_escape_command {
   bool                   force = false;
 };
 
+/// Operator command to update data-plane ICIC PRB avoidance masks (UE PDSCH/PUSCH only; control channels preserved).
+struct icic_prb_mask_command {
+  du_cell_index_t           cell_index = to_du_cell_index(0);
+  std::optional<crb_bitmap> dl_masked_prbs;
+  std::optional<crb_bitmap> ul_masked_prbs;
+  bool                      clear = false;
+};
+
+/// Telemetry snapshot of the data-plane ICIC PRB partitioning state for a cell.
+struct icic_prb_status {
+  du_cell_index_t cell_index = to_du_cell_index(0);
+  uint16_t        nof_dl_prbs = 0;
+  uint16_t        nof_ul_prbs = 0;
+  crb_bitmap      active_dl_icic_mask;
+  crb_bitmap      active_ul_icic_mask;
+  antijam_status  antijam{};
+};
+
 /// Runtime control interface for cell anti-jam notching, status queries, escape-channel retuning, and synchronized hopping.
 class scheduler_antijam_handler : public scheduler_sync_hop_handler
 {
@@ -268,6 +286,15 @@ public:
 
   /// Updates the anti-jam configuration for the target cell.
   virtual void configure_antijam(du_cell_index_t cell_index, const antijam_config& cfg) {}
+
+  /// Applies a data-plane ICIC PRB avoidance mask (UE PDSCH/PUSCH only; preserves SSB, CORESET#0, PRACH, and PUCCH).
+  virtual expected<icic_prb_status, std::string> handle_icic_mask_command(const icic_prb_mask_command& cmd)
+  {
+    return make_unexpected<std::string>("ICIC PRB mask control not supported");
+  }
+
+  /// Returns the latest data-plane ICIC PRB mask status snapshot for the target cell.
+  virtual icic_prb_status get_icic_status(du_cell_index_t cell_index) const { return {}; }
 };
 
 } // namespace ocudu

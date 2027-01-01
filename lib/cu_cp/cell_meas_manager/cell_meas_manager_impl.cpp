@@ -657,9 +657,13 @@ void cell_meas_manager::report_measurement(cu_cp_ue_index_t ue_index, const rrc_
   }
 
   // Store measurement results.
-  store_measurement_results(ue_index, meas_results);
-
   auto& meas_ctxt = ue_meas_context.meas_id_to_meas_context.at(meas_results.meas_id);
+
+  // Record ALL reported neighbor cells (including unknown/foreign co-channel PCIs) for co-located network
+  // deconfliction before any known-neighbor filtering runs.
+  record_observed_neighbors(ue_index, meas_ctxt.nci, meas_results);
+
+  store_measurement_results(ue_index, meas_results);
 
   // The measurement context references the cell configuration by NCI: look it up guarded, so a measurement
   // report racing a configuration change cannot dereference an erased entry.
@@ -964,4 +968,118 @@ void cell_meas_manager::store_measurement_results(cu_cp_ue_index_t ue_index, con
   // Store measurement results in measurement context.
   logger.info("ue={}: Storing positioning measurement", ue_index);
   ue_meas_context.meas_results = pos_info.value();
+}
+
+void cell_meas_manager::record_observed_neighbors(cu_cp_ue_index_t        ue_index,
+                                                  nr_cell_identity        serving_nci,
+                                                  const rrc_meas_results& meas_results)
+{
+  if (!meas_results.meas_result_neigh_cells.has_value()) {
+    return;
+  }
+
+  std::optional<pci_t> serving_pci;
+  ssb_frequency_t      ssb_arfcn = 0;
+  if (auto it = nci_to_serving_cell_meas_config.find(serving_nci); it != nci_to_serving_cell_meas_config.end()) {
+    serving_pci = it->second.pci;
+    if (it->second.ssb_arfcn.has_value()) {
+      ssb_arfcn = it->second.ssb_arfcn->value();
+    }
+  } else if (auto cfg_it = cfg.cells.find(serving_nci); cfg_it != cfg.cells.end()) {
+    serving_pci = cfg_it->second.serving_cell_cfg.pci;
+    if (cfg_it->second.serving_cell_cfg.ssb_arfcn.has_value()) {
+      ssb_arfcn = cfg_it->second.serving_cell_cfg.ssb_arfcn->value();
+    }
+  }
+
+  std::optional<float> serving_rsrp_dbm;
+  if (meas_results.meas_result_serving_mo_list.contains(0)) {
+    if (auto serv_rsrp = get_ssb_rsrp(meas_results.meas_result_serving_mo_list[0].meas_result_serving_cell);
+        serv_rsrp.has_value()) {
+      // TS 38.133 Table 10.1.6.1-1: RSRP index 0..127 -> rsrp_dbm = index - 156.0 dBm.
+      serving_rsrp_dbm = static_cast<float>(*serv_rsrp) - 156.0F;
+    }
+  }
+
+  const auto now = std::chrono::steady_clock::now();
+
+  for (const auto& report : meas_results.meas_result_neigh_cells->meas_result_list_nr) {
+    if (!report.pci.has_value()) {
+      continue;
+    }
+    const pci_t neigh_pci = *report.pci;
+    if (serving_pci.has_value() && neigh_pci == *serving_pci) {
+      continue;
+    }
+    const auto rsrp_idx = get_ssb_rsrp(report);
+    if (!rsrp_idx.has_value()) {
+      continue;
+    }
+    const float neigh_rsrp_dbm = static_cast<float>(*rsrp_idx) - 156.0F;
+
+    bool is_known = false;
+    for (const auto& [cell_nci, cell_cfg] : cfg.cells) {
+      if (cell_cfg.serving_cell_cfg.pci.has_value() && *cell_cfg.serving_cell_cfg.pci == neigh_pci) {
+        is_known = true;
+        break;
+      }
+    }
+
+    const auto key = std::make_pair(ssb_arfcn, neigh_pci);
+    if (observed_neighbors.find(key) == observed_neighbors.end() &&
+        observed_neighbors.size() >= max_observed_neighbors) {
+      auto oldest = std::min_element(
+          observed_neighbors.begin(), observed_neighbors.end(), [](const auto& lhs, const auto& rhs) {
+            return lhs.second.last_seen < rhs.second.last_seen;
+          });
+      if (oldest != observed_neighbors.end()) {
+        observed_neighbors.erase(oldest);
+      }
+    }
+
+    auto& entry             = observed_neighbors[key];
+    entry.pci               = neigh_pci;
+    entry.ssb_arfcn         = ssb_arfcn;
+    entry.rsrp_dbm          = neigh_rsrp_dbm;
+    entry.serving_pci       = serving_pci;
+    entry.serving_rsrp_dbm  = serving_rsrp_dbm;
+    entry.is_known_neighbor = is_known;
+    entry.reporting_ues.insert(ue_index);
+    entry.last_seen = now;
+
+    logger.debug("ue={}: Observed {} neighbor PCI={} ssb_arfcn={} rsrp={:.1f}dBm (serving_rsrp={:.1f}dBm)",
+                 ue_index,
+                 is_known ? "known" : "foreign",
+                 neigh_pci,
+                 ssb_arfcn,
+                 neigh_rsrp_dbm,
+                 serving_rsrp_dbm.value_or(-140.0F));
+  }
+}
+
+std::vector<observed_neighbor_cell_info>
+cell_meas_manager::get_observed_neighbors(std::chrono::milliseconds max_age) const
+{
+  std::vector<observed_neighbor_cell_info> out;
+  const auto                               now = std::chrono::steady_clock::now();
+  for (const auto& [key, entry] : observed_neighbors) {
+    const auto age = std::chrono::duration_cast<std::chrono::milliseconds>(now - entry.last_seen);
+    if (age > max_age) {
+      continue;
+    }
+    observed_neighbor_cell_info info;
+    info.pci                = entry.pci;
+    info.ssb_arfcn          = entry.ssb_arfcn;
+    info.rsrp_dbm           = entry.rsrp_dbm;
+    info.serving_pci        = entry.serving_pci;
+    info.serving_rsrp_dbm   = entry.serving_rsrp_dbm;
+    if (entry.serving_rsrp_dbm.has_value()) {
+      info.estimated_sir_db = *entry.serving_rsrp_dbm - entry.rsrp_dbm;
+    }
+    info.is_known_neighbor  = entry.is_known_neighbor;
+    info.reporting_ue_count = static_cast<uint32_t>(entry.reporting_ues.size());
+    info.age_ms             = static_cast<uint64_t>(std::max<int64_t>(0, age.count()));
+    out.push_back(info);
+  }
+  return out;
 }

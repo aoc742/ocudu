@@ -289,9 +289,9 @@ void inter_slice_scheduler::add_ul_slice_candidates(std::optional<unsigned>&    
   }
 
   const crb_bitmap pusch_used_crbs =
-      pusch_alloc.ul_res_grid.used_crbs(cell_cfg.params.ul_cfg_common.init_ul_bwp.generic_params.scs,
-                                        cell_cfg.params.ul_cfg_common.init_ul_bwp.generic_params.crbs,
-                                        td_res.symbols);
+      pusch_alloc.ul_res_grid.used_crbs_for_ue_data(cell_cfg.params.ul_cfg_common.init_ul_bwp.generic_params.scs,
+                                                    cell_cfg.params.ul_cfg_common.init_ul_bwp.generic_params.crbs,
+                                                    td_res.symbols);
   if (pusch_used_crbs.all()) {
     // No more RBs left to allocated so skip adding slice candidate.
     return;

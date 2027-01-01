@@ -52,6 +52,8 @@ antijam_controller::antijam_controller(const cell_configuration& cell_cfg_, cons
   manual_dl_mask(cell_cfg_.nof_dl_prbs),
   applied_ul_mask(cell_cfg_.nof_ul_prbs),
   applied_dl_mask(cell_cfg_.nof_dl_prbs),
+  applied_ul_icic_mask(cell_cfg_.nof_ul_prbs),
+  applied_dl_icic_mask(cell_cfg_.nof_dl_prbs),
   queued_power_reports(32),
   queued_crc_inds(32)
 {
@@ -59,6 +61,8 @@ antijam_controller::antijam_controller(const cell_configuration& cell_cfg_, cons
   notch_mailbox.mode = active_mode;
   notch_mailbox.ul_mask.resize(cell_cfg.nof_ul_prbs);
   notch_mailbox.dl_mask.resize(cell_cfg.nof_dl_prbs);
+  icic_mailbox.dl_mask.resize(cell_cfg.nof_dl_prbs);
+  icic_mailbox.ul_mask.resize(cell_cfg.nof_ul_prbs);
   publish_status(applied_ul_mask, applied_dl_mask, false, 0U, false, 0U, std::nullopt);
 }
 
@@ -67,7 +71,8 @@ void antijam_controller::reconfigure(const antijam_config& cfg_)
   cfg             = cfg_;
   cfg.monitor     = bind_monitor_prbs(cfg_.monitor, cell_cfg.nof_ul_prbs);
   active_mode     = cfg.mode;
-  masks_initialized = false;
+  masks_initialized      = false;
+  icic_masks_initialized = false;
   monitor.reconfigure(cfg.monitor);
   {
     std::lock_guard<std::mutex> lock(escape_mutex);
@@ -148,6 +153,94 @@ void antijam_controller::handle_notch_command(const antijam_notch_command& cmd)
               eff_ul.count(),
               eff_dl.count(),
               common_jammed);
+}
+
+expected<icic_prb_status, std::string> antijam_controller::handle_icic_mask_command(const icic_prb_mask_command& cmd)
+{
+  std::lock_guard<std::mutex> lock(icic_cmd_mutex);
+
+  crb_bitmap next_dl = icic_mailbox.dl_mask;
+  crb_bitmap next_ul = icic_mailbox.ul_mask;
+  if (next_dl.size() != cell_cfg.nof_dl_prbs) {
+    next_dl.resize(cell_cfg.nof_dl_prbs);
+  }
+  if (next_ul.size() != cell_cfg.nof_ul_prbs) {
+    next_ul.resize(cell_cfg.nof_ul_prbs);
+  }
+
+  if (cmd.clear) {
+    next_dl.reset();
+    next_ul.reset();
+  } else {
+    if (cmd.dl_masked_prbs.has_value()) {
+      next_dl = clamp_mask(*cmd.dl_masked_prbs, cell_cfg.nof_dl_prbs);
+    }
+    if (cmd.ul_masked_prbs.has_value()) {
+      next_ul = clamp_mask(*cmd.ul_masked_prbs, cell_cfg.nof_ul_prbs);
+    }
+  }
+
+  if (cell_cfg.nof_dl_prbs > 0U and next_dl.count() >= cell_cfg.nof_dl_prbs) {
+    return make_unexpected<std::string>(
+        fmt::format("ICIC DL mask cannot mask all {} cell PRBs (at least 1 PRB must remain usable)",
+                    cell_cfg.nof_dl_prbs));
+  }
+  if (cell_cfg.nof_ul_prbs > 0U and next_ul.count() >= cell_cfg.nof_ul_prbs) {
+    return make_unexpected<std::string>(
+        fmt::format("ICIC UL mask cannot mask all {} cell PRBs (at least 1 PRB must remain usable)",
+                    cell_cfg.nof_ul_prbs));
+  }
+
+  const uint64_t seq = icic_mailbox_seq.load(std::memory_order_relaxed);
+  icic_mailbox_seq.store(seq + 1ULL, std::memory_order_relaxed);
+  std::atomic_thread_fence(std::memory_order_release);
+
+  icic_mailbox.dl_mask = next_dl;
+  icic_mailbox.ul_mask = next_ul;
+
+  icic_mailbox_seq.store(seq + 2ULL, std::memory_order_release);
+  pending_icic_version.fetch_add(1ULL, std::memory_order_release);
+
+  logger.info("cell={}: Queued data-plane ICIC PRB mask (dl_masked={}/{}, ul_masked={}/{}, clear={})",
+              cell_cfg.cell_index,
+              next_dl.count(),
+              cell_cfg.nof_dl_prbs,
+              next_ul.count(),
+              cell_cfg.nof_ul_prbs,
+              cmd.clear);
+
+  icic_prb_status st;
+  st.cell_index          = cell_cfg.cell_index;
+  st.nof_dl_prbs         = static_cast<uint16_t>(cell_cfg.nof_dl_prbs);
+  st.nof_ul_prbs         = static_cast<uint16_t>(cell_cfg.nof_ul_prbs);
+  st.active_dl_icic_mask = next_dl;
+  st.active_ul_icic_mask = next_ul;
+  st.antijam             = get_status();
+  return st;
+}
+
+icic_prb_status antijam_controller::get_icic_status() const
+{
+  pending_icic_state copied;
+  for (;;) {
+    const uint64_t seq_before = icic_mailbox_seq.load(std::memory_order_acquire);
+    if ((seq_before & 1ULL) != 0ULL) {
+      continue;
+    }
+    copied = icic_mailbox;
+    std::atomic_thread_fence(std::memory_order_acquire);
+    if (seq_before == icic_mailbox_seq.load(std::memory_order_relaxed)) {
+      break;
+    }
+  }
+  icic_prb_status st;
+  st.cell_index          = cell_cfg.cell_index;
+  st.nof_dl_prbs         = static_cast<uint16_t>(cell_cfg.nof_dl_prbs);
+  st.nof_ul_prbs         = static_cast<uint16_t>(cell_cfg.nof_ul_prbs);
+  st.active_dl_icic_mask = copied.dl_mask;
+  st.active_ul_icic_mask = copied.ul_mask;
+  st.antijam             = get_status();
+  return st;
 }
 
 void antijam_controller::enqueue_ul_prb_power(slot_point sl_rx, span<const float> prb_power_dbm)
@@ -231,6 +324,33 @@ void antijam_controller::run_slot(slot_point               sl_tx,
     applied_dl_mask = eff_dl;
   }
   masks_initialized = true;
+
+  // Consume any data-plane ICIC PRB mask queued from the control plane without blocking the RT thread.
+  const uint64_t latest_icic_ver = pending_icic_version.load(std::memory_order_acquire);
+  if (not icic_masks_initialized or latest_icic_ver != applied_icic_version) {
+    pending_icic_state copied_icic;
+    for (;;) {
+      const uint64_t seq_before = icic_mailbox_seq.load(std::memory_order_acquire);
+      if ((seq_before & 1ULL) != 0ULL) {
+        continue;
+      }
+      copied_icic = icic_mailbox;
+      std::atomic_thread_fence(std::memory_order_acquire);
+      if (seq_before == icic_mailbox_seq.load(std::memory_order_relaxed)) {
+        break;
+      }
+    }
+    if (not icic_masks_initialized or copied_icic.dl_mask != applied_dl_icic_mask) {
+      res_grid.set_dl_icic_prb_mask(copied_icic.dl_mask);
+      applied_dl_icic_mask = copied_icic.dl_mask;
+    }
+    if (not icic_masks_initialized or copied_icic.ul_mask != applied_ul_icic_mask) {
+      res_grid.set_ul_icic_prb_mask(copied_icic.ul_mask);
+      applied_ul_icic_mask = copied_icic.ul_mask;
+    }
+    applied_icic_version   = latest_icic_ver;
+    icic_masks_initialized = true;
+  }
 
   // Propagate EW-adaptive link adaptation overrides to all UEs in the cell when state or membership changes.
   const jammer_state cur_state   = monitor.state();
@@ -346,7 +466,8 @@ void antijam_controller::stop()
   }
   monitor.reset();
   sync_hop_ctrl.stop();
-  masks_initialized = false;
+  masks_initialized      = false;
+  icic_masks_initialized = false;
   la_active         = false;
   last_la_state     = jammer_state::clean;
   last_la_ue_count  = 0U;

@@ -722,3 +722,46 @@ expected<nlohmann::json, std::string> trigger_conditional_handover_remote_comman
   }
   return {};
 }
+
+expected<nlohmann::json, std::string> mobility_observed_neighbors_remote_command::execute(const nlohmann::json& json)
+{
+  if (not json.is_null() and not json.is_object()) {
+    return make_unexpected("Command payload must be a JSON object or empty");
+  }
+
+  std::chrono::milliseconds max_age{30000};
+  if (json.is_object()) {
+    std::optional<uint64_t> max_age_ms;
+    if (auto res = parse_optional_unsigned(json, "max_age_ms", max_age_ms); not res.has_value()) {
+      return make_unexpected(res.error());
+    }
+    if (max_age_ms.has_value()) {
+      if (max_age_ms.value() == 0U || max_age_ms.value() > 3600000U) {
+        return make_unexpected("'max_age_ms' must be in range [1, 3600000]");
+      }
+      max_age = std::chrono::milliseconds{max_age_ms.value()};
+    }
+  }
+
+  const auto     neighbors = cu_cp.get_mobility_config_handler().get_observed_neighbors(max_age);
+  nlohmann::json arr       = nlohmann::json::array();
+  for (const auto& n : neighbors) {
+    nlohmann::json item;
+    item["pci"]                = n.pci;
+    item["ssb_arfcn"]          = n.ssb_arfcn;
+    item["rsrp_dbm"]           = n.rsrp_dbm;
+    item["serving_pci"]        = n.serving_pci.has_value() ? nlohmann::json(*n.serving_pci) : nlohmann::json(nullptr);
+    item["serving_rsrp_dbm"] =
+        n.serving_rsrp_dbm.has_value() ? nlohmann::json(*n.serving_rsrp_dbm) : nlohmann::json(nullptr);
+    item["estimated_sir_db"] =
+        n.estimated_sir_db.has_value() ? nlohmann::json(*n.estimated_sir_db) : nlohmann::json(nullptr);
+    item["is_known_neighbor"]  = n.is_known_neighbor;
+    item["reporting_ue_count"] = n.reporting_ue_count;
+    item["age_ms"]             = n.age_ms;
+    arr.push_back(std::move(item));
+  }
+
+  nlohmann::json resp;
+  resp["observed_neighbors"] = std::move(arr);
+  return resp;
+}

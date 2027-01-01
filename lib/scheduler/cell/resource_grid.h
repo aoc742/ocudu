@@ -131,6 +131,12 @@ public:
   /// \return an PRB bitmap of the BWP with bits set to one for unavailable PRBs.
   prb_bitmap used_prbs(crb_interval bwp_crb_lims, ofdm_symbol_range symbols) const;
 
+  /// Calculates unavailable CRBs for dedicated UE data grants (includes data-plane ICIC PRB mask).
+  crb_bitmap used_crbs_for_ue_data(crb_interval bwp_crb_lims, ofdm_symbol_range symbols) const;
+
+  /// Calculates unavailable PRBs for dedicated UE data grants (includes data-plane ICIC PRB mask).
+  prb_bitmap used_prbs_for_ue_data(crb_interval bwp_crb_lims, ofdm_symbol_range symbols) const;
+
   /// Checks whether the provided symbol x CRB range in the carrier resource grid is set.
   /// \param symbols OFDM symbol interval of the allocation. Interval must fall within [0, 14).
   /// \param crbs CRB interval, where CRB=0 corresponds to the CRB closest to pointA.
@@ -146,9 +152,19 @@ public:
   /// Returns the active persistent anti-jam PRB notch mask in CRB coordinates.
   const crb_bitmap& get_prb_notch_mask() const { return prb_notch_mask; }
 
+  /// Sets the persistent data-plane ICIC PRB avoidance mask in CRB coordinates (applies to UE PDSCH/PUSCH only).
+  void set_icic_prb_mask(const crb_bitmap& mask);
+
+  /// Clears the persistent data-plane ICIC PRB avoidance mask.
+  void clear_icic_prb_mask();
+
+  /// Returns the active persistent data-plane ICIC PRB avoidance mask in CRB coordinates.
+  const crb_bitmap& get_icic_prb_mask() const { return icic_prb_mask; }
+
   bool operator==(const carrier_subslot_resource_grid& other) const
   {
-    return carrier_cfg == other.carrier_cfg and slot_rbs == other.slot_rbs and prb_notch_mask == other.prb_notch_mask;
+    return carrier_cfg == other.carrier_cfg and slot_rbs == other.slot_rbs and prb_notch_mask == other.prb_notch_mask and
+           icic_prb_mask == other.icic_prb_mask;
   }
   bool operator!=(const carrier_subslot_resource_grid& other) const { return not(*this == other); }
 
@@ -166,6 +182,10 @@ private:
 
   /// Persistent anti-jam PRB notch mask in CRB coordinates, preserved across clear() calls.
   crb_bitmap prb_notch_mask;
+
+  /// Persistent data-plane ICIC PRB avoidance mask in CRB coordinates (applies to UE PDSCH/PUSCH only, preserving
+  /// SSB, CORESET#0, PDCCH, SIB1, PRACH, and PUCCH).
+  crb_bitmap icic_prb_mask;
 };
 
 /// \brief Manages the allocation of RBs in the resource grid of a given service cell for a given slot. This class
@@ -246,6 +266,12 @@ public:
   /// \return a PRB bitmap of the BWP with bits set to one for unavailable PRBs.
   prb_bitmap used_prbs(subcarrier_spacing scs, crb_interval crb_lims, ofdm_symbol_range symbols) const;
 
+  /// Calculates unavailable CRBs for dedicated UE data grants (includes data-plane ICIC PRB mask).
+  crb_bitmap used_crbs_for_ue_data(subcarrier_spacing scs, crb_interval crb_lims, ofdm_symbol_range symbols) const;
+
+  /// Calculates unavailable PRBs for dedicated UE data grants (includes data-plane ICIC PRB mask).
+  prb_bitmap used_prbs_for_ue_data(subcarrier_spacing scs, crb_interval crb_lims, ofdm_symbol_range symbols) const;
+
   /// Checks whether all the provided symbol x RB range in the cell resource grid are set.
   /// \param grant contains the symbol x RB range to be tested.
   /// \return true if all symbols x RBs of grant are currently set in the resource grid.
@@ -266,6 +292,15 @@ public:
 
   /// Returns the persistent anti-jam PRB notch mask of the primary carrier in this slot grid.
   crb_bitmap get_prb_notch_mask() const;
+
+  /// Sets the persistent data-plane ICIC PRB avoidance mask across all active carriers in this slot grid.
+  void set_icic_prb_mask(const crb_bitmap& mask);
+
+  /// Clears the persistent data-plane ICIC PRB avoidance mask across all active carriers in this slot grid.
+  void clear_icic_prb_mask();
+
+  /// Returns the persistent data-plane ICIC PRB avoidance mask of the primary carrier in this slot grid.
+  crb_bitmap get_icic_prb_mask() const;
 
   const carrier_subslot_resource_grid& get_carrier_res_grid(subcarrier_spacing scs) const
   {
@@ -438,6 +473,24 @@ struct cell_resource_allocator {
 
   /// Returns the active DL anti-jam PRB notch mask.
   crb_bitmap get_dl_prb_notch_mask() const;
+
+  /// Applies a persistent UL data-plane ICIC PRB avoidance mask to every slot in the ring (PUSCH only).
+  void set_ul_icic_prb_mask(const crb_bitmap& mask);
+
+  /// Applies a persistent DL data-plane ICIC PRB avoidance mask to every slot in the ring (PDSCH only).
+  void set_dl_icic_prb_mask(const crb_bitmap& mask);
+
+  /// Clears the persistent UL data-plane ICIC PRB avoidance mask across the ring.
+  void clear_ul_icic_prb_mask();
+
+  /// Clears the persistent DL data-plane ICIC PRB avoidance mask across the ring.
+  void clear_dl_icic_prb_mask();
+
+  /// Returns the active UL data-plane ICIC PRB avoidance mask.
+  crb_bitmap get_ul_icic_prb_mask() const;
+
+  /// Returns the active DL data-plane ICIC PRB avoidance mask.
+  crb_bitmap get_dl_icic_prb_mask() const;
 
 private:
   /// Ensure we are not overflowing the ring.

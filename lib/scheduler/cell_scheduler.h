@@ -89,6 +89,10 @@ public:
 
   antijam_status get_antijam_status() const;
 
+  expected<icic_prb_status, std::string> handle_icic_mask_command(const icic_prb_mask_command& cmd);
+
+  icic_prb_status get_icic_status() const;
+
   expected<escape_channel_entry, std::string> trigger_antijam_escape(const antijam_escape_command& cmd);
 
   expected<sync_hop_status, std::string> schedule_sync_hop(const sync_hop_request& req);

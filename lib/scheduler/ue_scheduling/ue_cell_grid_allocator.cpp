@@ -801,7 +801,7 @@ vrb_bitmap ue_cell_grid_allocator::bundle_used_vrbs(const vrb_bitmap&           
   for (const uint8_t offset : reps.tx_offsets) {
     // An occasion spans the same symbols and CRB limits as the base grant, so the two bitmaps line up VRB by VRB.
     used |= cell_alloc[final_k2 + offset]
-                .ul_res_grid.used_prbs(scs, ss_info.ul_crb_lims, td_res.symbols)
+                .ul_res_grid.used_prbs_for_ue_data(scs, ss_info.ul_crb_lims, td_res.symbols)
                 .convert_to<vrb_bitmap>();
   }
   return used;
