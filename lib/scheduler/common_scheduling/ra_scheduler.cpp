@@ -1307,14 +1307,21 @@ auto ra_scheduler::schedule_rar(std::vector<pending_rar_alloc>::iterator rar_it,
       continue;
     }
 
-    // >> Check CRBs available in PUSCH for Msg3.
+    // >> Check CRBs available in PUSCH for Msg3. Prefer unnotched PRBs first, but fall back past anti-jam notches
+    // if wideband notching leaves no contiguous Msg3 block so UE initial access / RLF re-attachment is never starved.
     const unsigned nof_rbs_per_msg3 = msg3_data[pusch_idx].pusch.rbs.type1().length();
     unsigned       nof_msg3_rbs     = nof_rbs_per_msg3 * pusch_res_max_grants;
     crb_bitmap     used_ul_crbs     = msg3_alloc.ul_res_grid.used_crbs(ul_bwp_cfg, pusch_list[pusch_idx].symbols);
     // Mark the CRBs used by PUCCH as occupied.
     used_ul_crbs |= pucch_crbs;
-    crb_interval   msg3_crbs              = rb_helper::find_empty_interval_of_length(used_ul_crbs, nof_msg3_rbs);
-    const unsigned max_allocs_on_free_rbs = msg3_crbs.length() / nof_rbs_per_msg3;
+    crb_interval msg3_crbs              = rb_helper::find_empty_interval_of_length(used_ul_crbs, nof_msg3_rbs);
+    unsigned     max_allocs_on_free_rbs = msg3_crbs.length() / nof_rbs_per_msg3;
+    if (max_allocs_on_free_rbs == 0 and msg3_alloc.ul_res_grid.get_prb_notch_mask(ul_bwp_cfg.scs).any()) {
+      used_ul_crbs = msg3_alloc.ul_res_grid.used_crbs_ignoring_notch(ul_bwp_cfg, pusch_list[pusch_idx].symbols);
+      used_ul_crbs |= pucch_crbs;
+      msg3_crbs              = rb_helper::find_empty_interval_of_length(used_ul_crbs, nof_msg3_rbs);
+      max_allocs_on_free_rbs = msg3_crbs.length() / nof_rbs_per_msg3;
+    }
     if (max_allocs_on_free_rbs == 0) {
       continue;
     }
@@ -1660,7 +1667,7 @@ void ra_scheduler::schedule_msg3_retx(cell_resource_allocator& res_alloc, ra_ue_
     grant.scs     = bwp_ul_cmn.scs;
     grant.symbols = pusch_td_cfg.symbols;
     grant.crbs    = msg3_vrb_to_crb(cell_cfg, msg3_vrbs);
-    if (pusch_alloc.ul_res_grid.collides(grant)) {
+    if (pusch_alloc.ul_res_grid.collides_ignoring_notch(grant)) {
       // Find available symbol x RB resources.
       log_failed_msg3_retx(
           logger, cell_cfg.params.pci, msg3_ctx.preamble.tc_rnti, pusch_alloc.slot, "Not enough available RBs");
@@ -1904,9 +1911,17 @@ void ra_scheduler::schedule_pending_msgbs(cell_resource_allocator& res_alloc, sl
       crb_bitmap     used_ul_crbs =
           msg3_alloc.ul_res_grid.used_crbs(init_ul_bwp.generic_params, pusch_td_list[pusch_idx].symbols);
       used_ul_crbs |= pucch_crbs;
-      const crb_interval msg3_crbs =
+      crb_interval msg3_crbs =
           rb_helper::find_empty_interval_of_length(used_ul_crbs, nof_rbs_per_msg3 * pusch_res_max_allocs);
-      const unsigned max_allocs_on_free_rbs = msg3_crbs.length() / nof_rbs_per_msg3;
+      unsigned max_allocs_on_free_rbs = msg3_crbs.length() / nof_rbs_per_msg3;
+      if (max_allocs_on_free_rbs == 0 and
+          msg3_alloc.ul_res_grid.get_prb_notch_mask(init_ul_bwp.generic_params.scs).any()) {
+        used_ul_crbs = msg3_alloc.ul_res_grid.used_crbs_ignoring_notch(init_ul_bwp.generic_params,
+                                                                       pusch_td_list[pusch_idx].symbols);
+        used_ul_crbs |= pucch_crbs;
+        msg3_crbs = rb_helper::find_empty_interval_of_length(used_ul_crbs, nof_rbs_per_msg3 * pusch_res_max_allocs);
+        max_allocs_on_free_rbs = msg3_crbs.length() / nof_rbs_per_msg3;
+      }
       if (max_allocs_on_free_rbs == 0) {
         continue;
       }

@@ -110,6 +110,16 @@ bool carrier_subslot_resource_grid::collides(ofdm_symbol_range                  
     return true;
   }
 
+  return collides_ignoring_notch(symbols, crbs, ignore_rg);
+}
+
+bool carrier_subslot_resource_grid::collides_ignoring_notch(ofdm_symbol_range                    symbols,
+                                                            crb_interval                         crbs,
+                                                            const carrier_subslot_resource_grid* ignore_rg) const
+{
+  ocudu_sanity_check(rb_dims().contains(crbs), "CRB interval out-of-bounds");
+  ocudu_sanity_check(symbols.stop() <= NOF_OFDM_SYM_PER_SLOT_NORMAL_CP, "OFDM symbols out-of-bounds");
+
   // carrier bitmap RB bit=0 corresponds to CRB=carrier offset. Thus, we need to shift the CRB interval.
   crbs.displace_by(-static_cast<int>(offset()));
   for (unsigned sym = symbols.start(), sym_stop = symbols.stop(); sym != sym_stop; ++sym) {
@@ -159,13 +169,20 @@ bool carrier_subslot_resource_grid::collides(ofdm_symbol_range symbols, span<con
 
 crb_bitmap carrier_subslot_resource_grid::used_crbs(crb_interval bwp_crb_lims, ofdm_symbol_range symbols) const
 {
+  crb_bitmap crb_bits = used_crbs_ignoring_notch(bwp_crb_lims, symbols);
+  if (prb_notch_mask.any()) {
+    crb_bits |= prb_notch_mask.slice(offset(), offset() + nof_rbs());
+  }
+  return crb_bits;
+}
+
+crb_bitmap carrier_subslot_resource_grid::used_crbs_ignoring_notch(crb_interval      bwp_crb_lims,
+                                                                   ofdm_symbol_range symbols) const
+{
   ocudu_sanity_check(not symbols.empty(), "used_crbs called on an empty OFDM symbol range");
   ocudu_sanity_check(symbols.stop() <= NOF_OFDM_SYM_PER_SLOT_NORMAL_CP, "OFDM symbols out-of-bounds");
   slot_rb_bitmap slot_rbs_selected_symbols = slot_rbs.slice(symbols.start() * nof_rbs(), symbols.stop() * nof_rbs());
   auto crb_bits = fold_and_accumulate<MAX_NOF_PRBS>(slot_rbs_selected_symbols, nof_rbs()).convert_to<crb_bitmap>();
-  if (prb_notch_mask.any()) {
-    crb_bits |= prb_notch_mask.slice(offset(), offset() + nof_rbs());
-  }
   crb_bits.fill(0, bwp_crb_lims.start());
   crb_bits.fill(bwp_crb_lims.stop(), crb_bits.size());
   return crb_bits;
@@ -271,6 +288,17 @@ bool cell_slot_resource_grid::collides(grant_info grant, const cell_slot_resourc
   return carrier.subslot_rbs.collides(grant.symbols, grant.crbs, &ignore_carrier.subslot_rbs);
 }
 
+bool cell_slot_resource_grid::collides_ignoring_notch(grant_info grant, const cell_slot_resource_grid* ignore_rg) const
+{
+  const carrier_resource_grid& carrier = get_carrier(grant.scs);
+  if (ignore_rg == nullptr) {
+    return carrier.subslot_rbs.collides_ignoring_notch(grant.symbols, grant.crbs);
+  }
+
+  const carrier_resource_grid& ignore_carrier = ignore_rg->get_carrier(grant.scs);
+  return carrier.subslot_rbs.collides_ignoring_notch(grant.symbols, grant.crbs, &ignore_carrier.subslot_rbs);
+}
+
 bool cell_slot_resource_grid::collides(subcarrier_spacing scs, ofdm_symbol_range ofdm_symbols, crb_interval crbs) const
 {
   const carrier_resource_grid& carrier = get_carrier(scs);
@@ -291,11 +319,26 @@ crb_bitmap cell_slot_resource_grid::used_crbs(const bwp_configuration& bwp_cfg, 
   return carrier.subslot_rbs.used_crbs(bwp_cfg.crbs, symbols);
 }
 
+crb_bitmap cell_slot_resource_grid::used_crbs_ignoring_notch(const bwp_configuration& bwp_cfg,
+                                                             ofdm_symbol_range        symbols) const
+{
+  const carrier_resource_grid& carrier = get_carrier(bwp_cfg.scs);
+  return carrier.subslot_rbs.used_crbs_ignoring_notch(bwp_cfg.crbs, symbols);
+}
+
 crb_bitmap
 cell_slot_resource_grid::used_crbs(subcarrier_spacing scs, crb_interval crb_lims, ofdm_symbol_range symbols) const
 {
   const carrier_resource_grid& carrier = get_carrier(scs);
   return carrier.subslot_rbs.used_crbs(crb_lims, symbols);
+}
+
+crb_bitmap cell_slot_resource_grid::used_crbs_ignoring_notch(subcarrier_spacing scs,
+                                                             crb_interval       crb_lims,
+                                                             ofdm_symbol_range  symbols) const
+{
+  const carrier_resource_grid& carrier = get_carrier(scs);
+  return carrier.subslot_rbs.used_crbs_ignoring_notch(crb_lims, symbols);
 }
 
 prb_bitmap

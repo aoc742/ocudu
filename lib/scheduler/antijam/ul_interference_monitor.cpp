@@ -33,7 +33,8 @@ ul_interference_monitor::ul_interference_monitor(const ul_interference_monitor_c
   cell_index(cell_index_),
   cfg(sanitize_config(cfg_)),
   logger(ocudulog::fetch_basic_logger("SCHED")),
-  jammed_mask(cfg.nof_prbs)
+  jammed_mask(cfg.nof_prbs),
+  power_jammed_mask(cfg.nof_prbs)
 {
   reset();
 }
@@ -42,6 +43,7 @@ void ul_interference_monitor::reconfigure(const ul_interference_monitor_config& 
 {
   cfg = sanitize_config(cfg_);
   jammed_mask.resize(cfg.nof_prbs);
+  power_jammed_mask.resize(cfg.nof_prbs);
   reset();
 }
 
@@ -52,7 +54,9 @@ void ul_interference_monitor::reset()
   jam_streak.fill(0U);
   clear_streak.fill(0U);
   crc_fail_streak.fill(0U);
+  crc_notch_ttl_slots.fill(0U);
   jammed_mask.reset();
+  power_jammed_mask.reset();
   current_state             = jammer_state::clean;
   current_jammed_ratio      = 0.0F;
   current_mean_baseline_dbm = cfg.initial_noise_floor_dbm;
@@ -85,6 +89,8 @@ void ul_interference_monitor::observe_prb_power(slot_point sl_rx, span<const flo
         }
         if (jam_streak[prb] >= cfg.detect_slots) {
           jammed_mask.set(prb);
+          power_jammed_mask.set(prb);
+          crc_notch_ttl_slots[prb] = 0U;
           ++jam_event_count;
         }
       } else {
@@ -98,13 +104,18 @@ void ul_interference_monitor::observe_prb_power(slot_point sl_rx, span<const flo
         }
         if (clear_streak[prb] >= cfg.clear_slots) {
           jammed_mask.reset(prb);
-          jam_streak[prb]      = 0U;
-          clear_streak[prb]    = 0U;
-          crc_fail_streak[prb] = 0U;
+          power_jammed_mask.reset(prb);
+          crc_notch_ttl_slots[prb] = 0U;
+          jam_streak[prb]          = 0U;
+          clear_streak[prb]        = 0U;
+          crc_fail_streak[prb]     = 0U;
           baseline_noise_dbm[prb] += cfg.ema_alpha * (power_dbm - baseline_noise_dbm[prb]);
         }
       } else {
         clear_streak[prb] = 0U;
+        // Live RF power confirms interference remains above the clearance threshold, so defer to power hysteresis.
+        power_jammed_mask.set(prb);
+        crc_notch_ttl_slots[prb] = 0U;
       }
     }
   }
@@ -139,8 +150,10 @@ void ul_interference_monitor::observe_pusch_crc(slot_point           sl_rx,
         }
         if (clear_streak[prb] >= cfg.clear_slots) {
           jammed_mask.reset(prb);
-          jam_streak[prb]   = 0U;
-          clear_streak[prb] = 0U;
+          power_jammed_mask.reset(prb);
+          crc_notch_ttl_slots[prb] = 0U;
+          jam_streak[prb]          = 0U;
+          clear_streak[prb]        = 0U;
         }
       }
     } else {
@@ -150,14 +163,44 @@ void ul_interference_monitor::observe_pusch_crc(slot_point           sl_rx,
       }
       if (not jammed_mask.test(prb) and crc_fail_streak[prb] >= burst_threshold) {
         jammed_mask.set(prb);
-        jam_streak[prb]     = static_cast<uint16_t>(cfg.detect_slots);
-        last_power_dbm[prb] = baseline_noise_dbm[prb] + cfg.crc_fail_penalty_db;
+        crc_notch_ttl_slots[prb] = cfg.crc_notch_hold_slots;
+        jam_streak[prb]          = static_cast<uint16_t>(cfg.detect_slots);
+        last_power_dbm[prb]      = baseline_noise_dbm[prb] + cfg.crc_fail_penalty_db;
         ++jam_event_count;
+      } else if (jammed_mask.test(prb) and not power_jammed_mask.test(prb)) {
+        crc_notch_ttl_slots[prb] = cfg.crc_notch_hold_slots;
       }
     }
   }
 
   update_classification_and_snapshot(sl_rx);
+}
+
+void ul_interference_monitor::on_slot(slot_point sl_tx)
+{
+  if (cfg.crc_notch_hold_slots == 0U or jammed_mask.none()) {
+    return;
+  }
+
+  bool released_any = false;
+  for (unsigned prb = 0U; prb != cfg.nof_prbs; ++prb) {
+    if (not jammed_mask.test(prb) or power_jammed_mask.test(prb) or crc_notch_ttl_slots[prb] == 0U) {
+      continue;
+    }
+    --crc_notch_ttl_slots[prb];
+    if (crc_notch_ttl_slots[prb] == 0U) {
+      jammed_mask.reset(prb);
+      jam_streak[prb]      = 0U;
+      clear_streak[prb]    = 0U;
+      crc_fail_streak[prb] = 0U;
+      last_power_dbm[prb]  = baseline_noise_dbm[prb];
+      released_any         = true;
+    }
+  }
+
+  if (released_any) {
+    update_classification_and_snapshot(sl_tx);
+  }
 }
 
 float ul_interference_monitor::prb_baseline_noise_dbm(unsigned prb) const

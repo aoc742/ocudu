@@ -5,6 +5,7 @@
 
 #include "antijam_controller.h"
 #include "ocudu/ran/ssb/ssb_mapping.h"
+#include "ocudu/scheduler/config/pucch_guardbands.h"
 #include <algorithm>
 #include <type_traits>
 
@@ -42,6 +43,7 @@ antijam_controller::antijam_controller(const cell_configuration& cell_cfg_, cons
   logger(ocudulog::fetch_basic_logger("SCHED")),
   cfg(cfg_),
   protected_common_mask(compute_protected_common_mask(cell_cfg_)),
+  protected_ul_common_mask(compute_protected_ul_common_mask(cell_cfg_)),
   monitor(bind_monitor_prbs(cfg_.monitor, cell_cfg_.nof_ul_prbs), cell_cfg_.cell_index),
   escape_ctrl(cfg_.escape, cell_cfg_.cell_index),
   sync_hop_ctrl(sync_hop_config{.initial_dl_arfcn = cell_cfg_.params.dl_carrier.arfcn_f_ref,
@@ -118,15 +120,19 @@ void antijam_controller::handle_notch_command(const antijam_notch_command& cmd)
   crb_bitmap eff_dl(cell_cfg.nof_dl_prbs);
   bool       common_jammed = false;
   if (cmd.mode == antijam_mode::manual) {
-    eff_ul        = clamped_ul;
-    common_jammed = bitmaps_overlap(clamped_dl, protected_common_mask);
-    eff_dl        = cfg.protect_common_resources ? subtract_bitmap(clamped_dl, protected_common_mask) : clamped_dl;
+    const bool ul_common_jammed = bitmaps_overlap(clamped_ul, protected_ul_common_mask);
+    const bool dl_common_jammed = bitmaps_overlap(clamped_dl, protected_common_mask);
+    common_jammed               = dl_common_jammed or ul_common_jammed;
+    eff_ul = cfg.protect_common_resources ? subtract_bitmap(clamped_ul, protected_ul_common_mask) : clamped_ul;
+    eff_dl = cfg.protect_common_resources ? subtract_bitmap(clamped_dl, protected_common_mask) : clamped_dl;
   } else if (cmd.mode == antijam_mode::auto_detect) {
-    const auto mon_snap = monitor.get_snapshot();
-    eff_ul              = clamp_mask(mon_snap.jammed_mask, cell_cfg.nof_ul_prbs);
+    const auto       mon_snap = monitor.get_snapshot();
+    const crb_bitmap raw_ul   = clamp_mask(mon_snap.jammed_mask, cell_cfg.nof_ul_prbs);
+    common_jammed             = bitmaps_overlap(raw_ul, protected_ul_common_mask);
+    eff_ul = cfg.protect_common_resources ? subtract_bitmap(raw_ul, protected_ul_common_mask) : raw_ul;
     if (cfg.mirror_ul_notch_to_dl) {
       const crb_bitmap raw_dl = clamp_mask(mon_snap.jammed_mask, cell_cfg.nof_dl_prbs);
-      common_jammed           = bitmaps_overlap(raw_dl, protected_common_mask);
+      common_jammed           = common_jammed or bitmaps_overlap(raw_dl, protected_common_mask);
       eff_dl                  = cfg.protect_common_resources ? subtract_bitmap(raw_dl, protected_common_mask) : raw_dl;
     }
   }
@@ -136,6 +142,10 @@ void antijam_controller::handle_notch_command(const antijam_notch_command& cmd)
   cur.active_ul_notch_mask   = eff_ul;
   cur.active_dl_notch_mask   = eff_dl;
   cur.common_resource_jammed = common_jammed;
+  if (cmd.mode == antijam_mode::disabled) {
+    cur.state            = jammer_state::clean;
+    cur.jammed_prb_ratio = 0.0F;
+  }
   const uint64_t sseq        = status_seq.load(std::memory_order_relaxed);
   status_seq.store(sseq + 1ULL, std::memory_order_relaxed);
   std::atomic_thread_fence(std::memory_order_release);
@@ -182,10 +192,7 @@ void antijam_controller::run_slot(slot_point               sl_tx,
                                   cell_resource_allocator& res_grid,
                                   ue_cell_repository&      ue_cell_db)
 {
-  // Drain lock-free observation queues on the slot thread before updating notch masks.
-  drain_queued_observations(res_grid);
-
-  // Consume any operator notch command queued from the control plane without blocking.
+  // Consume any operator notch command queued from the control plane without blocking before draining observations.
   const uint64_t latest_ver = pending_notch_version.load(std::memory_order_acquire);
   if (latest_ver != applied_notch_version) {
     pending_notch_state copied;
@@ -200,11 +207,27 @@ void antijam_controller::run_slot(slot_point               sl_tx,
         break;
       }
     }
-    active_mode           = copied.mode;
-    manual_ul_mask        = copied.ul_mask;
-    manual_dl_mask        = copied.dl_mask;
-    applied_notch_version = latest_ver;
+    const antijam_mode prev_mode = active_mode;
+    active_mode                  = copied.mode;
+    manual_ul_mask               = copied.ul_mask;
+    manual_dl_mask               = copied.dl_mask;
+    applied_notch_version        = latest_ver;
+    if (active_mode == antijam_mode::disabled and prev_mode != antijam_mode::disabled) {
+      monitor.reset();
+    }
   }
+
+  const bool antijam_active = active_mode != antijam_mode::disabled;
+
+  // Advance slot-based CRC-notch holdover recovery timers before ingesting new observations so newly notched PRBs
+  // receive a full crc_notch_hold_slots holdover window (including crc_notch_hold_slots == 1).
+  if (antijam_active) {
+    monitor.on_slot(sl_tx);
+  }
+
+  // Always drain lock-free observation queues so they never fill up, but only feed the interference monitor when
+  // anti-jamming is active.
+  drain_queued_observations(res_grid, antijam_active);
 
   crb_bitmap eff_ul(cell_cfg.nof_ul_prbs);
   crb_bitmap eff_dl(cell_cfg.nof_dl_prbs);
@@ -212,10 +235,11 @@ void antijam_controller::run_slot(slot_point               sl_tx,
   compute_effective_masks(eff_ul, eff_dl, common_jammed);
 
   if (common_jammed and not common_jam_warned) {
-    logger.warning("cell={} slot={}: Jamming or notch request overlaps protected SSB/CORESET#0 CRBs (protect={})",
-                   cell_cfg.cell_index,
-                   sl_tx,
-                   cfg.protect_common_resources);
+    logger.warning(
+        "cell={} slot={}: Jamming or notch request overlaps protected DL SSB/CORESET#0 or UL PUCCH CRBs (protect={})",
+        cell_cfg.cell_index,
+        sl_tx,
+        cfg.protect_common_resources);
     common_jam_warned = true;
   } else if (not common_jammed) {
     common_jam_warned = false;
@@ -353,17 +377,20 @@ void antijam_controller::stop()
   common_jam_warned = false;
 }
 
-void antijam_controller::drain_queued_observations(const cell_resource_allocator& res_grid)
+void antijam_controller::drain_queued_observations(const cell_resource_allocator& res_grid, bool ingest_observations)
 {
   queued_prb_power_report report;
   while (queued_power_reports.try_pop(report)) {
-    if (report.nof_prbs > 0U) {
+    if (ingest_observations and report.nof_prbs > 0U) {
       monitor.observe_prb_power(report.sl_rx, span<const float>{report.power_dbm.data(), report.nof_prbs});
     }
   }
 
   ul_crc_indication crc_ind;
   while (queued_crc_inds.try_pop(crc_ind)) {
+    if (not ingest_observations) {
+      continue;
+    }
     const cell_slot_resource_allocator* hist = res_grid.get_history(crc_ind.sl_rx);
     if (hist == nullptr) {
       continue;
@@ -424,6 +451,22 @@ crb_bitmap antijam_controller::compute_protected_common_mask(const cell_configur
   return mask;
 }
 
+crb_bitmap antijam_controller::compute_protected_ul_common_mask(const cell_configuration& cfg_) const
+{
+  crb_bitmap  mask(cfg_.nof_ul_prbs);
+  const auto& ul_bwp = cfg_.params.ul_cfg_common.init_ul_bwp;
+  if (not ul_bwp.pucch_cfg_common.has_value()) {
+    return mask;
+  }
+
+  // Protect common PUCCH CRBs (TS 38.213 Table 9.2.1-1, used by Msg4 ConRes CE and fallback SRB0/SRB1 HARQ-ACK)
+  // so UL anti-jam PRB notching never starves UE initial access or RLF re-attachment, while still allowing narrowband
+  // notching across interior and non-common PRBs.
+  const crb_bitmap pucch_crbs =
+      compute_pucch_crbs(ul_bwp.generic_params.crbs, ul_bwp.pucch_cfg_common->pucch_resource_common, {});
+  return clamp_mask(pucch_crbs, cfg_.nof_ul_prbs);
+}
+
 crb_bitmap antijam_controller::clamp_mask(const crb_bitmap& in, unsigned max_prbs) const
 {
   crb_bitmap out(max_prbs);
@@ -444,19 +487,23 @@ void antijam_controller::compute_effective_masks(crb_bitmap& eff_ul, crb_bitmap&
     return;
   }
 
+  crb_bitmap raw_ul(cell_cfg.nof_ul_prbs);
   crb_bitmap raw_dl(cell_cfg.nof_dl_prbs);
   if (active_mode == antijam_mode::manual) {
-    eff_ul = manual_ul_mask;
+    raw_ul = manual_ul_mask;
     raw_dl = manual_dl_mask;
   } else {
-    eff_ul = clamp_mask(monitor.jammed_prb_mask(), cell_cfg.nof_ul_prbs);
+    raw_ul = clamp_mask(monitor.jammed_prb_mask(), cell_cfg.nof_ul_prbs);
     if (cfg.mirror_ul_notch_to_dl) {
       raw_dl = clamp_mask(monitor.jammed_prb_mask(), cell_cfg.nof_dl_prbs);
     }
   }
 
-  common_jammed = bitmaps_overlap(raw_dl, protected_common_mask);
-  eff_dl        = cfg.protect_common_resources ? subtract_bitmap(raw_dl, protected_common_mask) : raw_dl;
+  const bool ul_common_jammed = bitmaps_overlap(raw_ul, protected_ul_common_mask);
+  const bool dl_common_jammed = bitmaps_overlap(raw_dl, protected_common_mask);
+  common_jammed               = dl_common_jammed or ul_common_jammed;
+  eff_ul = cfg.protect_common_resources ? subtract_bitmap(raw_ul, protected_ul_common_mask) : raw_ul;
+  eff_dl = cfg.protect_common_resources ? subtract_bitmap(raw_dl, protected_common_mask) : raw_dl;
 }
 
 void antijam_controller::publish_status(const crb_bitmap&                          eff_ul,
@@ -476,6 +523,7 @@ void antijam_controller::publish_status(const crb_bitmap&                       
   published_status.active_ul_notch_mask      = eff_ul;
   published_status.active_dl_notch_mask      = eff_dl;
   published_status.protected_common_mask     = protected_common_mask;
+  published_status.protected_ul_common_mask  = protected_ul_common_mask;
   published_status.common_resource_jammed    = common_jammed;
   published_status.mean_baseline_noise_dbm   = monitor.mean_baseline_noise_dbm();
   published_status.jammed_prb_ratio          = monitor.jammed_prb_ratio();

@@ -46,6 +46,10 @@ public:
                          std::optional<float> ul_sinr_db   = std::nullopt,
                          std::optional<float> ul_rsrp_dbfs = std::nullopt);
 
+  /// Advances slot-based holdover timers so CRC-only notched PRBs automatically release for re-probing when
+  /// live per-PRB RF power reports are absent.
+  void on_slot(slot_point sl_tx);
+
   /// Returns the current jammer classification.
   jammer_state state() const { return current_state; }
 
@@ -88,9 +92,13 @@ private:
   std::array<uint16_t, MAX_NOF_PRBS> clear_streak{};
   /// Consecutive PUSCH CRC failure count per PRB.
   std::array<uint16_t, MAX_NOF_PRBS> crc_fail_streak{};
+  /// Remaining holdover slots before a CRC-only notched PRB auto-releases for re-probing.
+  std::array<uint32_t, MAX_NOF_PRBS> crc_notch_ttl_slots{};
 
   /// Active jammed PRB bitmap.
   crb_bitmap jammed_mask;
+  /// Subset of jammed PRBs confirmed by live per-PRB RF power reports (governed by power hysteresis).
+  crb_bitmap power_jammed_mask;
   /// Current jammer classification.
   jammer_state current_state = jammer_state::clean;
   /// Fraction of active PRBs currently jammed.

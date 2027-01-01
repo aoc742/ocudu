@@ -7,6 +7,19 @@
 
 using namespace ocudu;
 
+namespace {
+
+antijam_config make_initial_antijam_config(const scheduler_expert_config& sched_cfg)
+{
+  antijam_config cfg;
+  if (not sched_cfg.antijam_enabled) {
+    cfg.mode = antijam_mode::disabled;
+  }
+  return cfg;
+}
+
+} // namespace
+
 cell_scheduler::cell_scheduler(const scheduler_expert_config&                  sched_cfg,
                                const sched_cell_configuration_request_message& msg,
                                const cell_configuration&                       cell_cfg_,
@@ -67,7 +80,7 @@ cell_scheduler::cell_scheduler(const scheduler_expert_config&                  s
          event_logger,
          *cell_tracer,
          logger),
-  antijam_ctrl(cell_cfg),
+  antijam_ctrl(cell_cfg, make_initial_antijam_config(sched_cfg)),
   emcon_ctrl(emcon_ctrl_)
 {
   // The event manager consumes the UCI timeouts detected by the UCI indication handler.
